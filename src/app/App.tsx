@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { EditorErrorBoundary } from '../components/common/EditorErrorBoundary';
 import { ToastBanner, type ToastMessage } from '../components/common/ToastBanner';
 import { EditorWorkspace } from '../components/editor/EditorWorkspace';
 import { ExportModal } from '../components/export/ExportModal';
@@ -8,9 +9,10 @@ import { compileProjectToHtml5Zip } from '../export/html5/html5Compiler';
 import type { Html5CompileOptions } from '../export/html5/portalSdks';
 import { exportProjectToZip, triggerBlobDownload } from '../export/zipExporter';
 import { importProjectFromZip } from '../export/zipImporter';
-import type {
-  NexusProject,
-  NexusProjectSummary,
+import {
+  isValidProjectRecord,
+  type NexusProject,
+  type NexusProjectSummary,
 } from '../project/models/project';
 import { createSampleProject } from '../project/sample/sampleProject';
 import { buildProjectFromTemplate } from '../project/templates/projectTemplates';
@@ -55,12 +57,16 @@ export function App() {
           notify('error', 'El proyecto solicitado no existe en el almacenamiento local.');
           return;
         }
+        if (!isValidProjectRecord(proj)) {
+          notify(
+            'error',
+            'Este proyecto está dañado y no se puede abrir. Puedes eliminarlo desde la lista sin afectar al motor.'
+          );
+          return;
+        }
         const blobs = await nexusStorage.getProjectAssetsMap(projectId);
         setActiveBlobs(blobs);
         setActiveProject(proj);
-        try {
-          window.localStorage.setItem('nexus_last_open_project_id', projectId);
-        } catch {}
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Error al abrir el proyecto.';
         notify('error', msg);
@@ -69,12 +75,17 @@ export function App() {
     [notify]
   );
 
-  // Carga inicial desde IndexedDB y creación automática del proyecto de ejemplo la primera vez
+  // Carga inicial desde IndexedDB: siempre aterriza en el Gestor de Proyectos (salvo ?autostart=1)
+  // para que un proyecto dañado nunca bloquee el arranque del motor.
   useEffect(() => {
     let cancelled = false;
 
     const bootstrap = async () => {
       try {
+        try {
+          window.localStorage.removeItem('nexus_last_open_project_id');
+        } catch {}
+
         let list = await nexusStorage.listProjects();
         if (list.length === 0) {
           const sample = await createSampleProject();
@@ -86,14 +97,11 @@ export function App() {
         setLoadingList(false);
 
         const params = new URLSearchParams(window.location.search);
-        let rememberedId: string | null = null;
-        try {
-          rememberedId = window.localStorage.getItem('nexus_last_open_project_id');
-        } catch {}
-        if (rememberedId && list.some((p) => p.id === rememberedId)) {
-          await openProjectById(rememberedId);
-        } else if (params.get('autostart') === '1' && list.length > 0) {
-          await openProjectById(list[0].id);
+        if (params.get('autostart') === '1' && list.length > 0) {
+          const healthy = list.find((p) => !p.corrupted);
+          if (healthy) {
+            await openProjectById(healthy.id);
+          }
         }
       } catch (err) {
         if (cancelled) return;
@@ -119,9 +127,6 @@ export function App() {
       await refreshProjectsList();
       setActiveBlobs(new Map());
       setActiveProject(saved);
-      try {
-        window.localStorage.setItem('nexus_last_open_project_id', saved.id);
-      } catch {}
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Error al crear el proyecto.';
       notify('error', msg);
@@ -244,20 +249,32 @@ export function App() {
   return (
     <div className="h-screen w-screen overflow-hidden">
       {activeProject ? (
-        <EditorWorkspace
-          key={activeProject.id}
-          initialProject={activeProject}
-          initialAssetBlobs={activeBlobs}
-          onBackToProjects={async () => {
-            try {
-              window.localStorage.removeItem('nexus_last_open_project_id');
-            } catch {}
+        <EditorErrorBoundary
+          projectId={activeProject.id}
+          projectName={activeProject.name || 'Proyecto'}
+          onBackToProjects={() => {
             setActiveProject(null);
             setActiveBlobs(new Map());
-            await refreshProjectsList();
+            void refreshProjectsList();
           }}
-          onNotify={notify}
-        />
+          onDeleteProject={(damagedId) => {
+            setActiveProject(null);
+            setActiveBlobs(new Map());
+            void handleDeleteProject(damagedId);
+          }}
+        >
+          <EditorWorkspace
+            key={activeProject.id}
+            initialProject={activeProject}
+            initialAssetBlobs={activeBlobs}
+            onBackToProjects={async () => {
+              setActiveProject(null);
+              setActiveBlobs(new Map());
+              await refreshProjectsList();
+            }}
+            onNotify={notify}
+          />
+        </EditorErrorBoundary>
       ) : (
         <ProjectManager
           projects={projects}

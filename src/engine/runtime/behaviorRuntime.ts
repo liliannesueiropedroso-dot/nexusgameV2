@@ -7,6 +7,8 @@ import type {
   TweenEasing,
   TweenKeyframeTrack,
 } from '../core/types';
+import { degToRad, getWorldTransform } from '../core/math';
+import { buildObjectMap } from '../core/sceneGraph';
 import { canLayersCollide, getWorldColliders } from '../physics/collision2d';
 import { moveTowards } from '../physics/characterController2d';
 import { buildGridNav2D, findPath2D, hasLineOfSight2D } from '../ai2d/gridPathfinding2d';
@@ -404,8 +406,19 @@ export function emitParticlesFromConfig(
 }
 
 export function stepEmitterParticles(state: SimulationState, dt: number): void {
+  const objectMap = buildObjectMap(state.scene.objects);
+  const isWorldVisible = (obj: GameObjectData): boolean => {
+    let cur: GameObjectData | undefined = obj;
+    const vis = new Set<string>();
+    while (cur && !vis.has(cur.id)) {
+      if (!cur.visible) return false;
+      vis.add(cur.id);
+      cur = cur.parentId ? objectMap.get(cur.parentId) : undefined;
+    }
+    return true;
+  };
   for (const obj of state.scene.objects) {
-    if (!obj.visible) continue;
+    if (!isWorldVisible(obj)) continue;
     const emitters: Array<ParticleEmitterConfig & { offsetX?: number; offsetY?: number }> = [];
     if (obj.particleEmitter?.enabled) {
       const pe = obj.particleEmitter;
@@ -446,6 +459,10 @@ export function stepEmitterParticles(state: SimulationState, dt: number): void {
       }
     }
 
+    const wt = obj.parentId ? getWorldTransform(obj, objectMap) : obj.transform;
+    const wRad = degToRad(wt.rotation);
+    const cosW = Math.cos(wRad);
+    const sinW = Math.sin(wRad);
     for (let idx = 0; idx < emitters.length; idx++) {
       const em = emitters[idx];
       const key = `em:${obj.id}:${idx}`;
@@ -453,10 +470,14 @@ export function stepEmitterParticles(state: SimulationState, dt: number): void {
       const count = Math.floor(acc);
       state.runtimeTimers.set(key, acc - count);
       if (count > 0) {
+        const ox = Number(em.offsetX ?? 0) * wt.scaleX;
+        const oy = Number(em.offsetY ?? 0) * wt.scaleY;
+        const emitX = wt.x + ox * cosW - oy * sinW;
+        const emitY = wt.y + ox * sinW + oy * cosW;
         emitParticlesFromConfig(
           state,
-          obj.transform.x + Number(em.offsetX ?? 0),
-          obj.transform.y + Number(em.offsetY ?? 0),
+          emitX,
+          emitY,
           em,
           Math.min(12, count)
         );
@@ -509,6 +530,7 @@ export function spawnRuntimeProjectile(
   homingTag?: string
 ): void {
   const id = `proj_${Math.random().toString(36).slice(2, 9)}`;
+  const ownerWorld = owner.parentId ? getWorldTransform(owner, objectMap) : owner.transform;
   const proj: GameObjectData = {
     id,
     name: `Proyectil_${state.scene.objects.length + 1}`,
@@ -520,8 +542,8 @@ export function spawnRuntimeProjectile(
     layer,
     tags: layer === 'Enemy' ? ['EnemyProjectile'] : ['PlayerProjectile'],
     transform: {
-      x: owner.transform.x + (vx >= 0 ? 18 : -18),
-      y: owner.transform.y,
+      x: ownerWorld.x + (vx >= 0 ? 18 : -18),
+      y: ownerWorld.y,
       rotation: (Math.atan2(vy, vx) * 180) / Math.PI,
       scaleX: 1,
       scaleY: 1,

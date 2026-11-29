@@ -29,7 +29,9 @@ import {
 } from '../../engine/three3d/waterEffects';
 import { sharedAudioEngine } from '../../engine/audio/audioEngine';
 import { fitCameraToViewport } from '../../engine/camera/camera2d';
+import { resolveZoom2D } from '../../engine/camera/smartCamera2d';
 import { screenToStage } from '../../engine/core/math';
+import { shouldAutoShowTouchControls } from '../../engine/input/touchAutoDetect';
 import type {
   AudioBusSettings,
   CameraState,
@@ -206,7 +208,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
   const [paused, setPaused] = useState(false);
   const [vehicleHudPrompt, setVehicleHudPrompt] = useState<string | null>(null);
   const [showDebugColliders, setShowDebugColliders] = useState(false);
-  const [showTouchOverlay, setShowTouchOverlay] = useState(() => Boolean(touchControls?.enabledByDefault));
+  const [showTouchOverlay, setShowTouchOverlay] = useState(() =>
+    shouldAutoShowTouchControls(Boolean(touchControls?.enabledByDefault))
+  );
   const [showDebugger, setShowDebugger] = useState(false);
   const [showLiveInspector, setShowLiveInspector] = useState(false);
   const [inspectedObjId, setInspectedObjId] = useState<string | null>(null);
@@ -314,11 +318,23 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
   onStopRef.current = onStop;
 
   useEffect(() => {
-    if (open) {
-      setShowTouchOverlay(Boolean(touchControls?.enabledByDefault));
-      setActiveDialogue(null);
-      setActiveLocale(i18n?.autoDetectBrowser ? detectBrowserLocale(i18n.defaultLocale) : (i18n?.defaultLocale ?? 'es'));
-    }
+    if (!open) return;
+    const enabledCfg = Boolean(touchControls?.enabledByDefault);
+    setShowTouchOverlay(shouldAutoShowTouchControls(enabledCfg));
+    setActiveDialogue(null);
+    setActiveLocale(
+      i18n?.autoDetectBrowser ? detectBrowserLocale(i18n.defaultLocale) : (i18n?.defaultLocale ?? 'es')
+    );
+
+    if (!enabledCfg) return;
+    const onTouchReveal = () => setShowTouchOverlay(true);
+    const onResizeCheck = () => setShowTouchOverlay(shouldAutoShowTouchControls(true));
+    window.addEventListener('touchstart', onTouchReveal, { passive: true, once: true });
+    window.addEventListener('resize', onResizeCheck);
+    return () => {
+      window.removeEventListener('touchstart', onTouchReveal);
+      window.removeEventListener('resize', onResizeCheck);
+    };
   }, [open, touchControls?.enabledByDefault, i18n]);
 
   useEffect(() => {
@@ -657,11 +673,18 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             ],
           };
 
+    const camZoom2d = resolveZoom2D(sim.scene.cameraConfig);
+    const effectiveCam: CameraState = {
+      x: camRef.current.x,
+      y: camRef.current.y,
+      zoom: camRef.current.zoom * camZoom2d,
+    };
+
     renderer.renderImmediate({
       scene: sceneForRender,
       stage,
       backgroundColor: sim.scene.backgroundColor,
-      camera: camRef.current,
+      camera: effectiveCam,
       assetBlobs,
       animationElapsed: sim.elapsed,
       particles: sim.particles,
@@ -804,7 +827,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     };
 
     const manager = new RuntimeSceneManager({
-      scenes: snap.sceneList,
+      scenes: structuredClone(snap.sceneList),
       initialSceneId: snap.startId,
       variables: snap.variables,
       prefabs: snap.prefabs,
@@ -1153,8 +1176,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     } catch {
       isSoftwareProbe = false;
     }
+    const simSceneList = structuredClone(snap.sceneList);
     const initPerf =
-      (sceneList.find((s) => s.id === startId) ?? sceneList[0])?.performanceProfile ??
+      (simSceneList.find((s) => s.id === startId) ?? simSceneList[0])?.performanceProfile ??
       'balanced_60';
     const webgl = new THREE.WebGLRenderer({
       antialias: !isSoftwareProbe && initPerf !== 'ultra_fast',
@@ -1184,8 +1208,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     const initVars = new Map<string, number | boolean | string>();
     for (const v of variables) initVars.set(v.name, v.initialValue);
 
-    let currentScene3d =
-      sceneList.find((s) => s.id === startId) ?? sceneList[0];
+    const initialBase3d =
+      simSceneList.find((s) => s.id === startId) ?? simSceneList[0];
+    let currentScene3d: SceneData = structuredClone(initialBase3d);
 
     const meshBindings = new Map<string, THREE.Object3D>();
     const lightBindings = new Map<string, THREE.Group>();
@@ -1272,6 +1297,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
 
     let sim3d!: ReturnType<typeof createSimulation3DState>;
     let activeSkyRef: {
+      mesh: THREE.Mesh;
       uniforms: { uZenith: { value: THREE.Color }; uHorizon: { value: THREE.Color }; uTime: { value: number }; uClouds: { value: number } };
       sun: THREE.DirectionalLight;
       hemi: THREE.HemisphereLight | null;
@@ -1637,10 +1663,12 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           dnInit.horizonColor,
           lighting.cloudsEnabled !== false
         );
+        skyRes.mesh.visible = !lighting.skyDomeAssetId;
         disposer.trackGeometry(skyRes.mesh.geometry);
         disposer.trackMaterial(skyRes.mesh.material);
         worldGroup.add(skyRes.mesh);
         activeSkyRef = {
+          mesh: skyRes.mesh,
           uniforms: skyRes.uniforms,
           sun,
           hemi,
@@ -1733,8 +1761,8 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           loadScene: (idOrName) => switch3dSceneRef.current?.(idOrName),
           nextLevel: () => {
             const next = currentScene3d.nextSceneId
-              ? sceneList.find((s) => s.id === currentScene3d.nextSceneId)
-              : sceneList[(sceneList.findIndex((s) => s.id === currentScene3d.id) + 1) % sceneList.length];
+              ? simSceneList.find((s) => s.id === currentScene3d.nextSceneId)
+              : simSceneList[(simSceneList.findIndex((s) => s.id === currentScene3d.id) + 1) % simSceneList.length];
             if (next) switch3dSceneRef.current?.(next.id);
           },
           restartScene: () => restart3dSceneRef.current?.(),
@@ -2397,13 +2425,17 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     };
 
     switch3dSceneRef.current = (idOrName: string) => {
-      const next = sceneList.find((s) => s.id === idOrName || s.name === idOrName);
+      const next = simSceneList.find((s) => s.id === idOrName || s.name === idOrName);
       if (next) {
-        currentScene3d = next;
-        buildThreeWorldForScene(next);
+        currentScene3d = structuredClone(next);
+        buildThreeWorldForScene(currentScene3d);
       }
     };
     restart3dSceneRef.current = () => {
+      const baseScene = simSceneList.find((s) => s.id === currentScene3d.id);
+      if (baseScene) {
+        currentScene3d = structuredClone(baseScene);
+      }
       buildThreeWorldForScene(currentScene3d);
     };
 
@@ -3173,6 +3205,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           camera.updateProjectionMatrix();
         }
         camera.position.set(cs.posX, cs.posY, cs.posZ);
+        if (activeSkyRef && activeSkyRef.mesh) {
+          activeSkyRef.mesh.position.copy(camera.position);
+        }
         camera.lookAt(cs.lookAtX, cs.lookAtY, cs.lookAtZ);
         sharedAudioEngine.updateListener3D(cs.posX, cs.posY, cs.posZ);
 
@@ -3443,8 +3478,14 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     const rect = host.getBoundingClientRect();
     const localX = clientX - rect.left;
     const localY = clientY - rect.top;
-    const stagePt = screenToStage(localX, localY, camRef.current);
     const active = manager.activeTopState;
+    const camZoom2d = resolveZoom2D(active.scene.cameraConfig);
+    const effectiveCam: CameraState = {
+      x: camRef.current.x,
+      y: camRef.current.y,
+      zoom: camRef.current.zoom * camZoom2d,
+    };
+    const stagePt = screenToStage(localX, localY, effectiveCam);
     return {
       x: stagePt.x + active.cameraPos.x,
       y: stagePt.y + active.cameraPos.y,

@@ -1344,14 +1344,33 @@ export type SceneTransitionType =
 
 export type SceneLoadMode = 'replace' | 'overlay' | 'additive';
 
+export type SmartCamera2DMode =
+  | 'fixed'
+  | 'follow_smooth'
+  | 'follow_side'
+  | 'follow_isometric'
+  | 'deadzone'
+  | 'room_snap';
+
 export interface SceneCameraConfig {
   followObjectId?: string | null;
+  mode2d?: SmartCamera2DMode;
   lerp?: number; // 0.02..1
   deadzoneW?: number;
   deadzoneH?: number;
+  offsetX?: number;
+  offsetY?: number;
+  lookAheadX?: number;
+  lookAheadY?: number;
+  zoom2d?: number;
   clampToBounds?: boolean;
+  worldMinX?: number;
+  worldMinY?: number;
   worldWidth?: number;
   worldHeight?: number;
+  isometricGrid?: boolean;
+  isoTileWidth?: number;
+  isoTileHeight?: number;
   zoom?: number;
   smartCamera?: SmartCameraConfig;
 }

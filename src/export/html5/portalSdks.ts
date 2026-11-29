@@ -1,4 +1,11 @@
-export type PortalTargetId = 'web' | 'poki' | 'crazygames' | 'playgama' | 'custom';
+export type PortalTargetId =
+  | 'web'
+  | 'poki'
+  | 'crazygames'
+  | 'playgama'
+  | 'yandex'
+  | 'gamedistribution'
+  | 'custom';
 
 export interface PortalTargetSpec {
   id: PortalTargetId;
@@ -16,9 +23,19 @@ export const PORTAL_TARGETS: PortalTargetSpec[] = [
     name: 'Web Estándar / itch.io',
     shortLabel: 'Web / itch.io',
     description:
-      'Juego HTML5 autónomo sin dependencias externas. Ideal para itch.io, Vercel, Netlify o servidor propio.',
+      'Juego HTML5 autónomo sin dependencias externas. Ideal para itch.io, Vercel, Netlify, servidor propio o ejecución local directa.',
     sdkScriptUrl: null,
-    injectedFiles: ['index.html', 'css/style.css', 'js/pixi.min.js', 'js/nexus-runtime.js', 'js/portal-sdk.js', 'data/game.json', 'assets/*'],
+    injectedFiles: [
+      'index.html',
+      'css/style.css',
+      'js/pixi.min.js',
+      'js/nexus-runtime.js',
+      'js/portal-sdk.js',
+      'js/game-data.js',
+      'js/nexus-offline-assets.js',
+      'data/game.json',
+      'assets/*',
+    ],
     lifecycleNotes: 'Sin SDK externo. Persistencia de variables y ranking local con localStorage.',
   },
   {
@@ -28,8 +45,17 @@ export const PORTAL_TARGETS: PortalTargetSpec[] = [
     description:
       'Inyecta el SDK oficial de Poki y conecta automáticamente init(), gameLoadingFinished(), gameplayStart(), gameplayStop() y anuncios.',
     sdkScriptUrl: 'https://game-cdn.poki.com/scripts/v2/poki-sdk.js',
-    injectedFiles: ['index.html (con poki-sdk.js)', 'js/portal-sdk.js', 'js/pixi.min.js', 'js/nexus-runtime.js', 'data/game.json', 'assets/*'],
-    lifecycleNotes: 'Conecta PokiSDK.init(), commercialBreak(), rewardedBreak() y respaldo localStorage con tolerancia a bloqueadores.',
+    injectedFiles: [
+      'index.html (con poki-sdk.js)',
+      'js/portal-sdk.js',
+      'js/pixi.min.js',
+      'js/nexus-runtime.js',
+      'js/game-data.js',
+      'data/game.json',
+      'assets/*',
+    ],
+    lifecycleNotes:
+      'Conecta PokiSDK.init(), commercialBreak(), rewardedBreak() y respaldo localStorage/local sin bloquear arranque offline.',
   },
   {
     id: 'crazygames',
@@ -38,8 +64,17 @@ export const PORTAL_TARGETS: PortalTargetSpec[] = [
     description:
       'Inyecta el SDK oficial v3 de CrazyGames e inicializa loadingStart(), loadingStop(), gameplayStart(), SDK.data y anuncios.',
     sdkScriptUrl: 'https://sdk.crazygames.com/crazygames-sdk-v3.js',
-    injectedFiles: ['index.html (con crazygames-sdk-v3.js)', 'js/portal-sdk.js', 'js/pixi.min.js', 'js/nexus-runtime.js', 'data/game.json', 'assets/*'],
-    lifecycleNotes: 'Conecta CrazyGames.SDK.init(), SDK.ad y sincronización de guardado en nube vía SDK.data.',
+    injectedFiles: [
+      'index.html (con crazygames-sdk-v3.js)',
+      'js/portal-sdk.js',
+      'js/pixi.min.js',
+      'js/nexus-runtime.js',
+      'js/game-data.js',
+      'data/game.json',
+      'assets/*',
+    ],
+    lifecycleNotes:
+      'Conecta CrazyGames.SDK.init(), SDK.ad y sincronización de guardado en nube vía SDK.data.',
   },
   {
     id: 'playgama',
@@ -48,8 +83,56 @@ export const PORTAL_TARGETS: PortalTargetSpec[] = [
     description:
       'Inyecta Playgama Bridge como primer script en <head>, genera playgama-bridge-config.json y conecta bridge.storage, leaderboards y anuncios.',
     sdkScriptUrl: 'https://bridge.playgama.com/playgama-bridge.js',
-    injectedFiles: ['index.html (con playgama-bridge.js)', 'playgama-bridge-config.json', 'js/portal-sdk.js', 'js/pixi.min.js', 'js/nexus-runtime.js', 'data/game.json', 'assets/*'],
-    lifecycleNotes: 'Incluye playgama-bridge-config.json y conecta bridge.storage, bridge.advertisement y bridge.leaderboards.',
+    injectedFiles: [
+      'index.html (con playgama-bridge.js)',
+      'playgama-bridge-config.json',
+      'js/portal-sdk.js',
+      'js/pixi.min.js',
+      'js/nexus-runtime.js',
+      'js/game-data.js',
+      'data/game.json',
+      'assets/*',
+    ],
+    lifecycleNotes:
+      'Incluye playgama-bridge-config.json y conecta bridge.storage, bridge.advertisement y bridge.leaderboards.',
+  },
+  {
+    id: 'yandex',
+    name: 'Yandex Games (SDK v2)',
+    shortLabel: 'Yandex Games',
+    description:
+      'Inyecta el SDK oficial de Yandex Games (v2) y conecta LoadingAPI.ready(), GameplayAPI.start()/stop(), anuncios y guardado en jugador.',
+    sdkScriptUrl: 'https://yandex.ru/games/sdk/v2',
+    injectedFiles: [
+      'index.html (con yandex sdk v2)',
+      'js/portal-sdk.js',
+      'js/pixi.min.js',
+      'js/nexus-runtime.js',
+      'js/game-data.js',
+      'data/game.json',
+      'assets/*',
+    ],
+    lifecycleNotes:
+      'Conecta YaGames.init(), LoadingAPI, GameplayAPI, showFullscreenAdv() y showRewardedVideo() con respaldo local.',
+  },
+  {
+    id: 'gamedistribution',
+    name: 'GameDistribution (HTML5 SDK)',
+    shortLabel: 'GameDist.',
+    description:
+      'Configura window.GD_OPTIONS e inyecta el SDK oficial de GameDistribution conectando anuncios midgame/rewarded y eventos de pausa.',
+    sdkScriptUrl: 'https://html5.api.gamedistribution.com/main.min.js',
+    injectedFiles: [
+      'index.html (con GD_OPTIONS + main.min.js)',
+      'js/portal-sdk.js',
+      'js/pixi.min.js',
+      'js/nexus-runtime.js',
+      'js/game-data.js',
+      'data/game.json',
+      'assets/*',
+    ],
+    lifecycleNotes:
+      'Configura GD_OPTIONS con tu Game ID, sincroniza SDK_GAME_PAUSE / SDK_GAME_START y conecta gdsdk.showAd().',
   },
   {
     id: 'custom',
@@ -58,7 +141,15 @@ export const PORTAL_TARGETS: PortalTargetSpec[] = [
     description:
       'Permite inyectar la URL del script SDK de otro portal HTML5 y exponer eventos estándar, guardado y ranking en window.NexusPortal.',
     sdkScriptUrl: null,
-    injectedFiles: ['index.html', 'js/portal-sdk.js', 'js/pixi.min.js', 'js/nexus-runtime.js', 'data/game.json', 'assets/*'],
+    injectedFiles: [
+      'index.html',
+      'js/portal-sdk.js',
+      'js/pixi.min.js',
+      'js/nexus-runtime.js',
+      'js/game-data.js',
+      'data/game.json',
+      'assets/*',
+    ],
     lifecycleNotes: 'Inyecta tu script SDK en <head> si indicas una URL y expone hooks en window.NexusPortal.',
   },
 ];
@@ -66,7 +157,19 @@ export const PORTAL_TARGETS: PortalTargetSpec[] = [
 export interface Html5CompileOptions {
   portal: PortalTargetId;
   customSdkUrl?: string;
+  gameDistributionId?: string;
   scaleMode: 'letterbox' | 'cover';
   touchControls: boolean;
   showFullscreenButton: boolean;
+  /**
+   * Cuando es true, muestra un botón HTML de Pausa en el HUD superior derecho.
+   * Por defecto es false para no inyectar botones si el desarrollador no los creó.
+   */
+  showPauseButton?: boolean;
+  /**
+   * Cuando es true (por defecto), incrusta respaldo base64 de todos los recursos en
+   * js/nexus-offline-assets.js además de assets/*, permitiendo abrir index.html
+   * directamente desde disco (file://) sin servidor HTTP ni errores CORS.
+   */
+  offlineAssets?: boolean;
 }

@@ -561,10 +561,10 @@ export function createSkyDomeMesh(
     depthWrite: false,
     uniforms,
     vertexShader: `
-      varying vec3 vWorldPos;
+      varying vec3 vLocalDir;
       void main() {
+        vLocalDir = position;
         vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
@@ -573,7 +573,7 @@ export function createSkyDomeMesh(
       uniform vec3 uHorizon;
       uniform float uTime;
       uniform float uClouds;
-      varying vec3 vWorldPos;
+      varying vec3 vLocalDir;
 
       float hash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -587,7 +587,7 @@ export function createSkyDomeMesh(
       }
 
       void main() {
-        vec3 dir = normalize(vWorldPos);
+        vec3 dir = normalize(vLocalDir);
         float h = clamp(dir.y, 0.0, 1.0);
         vec3 sky = mix(uHorizon, uZenith, pow(h, 0.58));
         if (uClouds > 0.5 && dir.y > 0.04) {

@@ -57,6 +57,7 @@ import {
   type SceneLightingConfig,
   type ScenePerformanceProfile,
   type SceneTransitionType,
+  type SmartCamera2DMode,
   type SmartCameraMode,
   type SoftBodyConfig,
   type SpriteAnimationConfig,
@@ -456,134 +457,326 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
         </InspectorSection>
 
-        {projectMode !== '3d' && (
-        <InspectorSection title="Cámara 2D (Seguimiento)" defaultOpen={false}>
-          <div className="space-y-1">
-            <label htmlFor="cam-follow" className="block text-[11px] text-zinc-400">
-              Seguir objeto en ejecución
-            </label>
-            <select
-              id="cam-follow"
-              value={camCfg.followObjectId ?? ''}
-              onChange={(e) =>
-                onUpdateScene((s) => ({
-                  ...s,
-                  cameraConfig: {
-                    ...s.cameraConfig,
-                    followObjectId: e.target.value || null,
-                  },
-                }))
-              }
-              className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1.5 text-xs text-zinc-100 focus:border-blue-500 focus:outline-none"
-            >
-              <option value="">Cámara fija en escenario</option>
-              {scene.objects.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.name}
-                </option>
-              ))}
-            </select>
-          </div>
+        {projectMode !== '3d' && (() => {
+          const camMode: SmartCamera2DMode =
+            camCfg.mode2d ?? (camCfg.followObjectId ? 'follow_smooth' : 'fixed');
+          const curMinX = Number(camCfg.worldMinX ?? 0) || 0;
+          const curMinY = Number(camCfg.worldMinY ?? 0) || 0;
+          const curW = Math.max(1280 + Math.abs(curMinX), Number(camCfg.worldWidth ?? 1280) || 1280);
+          const curH = Math.max(720 + Math.abs(curMinY), Number(camCfg.worldHeight ?? 720) || 720);
+          const patchCam = (patch: Partial<NonNullable<SceneData['cameraConfig']>>) =>
+            onUpdateScene((s) => ({
+              ...s,
+              cameraConfig: { ...s.cameraConfig, ...patch },
+            }));
+          return (
+          <InspectorSection title="Cámara 2D Inteligente y Nivel Expandible" defaultOpen={true}>
+            <div className="space-y-1">
+              <label htmlFor="cam-mode-2d" className="block text-[11px] text-zinc-400">
+                Modo de cámara 2D
+              </label>
+              <select
+                id="cam-mode-2d"
+                value={camMode}
+                onChange={(e) => {
+                  const nextMode = e.target.value as SmartCamera2DMode;
+                  patchCam({
+                    mode2d: nextMode,
+                    isometricGrid: nextMode === 'follow_isometric' ? true : camCfg.isometricGrid,
+                  });
+                }}
+                className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1.5 text-xs text-zinc-100 focus:border-cyan-500 focus:outline-none"
+              >
+                <option value="fixed">Fija en escenario</option>
+                <option value="follow_smooth">Seguimiento suave (Plataformas / Top-Down)</option>
+                <option value="follow_side">Vista Lateral (Side-Scroller + Look-Ahead)</option>
+                <option value="follow_isometric">Vista Isométrica 2D (Seguimiento + Rejilla Iso)</option>
+                <option value="deadzone">Zona Muerta (Deadzone)</option>
+                <option value="room_snap">Salto por Habitaciones (Room Snap)</option>
+              </select>
+            </div>
 
-          {camCfg.followObjectId && (
-            <>
-              <div className="grid grid-cols-2 gap-1.5">
-                <NumberField
-                  id="cam-lerp"
-                  label="Suavizado"
-                  value={camCfg.lerp ?? 0.14}
-                  min={0.02}
-                  max={1}
-                  step={0.02}
-                  onChange={(lerp) =>
-                    onUpdateScene((s) => ({
-                      ...s,
-                      cameraConfig: { ...s.cameraConfig, lerp },
-                    }))
-                  }
-                />
-                <NumberField
-                  id="cam-dz-w"
-                  label="Zona muerta X"
-                  value={camCfg.deadzoneW ?? 60}
-                  min={0}
-                  max={600}
-                  onChange={(deadzoneW) =>
-                    onUpdateScene((s) => ({
-                      ...s,
-                      cameraConfig: { ...s.cameraConfig, deadzoneW },
-                    }))
-                  }
-                />
+            <div className="space-y-1">
+              <label htmlFor="cam-follow" className="block text-[11px] text-zinc-400">
+                Seguir objeto en ejecución
+              </label>
+              <select
+                id="cam-follow"
+                value={camCfg.followObjectId ?? ''}
+                onChange={(e) => {
+                  const nextId = e.target.value || null;
+                  patchCam({
+                    followObjectId: nextId,
+                    mode2d: nextId
+                      ? camMode === 'fixed'
+                        ? 'follow_smooth'
+                        : camMode
+                      : 'fixed',
+                  });
+                }}
+                className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1.5 text-xs text-zinc-100 focus:border-blue-500 focus:outline-none"
+              >
+                <option value="">Cámara fija / Sin objetivo</option>
+                {scene.objects.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <NumberField
+                id="cam-zoom-2d"
+                label="Zoom runtime"
+                value={camCfg.zoom2d ?? camCfg.zoom ?? 1}
+                min={0.25}
+                max={4}
+                step={0.05}
+                onChange={(zoom2d) => patchCam({ zoom2d: Math.max(0.25, Math.min(4, zoom2d)) })}
+              />
+              <NumberField
+                id="cam-lerp"
+                label="Suavizado (Lerp)"
+                value={camCfg.lerp ?? 0.14}
+                min={0.02}
+                max={1}
+                step={0.02}
+                onChange={(lerp) => patchCam({ lerp })}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <NumberField
+                id="cam-offset-x"
+                label="Desfase X"
+                value={camCfg.offsetX ?? 0}
+                min={-1200}
+                max={1200}
+                onChange={(offsetX) => patchCam({ offsetX })}
+              />
+              <NumberField
+                id="cam-offset-y"
+                label="Desfase Y"
+                value={camCfg.offsetY ?? 0}
+                min={-1200}
+                max={1200}
+                onChange={(offsetY) => patchCam({ offsetY })}
+              />
+            </div>
+
+            {camMode !== 'fixed' && (
+              <>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <NumberField
+                    id="cam-dz-w"
+                    label="Zona muerta X"
+                    value={camCfg.deadzoneW ?? 60}
+                    min={0}
+                    max={600}
+                    onChange={(deadzoneW) => patchCam({ deadzoneW })}
+                  />
+                  <NumberField
+                    id="cam-dz-h"
+                    label="Zona muerta Y"
+                    value={camCfg.deadzoneH ?? 40}
+                    min={0}
+                    max={600}
+                    onChange={(deadzoneH) => patchCam({ deadzoneH })}
+                  />
+                </div>
+
+                {(camMode === 'follow_side' || camMode === 'follow_isometric') && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <NumberField
+                      id="cam-look-x"
+                      label="Anticipación X"
+                      value={camCfg.lookAheadX ?? (camMode === 'follow_side' ? 110 : 45)}
+                      min={0}
+                      max={400}
+                      onChange={(lookAheadX) => patchCam({ lookAheadX })}
+                    />
+                    <NumberField
+                      id="cam-look-y"
+                      label="Anticipación Y"
+                      value={camCfg.lookAheadY ?? (camMode === 'follow_side' ? 24 : 30)}
+                      min={0}
+                      max={400}
+                      onChange={(lookAheadY) => patchCam({ lookAheadY })}
+                    />
+                  </div>
+                )}
+              </>
+            )}
+
+            <div className="space-y-1.5 rounded border border-[#2d2d37] bg-[#141418] p-2">
+              <div className="text-[11px] font-semibold text-emerald-300">
+                Nivel / Mundo 2D Expandible (Horizontal y Vertical)
               </div>
 
               <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={Boolean(camCfg.clampToBounds)}
-                  onChange={(e) =>
-                    onUpdateScene((s) => ({
-                      ...s,
-                      cameraConfig: { ...s.cameraConfig, clampToBounds: e.target.checked },
-                    }))
-                  }
-                  className="rounded border-zinc-600 bg-[#141416] accent-blue-500"
+                  onChange={(e) => patchCam({ clampToBounds: e.target.checked })}
+                  className="rounded border-zinc-600 bg-[#141416] accent-emerald-500"
                 />
-                <span>Limitar cámara a bordes del mundo</span>
+                <span>Limitar cámara al mundo expandible</span>
               </label>
 
-              {camCfg.clampToBounds && (
-                <div className="space-y-1.5">
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <NumberField
-                      id="cam-world-w"
-                      label="Mundo W"
-                      value={camCfg.worldWidth ?? 2560}
-                      min={128}
-                      max={40000}
-                      onChange={(worldWidth) =>
-                        onUpdateScene((s) => ({
-                          ...s,
-                          cameraConfig: { ...s.cameraConfig, worldWidth },
-                        }))
-                      }
-                    />
-                    <NumberField
-                      id="cam-world-h"
-                      label="Mundo H"
-                      value={camCfg.worldHeight ?? 1440}
-                      min={128}
-                      max={40000}
-                      onChange={(worldHeight) =>
-                        onUpdateScene((s) => ({
-                          ...s,
-                          cameraConfig: { ...s.cameraConfig, worldHeight },
-                        }))
-                      }
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateScene((s) => ({
-                        ...s,
-                        cameraConfig: {
-                          ...s.cameraConfig,
-                          worldWidth: Math.min(40000, Math.round((s.cameraConfig?.worldWidth ?? 2560) * 1.5)),
-                          worldHeight: Math.min(40000, Math.round((s.cameraConfig?.worldHeight ?? 1440) * 1.5)),
-                        },
-                      }))
-                    }
-                    className="w-full rounded border border-emerald-500/40 bg-emerald-600/15 px-2 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-600/25"
-                  >
-                    +50% Tamaño del Mundo 2D
-                  </button>
+              <div className="grid grid-cols-2 gap-1.5">
+                <NumberField
+                  id="cam-world-min-x"
+                  label="Inicio Izq (minX)"
+                  value={curMinX}
+                  min={-20000}
+                  max={0}
+                  step={160}
+                  onChange={(worldMinX) => {
+                    const safeMinX = Math.min(0, worldMinX);
+                    patchCam({
+                      worldMinX: safeMinX,
+                      worldWidth: Math.max(curW, 1280 + Math.abs(safeMinX)),
+                    });
+                  }}
+                />
+                <NumberField
+                  id="cam-world-min-y"
+                  label="Inicio Arriba (minY)"
+                  value={curMinY}
+                  min={-20000}
+                  max={0}
+                  step={120}
+                  onChange={(worldMinY) => {
+                    const safeMinY = Math.min(0, worldMinY);
+                    patchCam({
+                      worldMinY: safeMinY,
+                      worldHeight: Math.max(curH, 720 + Math.abs(safeMinY)),
+                    });
+                  }}
+                />
+                <NumberField
+                  id="cam-world-w"
+                  label="Ancho Total (W)"
+                  value={curW}
+                  min={640}
+                  max={40000}
+                  step={160}
+                  onChange={(worldWidth) => patchCam({ worldWidth })}
+                />
+                <NumberField
+                  id="cam-world-h"
+                  label="Alto Total (H)"
+                  value={curH}
+                  min={360}
+                  max={40000}
+                  step={120}
+                  onChange={(worldHeight) => patchCam({ worldHeight })}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    patchCam({
+                      clampToBounds: true,
+                      worldMinX: curMinX - 1280,
+                      worldWidth: curW + 1280,
+                    })
+                  }
+                  className="rounded border border-emerald-500/35 bg-emerald-600/15 px-1.5 py-1 text-[10px] font-medium text-emerald-200 hover:bg-emerald-600/25"
+                >
+                  ← Izq +1280
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    patchCam({
+                      clampToBounds: true,
+                      worldWidth: Math.min(40000, curW + 1280),
+                    })
+                  }
+                  className="rounded border border-emerald-500/35 bg-emerald-600/15 px-1.5 py-1 text-[10px] font-medium text-emerald-200 hover:bg-emerald-600/25"
+                >
+                  → Der +1280
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    patchCam({
+                      clampToBounds: true,
+                      worldMinY: curMinY - 720,
+                      worldHeight: curH + 720,
+                    })
+                  }
+                  className="rounded border border-emerald-500/35 bg-emerald-600/15 px-1.5 py-1 text-[10px] font-medium text-emerald-200 hover:bg-emerald-600/25"
+                >
+                  ↑ Arriba +720
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    patchCam({
+                      clampToBounds: true,
+                      worldHeight: Math.min(40000, curH + 720),
+                    })
+                  }
+                  className="rounded border border-emerald-500/35 bg-emerald-600/15 px-1.5 py-1 text-[10px] font-medium text-emerald-200 hover:bg-emerald-600/25"
+                >
+                  ↓ Abajo +720
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  patchCam({
+                    worldMinX: 0,
+                    worldMinY: 0,
+                    worldWidth: 1280,
+                    worldHeight: 720,
+                  })
+                }
+                className="w-full rounded border border-[#343440] bg-[#1b1b22] px-2 py-1 text-[10px] text-zinc-300 hover:bg-[#24242d]"
+              >
+                Restablecer límites a 1 pantalla
+              </button>
+            </div>
+
+            <div className="space-y-1.5 border-t border-[#2d2d37] pt-1.5">
+              <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(camCfg.isometricGrid)}
+                  onChange={(e) => patchCam({ isometricGrid: e.target.checked })}
+                  className="rounded border-zinc-600 bg-[#141416] accent-cyan-500"
+                />
+                <span>Rejilla Isométrica 2D (Diamante 2:1)</span>
+              </label>
+              {camCfg.isometricGrid && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <NumberField
+                    id="cam-iso-w"
+                    label="Celda Iso W"
+                    value={camCfg.isoTileWidth ?? Math.max(32, scene.gridSize * 2)}
+                    min={24}
+                    max={512}
+                    onChange={(isoTileWidth) => patchCam({ isoTileWidth })}
+                  />
+                  <NumberField
+                    id="cam-iso-h"
+                    label="Celda Iso H"
+                    value={camCfg.isoTileHeight ?? Math.max(16, scene.gridSize)}
+                    min={12}
+                    max={256}
+                    onChange={(isoTileHeight) => patchCam({ isoTileHeight })}
+                  />
                 </div>
               )}
-            </>
-          )}
-        </InspectorSection>
-        )}
+            </div>
+          </InspectorSection>
+          );
+        })()}
 
         <InspectorSection title="Contexto de Escena y Multijugador" defaultOpen={false}>
           {(() => {
@@ -4791,7 +4984,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <input
                 type="checkbox"
                 checked={c3.isMainCamera}
-                onChange={(e) => patchC3({ isMainCamera: e.target.checked })}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  onUpdateScene((s) => ({
+                    ...s,
+                    activeCameraId: checked
+                      ? obj.id
+                      : s.activeCameraId === obj.id
+                        ? null
+                        : s.activeCameraId,
+                    objects: s.objects.map((o) =>
+                      o.id === obj.id && o.camera3d
+                        ? { ...o, camera3d: { ...o.camera3d, isMainCamera: checked } }
+                        : checked && o.type === 'camera_3d' && o.camera3d
+                          ? { ...o, camera3d: { ...o.camera3d, isMainCamera: false } }
+                          : o
+                    ),
+                  }));
+                }}
                 className="accent-emerald-500"
               />
               <span>Cámara principal al iniciar</span>
@@ -4826,10 +5036,87 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <div className="grid grid-cols-2 gap-1.5">
               <NumberField id="c3-damp" label="Suavizado" value={c3.dampingFactor} min={0.02} max={1} step={0.02} onChange={(dampingFactor) => patchC3({ dampingFactor })} />
               <NumberField id="c3-look" label="Anticipación" value={c3.lookAhead} min={0} max={8} step={0.2} onChange={(lookAhead) => patchC3({ lookAhead })} />
-              <NumberField id="c3-dist" label="Distancia" value={c3.distance} min={1} max={60} step={0.5} onChange={(distance) => patchC3({ distance })} />
+              <NumberField
+                id="c3-dist"
+                label="Distancia"
+                value={c3.distance}
+                min={1}
+                max={60}
+                step={0.5}
+                onChange={(distance) =>
+                  onUpdateObject(obj.id, (prev) => {
+                    const prevC3 = prev.camera3d!;
+                    if (prevC3.mode === 'smooth_follow' || prevC3.mode === 'deadzone') {
+                      const len = Math.hypot(prevC3.offsetX, prevC3.offsetY, prevC3.offsetZ);
+                      if (len > 0.001) {
+                        const s = distance / len;
+                        return {
+                          ...prev,
+                          camera3d: {
+                            ...prevC3,
+                            distance,
+                            offsetX: Math.round(prevC3.offsetX * s * 100) / 100,
+                            offsetY: Math.round(prevC3.offsetY * s * 100) / 100,
+                            offsetZ: Math.round(prevC3.offsetZ * s * 100) / 100,
+                          },
+                        };
+                      }
+                    }
+                    return { ...prev, camera3d: { ...prevC3, distance } };
+                  })
+                }
+              />
               <NumberField id="c3-fov" label="FOV °" value={c3.fov} min={25} max={110} onChange={(fov) => patchC3({ fov })} />
-              <NumberField id="c3-oy" label="Altura Y" value={c3.offsetY} min={0} max={35} step={0.5} onChange={(offsetY) => patchC3({ offsetY })} />
-              <NumberField id="c3-oz" label="Prof. Z" value={c3.offsetZ} min={1} max={45} step={0.5} onChange={(offsetZ) => patchC3({ offsetZ })} />
+              <NumberField
+                id="c3-oy"
+                label="Altura Y"
+                value={c3.offsetY}
+                min={0}
+                max={35}
+                step={0.5}
+                onChange={(offsetY) =>
+                  onUpdateObject(obj.id, (prev) => {
+                    const prevC3 = prev.camera3d!;
+                    if (prevC3.mode === 'smooth_follow' || prevC3.mode === 'deadzone') {
+                      const nextDist = Math.round(Math.hypot(prevC3.offsetX, offsetY, prevC3.offsetZ) * 100) / 100;
+                      return {
+                        ...prev,
+                        camera3d: {
+                          ...prevC3,
+                          offsetY,
+                          distance: nextDist > 0 ? Math.max(1, nextDist) : prevC3.distance,
+                        },
+                      };
+                    }
+                    return { ...prev, camera3d: { ...prevC3, offsetY } };
+                  })
+                }
+              />
+              <NumberField
+                id="c3-oz"
+                label="Prof. Z"
+                value={c3.offsetZ}
+                min={1}
+                max={45}
+                step={0.5}
+                onChange={(offsetZ) =>
+                  onUpdateObject(obj.id, (prev) => {
+                    const prevC3 = prev.camera3d!;
+                    if (prevC3.mode === 'smooth_follow' || prevC3.mode === 'deadzone') {
+                      const nextDist = Math.round(Math.hypot(prevC3.offsetX, prevC3.offsetY, offsetZ) * 100) / 100;
+                      return {
+                        ...prev,
+                        camera3d: {
+                          ...prevC3,
+                          offsetZ,
+                          distance: nextDist > 0 ? Math.max(1, nextDist) : prevC3.distance,
+                        },
+                      };
+                    }
+                    return { ...prev, camera3d: { ...prevC3, offsetZ } };
+                  })
+                }
+              />
               <NumberField id="c3-shx" label="Hombro X" value={c3.shoulderOffsetX ?? 0} min={-4} max={4} step={0.1} onChange={(shoulderOffsetX) => patchC3({ shoulderOffsetX })} />
               <NumberField id="c3-shy" label="Hombro Y" value={c3.shoulderOffsetY ?? 0} min={-2} max={4} step={0.1} onChange={(shoulderOffsetY) => patchC3({ shoulderOffsetY })} />
               <NumberField id="c3-fkick" label="Sprint FOV +" value={c3.fovKick ?? 0} min={0} max={25} step={1} onChange={(fovKick) => patchC3({ fovKick })} />

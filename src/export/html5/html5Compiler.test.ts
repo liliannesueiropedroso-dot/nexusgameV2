@@ -4,10 +4,11 @@ import JSZip from 'jszip';
 import type { NexusProject } from '../../project/models/project';
 import { compileProjectToHtml5Zip } from './html5Compiler';
 
-function makeTestProject(): { project: NexusProject; blobs: Map<string, Blob> } {
+function makeTestProject(mode: '2d' | '3d' = '2d'): { project: NexusProject; blobs: Map<string, Blob> } {
   const project: NexusProject = {
     id: 'proj_html5',
     formatVersion: '1.0.0',
+    mode,
     name: 'Galaxia Demo',
     createdAt: 1000,
     updatedAt: 2000,
@@ -42,11 +43,25 @@ function makeTestProject(): { project: NexusProject; blobs: Map<string, Blob> } 
         thumbnailDataUrl: 'data:image/png;base64,AAAA',
         createdAt: 1000,
       },
+      {
+        id: 'asset_audio',
+        name: 'coin_sfx',
+        filename: 'coin.wav',
+        mimeType: 'audio/wav',
+        kind: 'audio',
+        format: 'wav',
+        size: 16,
+        width: 0,
+        height: 0,
+        thumbnailDataUrl: '',
+        createdAt: 1000,
+      },
     ],
   };
 
   const blobs = new Map<string, Blob>([
-    ['asset_1', new Blob(['<svg></svg>'], { type: 'image/svg+xml' })],
+    ['asset_1', new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"></svg>'], { type: 'image/svg+xml' })],
+    ['asset_audio', new Blob(['RIFF\x00\x00\x00\x00WAVE'], { type: 'audio/wav' })],
   ]);
 
   return { project, blobs };
@@ -72,15 +87,19 @@ test('compileProjectToHtml5Zip injects real Playgama Bridge SDK and config JSON'
   const portalSdkJs = await zip.file('js/portal-sdk.js')!.async('string');
 
   assert.ok(indexHtml.includes('https://bridge.playgama.com/playgama-bridge.js'));
+  assert.ok(indexHtml.includes('js/game-data.js'));
+  assert.ok(indexHtml.includes('js/nexus-offline-assets.js'));
   assert.ok(zip.file('js/pixi.min.js'));
   assert.ok(zip.file('js/nexus-runtime.js'));
   assert.ok(zip.file('data/game.json'));
+  assert.ok(zip.file('js/game-data.js'));
+  assert.ok(zip.file('js/nexus-offline-assets.js'));
   assert.ok(zip.file('assets/asset_1_ship.svg'));
   assert.equal(JSON.parse(configJson).sdk, 'playgama-bridge');
   assert.ok(portalSdkJs.includes('window.bridge.initialize()'));
 });
 
-test('compileProjectToHtml5Zip injects real Poki and CrazyGames v3 SDK scripts', async () => {
+test('compileProjectToHtml5Zip injects Poki, CrazyGames v3, Yandex, and GameDistribution SDKs', async () => {
   const { project, blobs } = makeTestProject();
 
   const pokiRes = await compileProjectToHtml5Zip(
@@ -103,4 +122,183 @@ test('compileProjectToHtml5Zip injects real Poki and CrazyGames v3 SDK scripts',
   const cgZip = await JSZip.loadAsync(await cgRes.blob.arrayBuffer());
   const cgHtml = await cgZip.file('index.html')!.async('string');
   assert.ok(cgHtml.includes('https://sdk.crazygames.com/crazygames-sdk-v3.js'));
+
+  const yandexRes = await compileProjectToHtml5Zip(
+    project,
+    blobs,
+    { portal: 'yandex', scaleMode: 'letterbox', touchControls: true, showFullscreenButton: true },
+    '/* pixi */'
+  );
+  const yandexZip = await JSZip.loadAsync(await yandexRes.blob.arrayBuffer());
+  const yandexHtml = await yandexZip.file('index.html')!.async('string');
+  const yandexPortalJs = await yandexZip.file('js/portal-sdk.js')!.async('string');
+  assert.ok(yandexHtml.includes('https://yandex.ru/games/sdk/v2'));
+  assert.ok(yandexPortalJs.includes('window.YaGames.init()'));
+  assert.ok(yandexPortalJs.includes('IS_FILE_PROTOCOL'));
+
+  const gdRes = await compileProjectToHtml5Zip(
+    project,
+    blobs,
+    {
+      portal: 'gamedistribution',
+      gameDistributionId: 'gd-test-1234',
+      scaleMode: 'letterbox',
+      touchControls: false,
+      showFullscreenButton: true,
+    },
+    '/* pixi */'
+  );
+  const gdZip = await JSZip.loadAsync(await gdRes.blob.arrayBuffer());
+  const gdHtml = await gdZip.file('index.html')!.async('string');
+  assert.ok(gdHtml.includes('gd-test-1234'));
+  assert.ok(gdHtml.includes('https://html5.api.gamedistribution.com/main.min.js'));
 });
+
+test('compileProjectToHtml5Zip embeds hybrid offline assets for serverless file:// play and supports disabling it', async () => {
+  const { project, blobs } = makeTestProject('2d');
+  const hybridRes = await compileProjectToHtml5Zip(
+    project,
+    blobs,
+    {
+      portal: 'web',
+      scaleMode: 'letterbox',
+      touchControls: true,
+      showFullscreenButton: true,
+      offlineAssets: true,
+    },
+    '/* pixi */'
+  );
+  const hybridZip = await JSZip.loadAsync(await hybridRes.blob.arrayBuffer());
+  const gameDataJs = await hybridZip.file('js/game-data.js')!.async('string');
+  const offlineAssetsJs = await hybridZip.file('js/nexus-offline-assets.js')!.async('string');
+  const runtimeJs = await hybridZip.file('js/nexus-runtime.js')!.async('string');
+
+  assert.ok(gameDataJs.startsWith('window.__NEXUS_GAME_DATA__ = '));
+  assert.ok(offlineAssetsJs.startsWith('window.__NEXUS_OFFLINE_ASSETS__ = '));
+  assert.ok(offlineAssetsJs.includes('data:image/svg+xml;base64,'));
+  assert.ok(offlineAssetsJs.includes('data:audio/wav;base64,'));
+  assert.ok(runtimeJs.includes('loadGameData2D'));
+  assert.ok(runtimeJs.includes('loadPixiImageFromUrl'));
+
+  // 3D export also includes offline helpers + GLB/FBX/texture fallback
+  const { project: proj3d, blobs: blobs3d } = makeTestProject('3d');
+  const res3d = await compileProjectToHtml5Zip(
+    proj3d,
+    blobs3d,
+    {
+      portal: 'web',
+      scaleMode: 'letterbox',
+      touchControls: false,
+      showFullscreenButton: true,
+      offlineAssets: true,
+    },
+    undefined,
+    '/* three */'
+  );
+  const zip3d = await JSZip.loadAsync(await res3d.blob.arrayBuffer());
+  const runtime3dJs = await zip3d.file('js/nexus-3d-runtime.js')!.async('string');
+  assert.ok(zip3d.file('js/game-data.js'));
+  assert.ok(zip3d.file('js/nexus-offline-assets.js'));
+  assert.ok(runtime3dJs.includes('loadGameData3D'));
+  assert.ok(runtime3dJs.includes('loadTexture3D'));
+  assert.ok(runtime3dJs.includes('gltfLoader.parse'));
+
+  // Disabling offlineAssets omits nexus-offline-assets.js to save ~33% size while keeping game-data.js
+  const portalOnlyRes = await compileProjectToHtml5Zip(
+    project,
+    blobs,
+    {
+      portal: 'crazygames',
+      scaleMode: 'letterbox',
+      touchControls: true,
+      showFullscreenButton: true,
+      offlineAssets: false,
+    },
+    '/* pixi */'
+  );
+  const portalOnlyZip = await JSZip.loadAsync(await portalOnlyRes.blob.arrayBuffer());
+  const portalOnlyHtml = await portalOnlyZip.file('index.html')!.async('string');
+  assert.equal(portalOnlyZip.file('js/nexus-offline-assets.js'), null);
+  assert.ok(portalOnlyZip.file('js/game-data.js'));
+  assert.ok(!portalOnlyHtml.includes('nexus-offline-assets.js'));
+});
+
+test('exported index.html omits pause and fullscreen HUD unless explicitly enabled', async () => {
+  const { project, blobs } = makeTestProject('3d');
+  const defaultRes = await compileProjectToHtml5Zip(
+    project,
+    blobs,
+    {
+      portal: 'web',
+      scaleMode: 'letterbox',
+      touchControls: false,
+      showFullscreenButton: false,
+      offlineAssets: true,
+    },
+    undefined,
+    '/* three */'
+  );
+  const defaultZip = await JSZip.loadAsync(await defaultRes.blob.arrayBuffer());
+  const defaultHtml = await defaultZip.file('index.html')!.async('string');
+
+  assert.equal(defaultHtml.includes('id="nx-pause-btn"'), false);
+  assert.equal(defaultHtml.includes('id="nx-fs-btn"'), false);
+  assert.equal(defaultHtml.includes('id="nx-hud"'), false);
+  assert.ok(defaultHtml.includes('id="nx-pause-overlay"'));
+
+  const optedInRes = await compileProjectToHtml5Zip(
+    project,
+    blobs,
+    {
+      portal: 'web',
+      scaleMode: 'letterbox',
+      touchControls: false,
+      showFullscreenButton: true,
+      showPauseButton: true,
+      offlineAssets: true,
+    },
+    undefined,
+    '/* three */'
+  );
+  const optedInZip = await JSZip.loadAsync(await optedInRes.blob.arrayBuffer());
+  const optedInHtml = await optedInZip.file('index.html')!.async('string');
+  assert.ok(optedInHtml.includes('id="nx-pause-btn"'));
+  assert.ok(optedInHtml.includes('id="nx-fs-btn"'));
+  assert.ok(optedInHtml.includes('id="nx-hud"'));
+});
+
+test('3D exported runtime parses cleanly and preserves skeleton FSM and sky dome parity', async () => {
+  const { project, blobs } = makeTestProject('3d');
+  const res3d = await compileProjectToHtml5Zip(
+    project,
+    blobs,
+    {
+      portal: 'web',
+      scaleMode: 'letterbox',
+      touchControls: false,
+      showFullscreenButton: false,
+      offlineAssets: true,
+    },
+    undefined,
+    '/* three */'
+  );
+  const zip3d = await JSZip.loadAsync(await res3d.blob.arrayBuffer());
+  const runtime3dJs = await zip3d.file('js/nexus-3d-runtime.js')!.async('string');
+
+  // Must parse as valid JavaScript with zero syntax/escaping errors
+  assert.doesNotThrow(() => new Function(runtime3dJs));
+
+  // Skeleton + Animation FSM parity checks
+  assert.ok(runtime3dJs.includes('function detectModelFormat3D'));
+  assert.ok(runtime3dJs.includes('function retargetClipForRoot3D'));
+  assert.ok(runtime3dJs.includes('function resolveActionForEntry3D'));
+  assert.ok(runtime3dJs.includes('fsmJustPressed'));
+  assert.ok(runtime3dJs.includes('justPressedKeys: fsmJustPressed'));
+  assert.ok(runtime3dJs.includes('var oldAct = mm.activeAction || null;'));
+
+  // Sky dome camera tracking & visibility guard checks
+  assert.ok(runtime3dJs.includes('vLocalDir'));
+  assert.ok(runtime3dJs.includes('skyRef.mesh.position.copy(camera.position)'));
+  assert.ok(runtime3dJs.includes('Boolean(lt.dayNightEnabled && !lt.skyDomeAssetId)'));
+});
+

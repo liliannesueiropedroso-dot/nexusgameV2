@@ -1,7 +1,8 @@
 import type { NexusPluginPackage, NexusScriptAsset, PrefabDefinition } from '../../project/models/project';
 import { compileRuntimePlugins, type CompiledRuntimePlugin } from '../../plugins/pluginSystem';
 import { createId } from '../../utils/id';
-import { stageDeltaToParentLocal } from '../core/math';
+import { getWorldTransform, stageDeltaToParentLocal } from '../core/math';
+import { stepSmartCamera2D } from '../camera/smartCamera2d';
 import { buildGridNav2D, findPath2D, hasLineOfSight2D, type GridNav2D } from '../ai2d/gridPathfinding2d';
 import {
   resolvePlatformerConfig,
@@ -1656,8 +1657,9 @@ function build2DScriptApi(
             : opts.target?.id
               ? objectMap.get(opts.target.id)
               : undefined;
-        const x = opts.x ?? tgt?.transform.x ?? 640;
-        const y = opts.y ?? tgt?.transform.y ?? 360;
+        const tgtW = tgt ? (tgt.parentId ? getWorldTransform(tgt, objectMap) : tgt.transform) : null;
+        const x = opts.x ?? tgtW?.x ?? 640;
+        const y = opts.y ?? tgtW?.y ?? 360;
         const presetId = (opts.preset ?? 'sparks') as 'fire' | 'smoke' | 'sparks' | 'magic' | 'explosion' | 'liquid' | 'waterfall' | 'ripple';
         const defs = getParticlePresetDefaults(presetId);
         emitParticlesFromConfig(
@@ -3455,9 +3457,10 @@ export function stepSimulation(
         } else {
           state.soundQueue.push({ kind: 'synth', preset: 'coin', channel: 'sfx', volume: colSoundVol });
         }
+        const objW = obj.parentId ? getWorldTransform(obj, objectMap) : obj.transform;
         state.particles.push({
-          x: obj.transform.x,
-          y: obj.transform.y,
+          x: objW.x,
+          y: objW.y,
           color: '#34d399',
           count: 10,
           age: 0,
@@ -3470,56 +3473,24 @@ export function stepSimulation(
   // 7. Partículas continuas de emisores
   stepEmitterParticles(state, dt);
 
-  // 8. Cámara de seguimiento suave (Camera2D o componente juice.camera_follow / override por cable)
-  const camCfg = state.scene.cameraConfig;
-  const followObj =
-    (state.cameraFollowOverrideId ? objectMap.get(state.cameraFollowOverrideId) : null) ??
-    (camCfg?.followObjectId
-      ? objectMap.get(camCfg.followObjectId)
-      : objects.find((o) => o.visible && o.components.some((c) => c.enabled && c.type === 'juice.camera_follow')));
+  // 8. Cámara inteligente 2D (Fija, Seguimiento, Lateral, Isométrica, Deadzone, Room Snap + Mundo expandible)
+  const camStep = stepSmartCamera2D({
+    camCfg: state.scene.cameraConfig,
+    stage: state.stage,
+    objects,
+    bodies: state.bodies,
+    cameraPos: state.cameraPos,
+    cameraFollowOverrideId: state.cameraFollowOverrideId,
+  });
+  state.cameraPos.x = camStep.nextX;
+  state.cameraPos.y = camStep.nextY;
 
-  if (followObj) {
-    const followComp = followObj.components.find(
-      (c) => c.enabled && c.type === 'juice.camera_follow'
-    );
-    const desiredX = followObj.transform.x - state.stage.width * 0.5;
-    const desiredY = followObj.transform.y - state.stage.height * 0.5;
-    const dzW = (camCfg?.deadzoneW ?? 0) * 0.5;
-    const dzH = (camCfg?.deadzoneH ?? 0) * 0.5;
-    let targetCamX = state.cameraPos.x;
-    let targetCamY = state.cameraPos.y;
-    if (Math.abs(desiredX - targetCamX) > dzW) {
-      targetCamX = desiredX - Math.sign(desiredX - targetCamX) * dzW;
-    }
-    if (Math.abs(desiredY - targetCamY) > dzH) {
-      targetCamY = desiredY - Math.sign(desiredY - targetCamY) * dzH;
-    }
-    const lerp = Math.max(
-      0.02,
-      Math.min(1, Number(followComp?.config.lerp ?? camCfg?.lerp ?? 0.14))
-    );
-    const prevCamX = state.cameraPos.x;
-    const prevCamY = state.cameraPos.y;
-    state.cameraPos.x += (targetCamX - state.cameraPos.x) * lerp;
-    state.cameraPos.y += (targetCamY - state.cameraPos.y) * lerp;
-    const clampBounds = followComp ? Boolean(followComp.config.clampToBounds) : Boolean(camCfg?.clampToBounds);
-    if (clampBounds) {
-      const maxW = Math.max(state.stage.width, camCfg?.worldWidth ?? state.stage.width);
-      const maxH = Math.max(state.stage.height, camCfg?.worldHeight ?? state.stage.height);
-      state.cameraPos.x = Math.max(0, Math.min(maxW - state.stage.width, state.cameraPos.x));
-      state.cameraPos.y = Math.max(0, Math.min(maxH - state.stage.height, state.cameraPos.y));
-    }
-
-    // Aplicar efecto Parallax a capas de fondo
-    const dCamX = state.cameraPos.x - prevCamX;
-    const dCamY = state.cameraPos.y - prevCamY;
-    if (dCamX !== 0 || dCamY !== 0) {
-      for (const obj of objects) {
-        const px = obj.components.find((c) => c.enabled && c.type === 'juice.parallax_layer');
-        if (px) {
-          obj.transform.x += dCamX * (1 - Number(px.config.factorX ?? 0.4));
-          obj.transform.y += dCamY * (1 - Number(px.config.factorY ?? 0.15));
-        }
+  if (camStep.deltaX !== 0 || camStep.deltaY !== 0) {
+    for (const obj of objects) {
+      const px = obj.components.find((c) => c.enabled && c.type === 'juice.parallax_layer');
+      if (px) {
+        obj.transform.x += camStep.deltaX * (1 - Number(px.config.factorX ?? 0.4));
+        obj.transform.y += camStep.deltaY * (1 - Number(px.config.factorY ?? 0.15));
       }
     }
   }

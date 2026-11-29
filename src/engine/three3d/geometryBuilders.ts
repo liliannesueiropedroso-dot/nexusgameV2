@@ -54,20 +54,17 @@ export function buildStairsGeometry(steps = 6): THREE.BufferGeometry {
 }
 
 export function buildArchGeometry(): THREE.BufferGeometry {
+  // Trazo único cerrado en forma de U invertida (evita borde superpuesto y triángulos duplicados en ExtrudeGeometry)
   const outer = new THREE.Shape();
   outer.moveTo(-0.5, -0.5);
+  outer.lineTo(-0.28, -0.5);
+  outer.lineTo(-0.28, 0.05);
+  outer.absarc(0, 0.05, 0.28, Math.PI, 0, true);
+  outer.lineTo(0.28, -0.5);
   outer.lineTo(0.5, -0.5);
   outer.lineTo(0.5, 0.5);
   outer.lineTo(-0.5, 0.5);
   outer.closePath();
-
-  const hole = new THREE.Path();
-  hole.moveTo(-0.28, -0.5);
-  hole.lineTo(0.28, -0.5);
-  hole.lineTo(0.28, 0.05);
-  hole.absarc(0, 0.05, 0.28, 0, Math.PI, false);
-  hole.lineTo(-0.28, -0.5);
-  outer.holes.push(hole);
 
   const extrude = new THREE.ExtrudeGeometry(outer, {
     depth: 1,
@@ -84,28 +81,82 @@ export function serializeBufferGeometry(geometry: THREE.BufferGeometry): Seriali
   const normAttr = geometry.getAttribute('normal');
   const uvAttr = geometry.getAttribute('uv');
   const idx = geometry.getIndex();
+  const dr = geometry.drawRange;
 
   const positions = posAttr ? Array.from(posAttr.array as Float32Array) : [];
   const normals = normAttr ? Array.from(normAttr.array as Float32Array) : [];
   const uvs = uvAttr ? Array.from(uvAttr.array as Float32Array) : undefined;
-  const indices = idx ? Array.from(idx.array as Iterable<number>) : undefined;
+  let indices: number[] | undefined;
+  if (idx) {
+    const start = Math.max(0, dr?.start ?? 0);
+    const end =
+      dr && dr.count !== Infinity
+        ? Math.min(idx.count, start + dr.count)
+        : idx.count;
+    indices = [];
+    for (let i = start; i < end; i++) {
+      indices.push(idx.getX(i));
+    }
+  }
 
   return { positions, normals, uvs, indices };
 }
 
 export function deserializeBufferGeometry(data: SerializedCsgGeometry): THREE.BufferGeometry {
   const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(data.positions, 3));
-  if (data.normals && data.normals.length === data.positions.length) {
-    geom.setAttribute('normal', new THREE.Float32BufferAttribute(data.normals, 3));
+  const rawPos = Array.isArray(data?.positions) ? data.positions : [];
+  const vertCount = Math.floor(rawPos.length / 3);
+  if (vertCount < 3) {
+    return new THREE.BoxGeometry(1, 1, 1);
   }
-  if (data.uvs && data.uvs.length > 0) {
-    geom.setAttribute('uv', new THREE.Float32BufferAttribute(data.uvs, 2));
+  const safePos = new Float32Array(vertCount * 3);
+  for (let i = 0; i < vertCount * 3; i++) {
+    const v = Number(rawPos[i]);
+    safePos[i] = Number.isFinite(v) ? v : 0;
   }
-  if (data.indices && data.indices.length > 0) {
-    geom.setIndex(data.indices);
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(safePos, 3));
+
+  if (Array.isArray(data.normals) && data.normals.length === vertCount * 3) {
+    const safeNorm = new Float32Array(vertCount * 3);
+    for (let i = 0; i < vertCount * 3; i++) {
+      const v = Number(data.normals[i]);
+      safeNorm[i] = Number.isFinite(v) ? v : 0;
+    }
+    geom.setAttribute('normal', new THREE.Float32BufferAttribute(safeNorm, 3));
   }
-  if (!data.normals || data.normals.length !== data.positions.length) {
+  if (Array.isArray(data.uvs) && data.uvs.length === vertCount * 2) {
+    const safeUv = new Float32Array(vertCount * 2);
+    for (let i = 0; i < vertCount * 2; i++) {
+      const v = Number(data.uvs[i]);
+      safeUv[i] = Number.isFinite(v) ? v : 0;
+    }
+    geom.setAttribute('uv', new THREE.Float32BufferAttribute(safeUv, 2));
+  }
+  if (Array.isArray(data.indices) && data.indices.length >= 3) {
+    const safeIndices: number[] = [];
+    for (let i = 0; i + 2 < data.indices.length; i += 3) {
+      const i0 = data.indices[i];
+      const i1 = data.indices[i + 1];
+      const i2 = data.indices[i + 2];
+      if (
+        Number.isInteger(i0) &&
+        Number.isInteger(i1) &&
+        Number.isInteger(i2) &&
+        i0 >= 0 &&
+        i1 >= 0 &&
+        i2 >= 0 &&
+        i0 < vertCount &&
+        i1 < vertCount &&
+        i2 < vertCount
+      ) {
+        safeIndices.push(i0, i1, i2);
+      }
+    }
+    if (safeIndices.length >= 3) {
+      geom.setIndex(safeIndices);
+    }
+  }
+  if (!geom.getAttribute('normal')) {
     geom.computeVertexNormals();
   }
   geom.computeBoundingBox();

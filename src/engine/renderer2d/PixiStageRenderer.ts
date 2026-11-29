@@ -11,6 +11,10 @@ import {
   TilingSprite,
 } from 'pixi.js';
 import { loadHtmlImage } from '../../assets/thumbnails/thumbnailGenerator';
+import {
+  computeCameraViewportRect2D,
+  resolveWorldBounds2D,
+} from '../camera/smartCamera2d';
 import { degToRad, getObjectWorldCorners, getWorldTransform } from '../core/math';
 import { buildObjectMap } from '../core/sceneGraph';
 import type {
@@ -483,8 +487,23 @@ export class PixiStageRenderer {
       return;
     }
 
+    const isWorldVisible2D = (
+      obj: GameObjectData,
+      objMap: Map<string, GameObjectData>
+    ): boolean => {
+      let cur: GameObjectData | undefined = obj;
+      const visited = new Set<string>();
+      while (cur && !visited.has(cur.id)) {
+        if (!cur.visible) return false;
+        visited.add(cur.id);
+        cur = cur.parentId ? objMap.get(cur.parentId) : undefined;
+      }
+      return true;
+    };
+
+    const objectMap = buildObjectMap(this.currentScene.objects);
     const lights = this.currentScene.objects.filter(
-      (o) => o.visible && o.type === 'light_2d' && o.light2d
+      (o) => isWorldVisible2D(o, objectMap) && o.type === 'light_2d' && o.light2d
     );
     const lightingCfg = this.currentScene.lighting;
     const hasCustomLighting =
@@ -509,18 +528,29 @@ export class PixiStageRenderer {
     const smartBounce = lightingCfg?.smartBounce ? 1 : 0;
     const bounceIntensity = lightingCfg?.bounceIntensity ?? 0.3;
 
+    const worldById = new Map<string, ReturnType<typeof getWorldTransform>>();
+    const getWT = (o: GameObjectData) => {
+      let wt = worldById.get(o.id);
+      if (!wt) {
+        wt = o.parentId ? getWorldTransform(o, objectMap) : o.transform;
+        worldById.set(o.id, wt);
+      }
+      return wt;
+    };
+
     let anyShadowCasting = false;
     let lightsSig = '';
     for (const lo of lights) {
       const l = lo.light2d!;
+      const wt = getWT(lo);
       if (l.castShadows) anyShadowCasting = true;
-      lightsSig += `|${lo.id}:${Math.round(lo.transform.x)},${Math.round(lo.transform.y)},${Math.round(lo.transform.rotation)},${l.radius},${l.intensity},${l.softness},${l.color},${l.kind},${l.angleDeg},${l.directionDeg},${l.castShadows ? 1 : 0}`;
+      lightsSig += `|${lo.id}:${Math.round(wt.x)},${Math.round(wt.y)},${Math.round(wt.rotation)},${l.radius},${l.intensity},${l.softness},${l.color},${l.kind},${l.angleDeg},${l.directionDeg},${l.castShadows ? 1 : 0}`;
     }
 
     const occObjects = anyShadowCasting
       ? this.currentScene.objects.filter(
           (o) =>
-            o.visible &&
+            isWorldVisible2D(o, objectMap) &&
             o.type !== 'light_2d' &&
             o.components.some((c) => c.enabled && c.type === 'solid')
         )
@@ -528,7 +558,8 @@ export class PixiStageRenderer {
 
     let occSig = '';
     for (const occ of occObjects) {
-      occSig += `|${occ.id}:${Math.round(occ.transform.x)},${Math.round(occ.transform.y)},${occ.transform.width},${occ.transform.height},${Math.round(occ.transform.rotation)}`;
+      const wt = getWT(occ);
+      occSig += `|${occ.id}:${Math.round(wt.x)},${Math.round(wt.y)},${Math.round(occ.transform.width * Math.abs(wt.scaleX))},${Math.round(occ.transform.height * Math.abs(wt.scaleY))},${Math.round(wt.rotation)}`;
     }
 
     const sig = `${this.mode}|${viewW}x${viewH}@${viewX},${viewY}|${ambientIntensity}|${ambientColor}|${smartBounce}|${bounceIntensity}${lightsSig}${occSig}`;
@@ -560,23 +591,27 @@ export class PixiStageRenderer {
     const { mainCtx, scratchCtx, sprite, texture } = buffers;
     mainCtx.clearRect(0, 0, viewW, viewH);
 
-    // Recopilar sólidos proyectores de sombra 2D
-    const occluders = occObjects.map((occ) => ({
-      x: occ.transform.x,
-      y: occ.transform.y,
-      width: occ.transform.width * Math.abs(occ.transform.scaleX),
-      height: occ.transform.height * Math.abs(occ.transform.scaleY),
-      rotationDeg: occ.transform.rotation,
-      anchorX: occ.transform.anchorX,
-      anchorY: occ.transform.anchorY,
-    }));
+    // Recopilar sólidos proyectores de sombra 2D en coordenadas del mundo
+    const occluders = occObjects.map((occ) => {
+      const wt = getWT(occ);
+      return {
+        x: wt.x,
+        y: wt.y,
+        width: occ.transform.width * Math.abs(wt.scaleX),
+        height: occ.transform.height * Math.abs(wt.scaleY),
+        rotationDeg: wt.rotation,
+        anchorX: occ.transform.anchorX,
+        anchorY: occ.transform.anchorY,
+      };
+    });
 
     const stops = [0, 0.14, 0.28, 0.45, 0.62, 0.78, 0.9, 1];
 
     for (const lightObj of lights) {
       const l = lightObj.light2d!;
-      const lx = lightObj.transform.x;
-      const ly = lightObj.transform.y;
+      const lw = getWT(lightObj);
+      const lx = lw.x;
+      const ly = lw.y;
       const radius = Math.max(16, Number(l.radius) || 280);
       const intensity = Math.max(0, Number(l.intensity) ?? 1);
       if (intensity <= 0.005) continue;
@@ -599,7 +634,7 @@ export class PixiStageRenderer {
       scratchCtx.fillStyle = grad;
       if (l.kind === 'spot') {
         const halfRad = degToRad(Math.max(5, Math.min(170, l.angleDeg || 55)) * 0.5);
-        const dirRad = degToRad((l.directionDeg || 0) + lightObj.transform.rotation);
+        const dirRad = degToRad((l.directionDeg || 0) + lw.rotation);
         scratchCtx.beginPath();
         scratchCtx.moveTo(localX, localY);
         scratchCtx.arc(localX, localY, radius, dirRad - halfRad, dirRad + halfRad);
@@ -760,8 +795,9 @@ export class PixiStageRenderer {
       if (this.debugBodies) {
         const body = this.debugBodies.get(obj.id);
         if (body && (Math.abs(body.vx) > 2 || Math.abs(body.vy) > 2)) {
-          g.moveTo(obj.transform.x, obj.transform.y);
-          g.lineTo(obj.transform.x + body.vx * 0.2, obj.transform.y + body.vy * 0.2);
+          const wt = obj.parentId ? getWorldTransform(obj, objectMap) : obj.transform;
+          g.moveTo(wt.x, wt.y);
+          g.lineTo(wt.x + body.vx * 0.2, wt.y + body.vy * 0.2);
           g.stroke({ width: 2 * invZoom, color: 0x38bdf8, alpha: 0.9 });
         }
       }
@@ -890,14 +926,21 @@ export class PixiStageRenderer {
   }
 
   private drawStageBackdrop(): void {
-    const { width, height } = this.currentStage;
-    const sig = `${width}x${height}|${this.currentBgColor}`;
+    const bounds = resolveWorldBounds2D(this.currentScene?.cameraConfig, this.currentStage);
+    const bgHex = parseHexColor(this.currentBgColor, 0x131b2e);
+    if (this.mode === 'preview' && this.app) {
+      this.app.renderer.background.color = bgHex;
+    }
+    const sig = `${this.mode}|${bounds.minX},${bounds.minY},${bounds.width}x${bounds.height}|${this.currentBgColor}`;
     if (sig === this.lastBackdropSig) return;
     this.lastBackdropSig = sig;
     const g = this.stageBackdrop;
     g.clear();
-    const bgHex = parseHexColor(this.currentBgColor, 0x131b2e);
-    g.rect(0, 0, width, height);
+    if (this.mode === 'preview') {
+      g.rect(bounds.minX - 4000, bounds.minY - 4000, bounds.width + 8000, bounds.height + 8000);
+    } else {
+      g.rect(bounds.minX, bounds.minY, bounds.width, bounds.height);
+    }
     g.fill({ color: bgHex, alpha: 1 });
   }
 
@@ -911,33 +954,57 @@ export class PixiStageRenderer {
       return;
     }
 
-    const { width, height } = this.currentStage;
+    const bounds = resolveWorldBounds2D(this.currentScene.cameraConfig, this.currentStage);
     const step = Math.max(8, this.currentScene.gridSize || 32);
+    const isIso = Boolean(this.currentScene.cameraConfig?.isometricGrid);
+    const isoW = Math.max(24, Number(this.currentScene.cameraConfig?.isoTileWidth || step * 2));
+    const isoH = Math.max(12, Number(this.currentScene.cameraConfig?.isoTileHeight || step));
     const zoomBucket = Math.round(Math.max(this.currentCamera.zoom, 0.25) * 20) / 20;
-    const sig = `${width}x${height}|${step}|${zoomBucket}`;
+    const sig = `${bounds.minX},${bounds.minY},${bounds.maxX},${bounds.maxY}|${step}|${isIso}|${isoW}x${isoH}|${zoomBucket}`;
     if (sig === this.lastGridSig) return;
     this.lastGridSig = sig;
 
     g.clear();
-    for (let gx = step; gx < width; gx += step) {
+    if (isIso) {
+      const slope = isoH / isoW;
+      const startX = Math.floor(bounds.minX / isoW) * isoW;
+      const endX = Math.ceil(bounds.maxX / isoW) * isoW;
+      const spanY = bounds.maxY - bounds.minY;
+      for (let gx = startX - spanY / slope; gx <= endX + spanY / slope; gx += isoW) {
+        g.moveTo(gx, bounds.minY);
+        g.lineTo(gx + spanY / slope, bounds.maxY);
+        g.stroke({ width: 0.9 / zoomBucket, color: 0x67e8f9, alpha: 0.11 });
+
+        g.moveTo(gx, bounds.minY);
+        g.lineTo(gx - spanY / slope, bounds.maxY);
+        g.stroke({ width: 0.9 / zoomBucket, color: 0x67e8f9, alpha: 0.11 });
+      }
+      return;
+    }
+
+    const startGx = Math.ceil(bounds.minX / step) * step;
+    for (let gx = startGx; gx < bounds.maxX; gx += step) {
+      const isOrigin = gx === 0;
       const isMajor = gx % (step * 4) === 0;
-      g.moveTo(gx, 0);
-      g.lineTo(gx, height);
+      g.moveTo(gx, bounds.minY);
+      g.lineTo(gx, bounds.maxY);
       g.stroke({
-        width: (isMajor ? 1.2 : 0.8) / zoomBucket,
-        color: 0xffffff,
-        alpha: isMajor ? 0.1 : 0.045,
+        width: (isOrigin ? 1.8 : isMajor ? 1.2 : 0.8) / zoomBucket,
+        color: isOrigin ? 0x60a5fa : 0xffffff,
+        alpha: isOrigin ? 0.25 : isMajor ? 0.1 : 0.045,
       });
     }
 
-    for (let gy = step; gy < height; gy += step) {
+    const startGy = Math.ceil(bounds.minY / step) * step;
+    for (let gy = startGy; gy < bounds.maxY; gy += step) {
+      const isOrigin = gy === 0;
       const isMajor = gy % (step * 4) === 0;
-      g.moveTo(0, gy);
-      g.lineTo(width, gy);
+      g.moveTo(bounds.minX, gy);
+      g.lineTo(bounds.maxX, gy);
       g.stroke({
-        width: (isMajor ? 1.2 : 0.8) / zoomBucket,
-        color: 0xffffff,
-        alpha: isMajor ? 0.1 : 0.045,
+        width: (isOrigin ? 1.8 : isMajor ? 1.2 : 0.8) / zoomBucket,
+        color: isOrigin ? 0x60a5fa : 0xffffff,
+        alpha: isOrigin ? 0.25 : isMajor ? 0.1 : 0.045,
       });
     }
   }
@@ -949,13 +1016,39 @@ export class PixiStageRenderer {
     const invZoom = 1 / Math.max(this.currentCamera.zoom, 0.2);
 
     if (this.mode === 'preview') {
-      g.rect(0, 0, width, height);
-      g.stroke({ width: 1 * invZoom, color: 0x33333d, alpha: 0.7 });
       return;
     }
 
+    const bounds = resolveWorldBounds2D(this.currentScene?.cameraConfig, this.currentStage);
+    if (bounds.isExpanded) {
+      g.rect(bounds.minX, bounds.minY, bounds.width, bounds.height);
+      g.stroke({ width: 1.5 * invZoom, color: 0x10b981, alpha: 0.72 });
+    }
+
     g.rect(0, 0, width, height);
-    g.stroke({ width: 1.5 * invZoom, color: 0x525260, alpha: 0.9 });
+    g.stroke({ width: 1.2 * invZoom, color: 0x525260, alpha: 0.7 });
+
+    if (this.currentScene) {
+      const camRect = computeCameraViewportRect2D(
+        this.currentScene.cameraConfig,
+        this.currentStage,
+        this.currentScene.objects
+      );
+      g.rect(camRect.x, camRect.y, camRect.width, camRect.height);
+      g.stroke({ width: 1.8 * invZoom, color: 0x38bdf8, alpha: 0.92 });
+
+      const arm = Math.min(28 * invZoom, camRect.width * 0.15, camRect.height * 0.15);
+      const x1 = camRect.x;
+      const y1 = camRect.y;
+      const x2 = camRect.x + camRect.width;
+      const y2 = camRect.y + camRect.height;
+      // Esquinas estilo visor de cámara pro
+      g.moveTo(x1, y1 + arm); g.lineTo(x1, y1); g.lineTo(x1 + arm, y1);
+      g.moveTo(x2 - arm, y1); g.lineTo(x2, y1); g.lineTo(x2, y1 + arm);
+      g.moveTo(x1, y2 - arm); g.lineTo(x1, y2); g.lineTo(x1 + arm, y2);
+      g.moveTo(x2 - arm, y2); g.lineTo(x2, y2); g.lineTo(x2, y2 - arm);
+      g.stroke({ width: 3 * invZoom, color: 0x7dd3fc, alpha: 0.98 });
+    }
   }
 
   private getCellsRefId(cells: Record<string, number>): number {
@@ -1112,6 +1205,7 @@ export class PixiStageRenderer {
     }
 
     const displayMap = new Map<string, Container>();
+    const objectMap = buildObjectMap(objects);
 
     for (const obj of objects) {
       const sig = this.computeObjectVisualSig(obj);
@@ -1141,29 +1235,30 @@ export class PixiStageRenderer {
 
       if (this.mode === 'preview' && obj.visible && obj.optimization) {
         const opt = obj.optimization;
+        const wt = obj.parentId ? getWorldTransform(obj, objectMap) : obj.transform;
         const viewLeft = this.cameraFollowOffset.x;
         const viewTop = this.cameraFollowOffset.y;
         const viewW = this.currentStage.width;
         const viewH = this.currentStage.height;
         const pad =
           Math.max(
-            Math.abs(obj.transform.width * obj.transform.scaleX),
-            Math.abs(obj.transform.height * obj.transform.scaleY)
+            Math.abs(obj.transform.width * wt.scaleX),
+            Math.abs(obj.transform.height * wt.scaleY)
           ) + 80;
         if (
           opt.frustumCulling &&
           !obj.parentId &&
-          (obj.transform.x < viewLeft - pad ||
-            obj.transform.x > viewLeft + viewW + pad ||
-            obj.transform.y < viewTop - pad ||
-            obj.transform.y > viewTop + viewH + pad)
+          (wt.x < viewLeft - pad ||
+            wt.x > viewLeft + viewW + pad ||
+            wt.y < viewTop - pad ||
+            wt.y > viewTop + viewH + pad)
         ) {
           node.visible = false;
         }
         if (node.visible && opt.fadeEnabled) {
           const cx = viewLeft + viewW * 0.5;
           const cy = viewTop + viewH * 0.5;
-          const dist = Math.hypot(obj.transform.x - cx, obj.transform.y - cy);
+          const dist = Math.hypot(wt.x - cx, wt.y - cy);
           const fStart = Math.max(10, opt.fadeStart ?? 380);
           const fEnd = Math.max(fStart + 20, opt.fadeEnd ?? 620);
           if (dist >= fEnd) {
@@ -1741,9 +1836,15 @@ export class PixiStageRenderer {
           const g = new Graphics();
           const color = parseHexColor(obj.light2d?.color, 0xfde68a);
           const isSelected = this.currentSelectedIds.includes(obj.id);
-          g.circle(0, 0, 14);
-          g.fill({ color, alpha: 0.9 });
-          g.stroke({ width: 2, color: 0x0f172a });
+          // Anillo hueco sin relleno central para evitar el punto blanco bajo mezcla aditiva
+          g.circle(0, 0, 11);
+          g.stroke({ width: 1.75, color, alpha: isSelected ? 0.95 : 0.72 });
+          for (let i = 0; i < 4; i++) {
+            const a = (i * Math.PI) / 2;
+            g.moveTo(Math.cos(a) * 13, Math.sin(a) * 13);
+            g.lineTo(Math.cos(a) * 17, Math.sin(a) * 17);
+          }
+          g.stroke({ width: 1.4, color, alpha: isSelected ? 0.9 : 0.6 });
           if (isSelected) {
             const rad = obj.light2d?.radius ?? 260;
             if (obj.light2d?.kind === 'spot') {

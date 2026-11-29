@@ -45,15 +45,19 @@ import {
   undoHistory,
   type HistoryState,
 } from '../../history/historyManager';
-import type {
-  CommandBarHistoryEntry,
-  NexusProject,
-  NexusScriptAsset,
-  PrefabDefinition,
-  ProjectAssetMeta,
-  ProjectFolder,
-  ProjectSettings,
+import {
+  createSceneForProject,
+  type CommandBarHistoryEntry,
+  type NexusPluginPackage,
+  type NexusProject,
+  type NexusScriptAsset,
+  type PrefabDefinition,
+  type ProjectAssetMeta,
+  type ProjectFolder,
+  type ProjectSettings,
 } from '../../project/models/project';
+import { runEditorPluginAction } from '../../plugins/pluginSystem';
+import { executeMcpToolOnEditor } from '../../mcp/editorMcpExecutor';
 import { useAutosave, type SaveStatus } from '../../storage/autosave/useAutosave';
 import { nexusStorage } from '../../storage/indexeddb/nexusDb';
 import { createId } from '../../utils/id';
@@ -67,11 +71,11 @@ import { LeftSidebar } from '../panels/LeftSidebar';
 import { PreviewModal } from '../preview/PreviewModal';
 import { ThreeStageViewport } from '../three3d/ThreeStageViewport';
 import { VehicleBuilderModal } from '../three3d/VehicleBuilderModal';
-import { ProjectSettingsModal } from '../toolbar/ProjectSettingsModal';
+import { ProjectSettingsModal, type McpClientSettings } from '../toolbar/ProjectSettingsModal';
 import { TopToolbar } from '../toolbar/TopToolbar';
 import { BottomStatusBar } from './BottomStatusBar';
 import { CanvasViewport } from './CanvasViewport';
-import { SceneTabsBar } from './SceneTabsBar';
+import { SceneTabsBar, type CreateSceneOptions } from './SceneTabsBar';
 
 interface EditorWorkspaceProps {
   initialProject: NexusProject;
@@ -140,12 +144,44 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   const [externalCommandDraft, setExternalCommandDraft] = useState<CommandBarDraftSignal | null>(null);
   const quickCmdInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [localPlugins, setLocalPlugins] = useState<NexusPluginPackage[]>([]);
+  const [mcpConfig, setMcpConfig] = useState<McpClientSettings>(() => {
+    try {
+      const raw = window.localStorage.getItem('nexus_mcp_config_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<McpClientSettings>;
+        return {
+          enabled: parsed.enabled !== false,
+          token: typeof parsed.token === 'string' ? parsed.token : '',
+          clientPreset: parsed.clientPreset ?? 'claude',
+          customJson: typeof parsed.customJson === 'string' ? parsed.customJson : undefined,
+          verifiedAt: typeof parsed.verifiedAt === 'number' ? parsed.verifiedAt : null,
+        };
+      }
+    } catch {
+      // Ignorar localStorage bloqueado
+    }
+    return {
+      enabled: true,
+      token: '',
+      clientPreset: 'claude',
+      verifiedAt: null,
+    };
+  });
+
   const project = transientProject ?? history.present;
   const activeScene = useMemo(
     () =>
       project.scenes.find((s) => s.id === project.activeSceneId) ?? project.scenes[0],
     [project]
   );
+
+  const mergedPlugins = useMemo(() => {
+    const byId = new Map<string, NexusPluginPackage>();
+    for (const p of localPlugins) byId.set(p.id, p);
+    for (const p of project.plugins ?? []) byId.set(p.id, p);
+    return Array.from(byId.values()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }, [localPlugins, project.plugins]);
 
   const selectedObjects = useMemo(() => {
     const set = new Set(selectedIds);
@@ -173,7 +209,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     [project.settings.width, project.settings.height]
   );
 
-  // Ref para evitar closures obsoletas en atajos de teclado
+  // Ref para evitar closures obsoletas en atajos de teclado y puente MCP SSE
   const actionsRef = useRef({
     project,
     activeScene,
@@ -181,6 +217,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     history,
     isPreviewOpen,
     isExportOpen,
+    mergedPlugins,
   });
   actionsRef.current = {
     project,
@@ -189,6 +226,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     history,
     isPreviewOpen,
     isExportOpen,
+    mergedPlugins,
   };
 
   const commitProjectChange = useCallback((nextProject: NexusProject) => {
@@ -210,6 +248,202 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       });
     },
     [commitProjectChange]
+  );
+
+  // Cargar plugins locales en IndexedDB al montar el editor
+  useEffect(() => {
+    let alive = true;
+    nexusStorage
+      .listLocalPlugins()
+      .then((list) => {
+        if (alive) setLocalPlugins(list);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Puente en tiempo real entre el editor y el servidor MCP HTTP/SSE (/api/mcp)
+  useEffect(() => {
+    const editorId = `ed_${createId('mcp')}`;
+    let closed = false;
+
+    const syncConfigAndRegister = async () => {
+      try {
+        await fetch('/api/mcp/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            enabled: mcpConfig.enabled,
+            token: mcpConfig.token,
+            clientPreset: mcpConfig.clientPreset,
+          }),
+        });
+      } catch {
+        // Ignorar si el backend aún está iniciando
+      }
+
+      if (!mcpConfig.enabled || closed) return;
+      try {
+        const cur = actionsRef.current.history.present;
+        const sc = cur.scenes.find((s) => s.id === cur.activeSceneId) ?? cur.scenes[0];
+        await fetch('/api/mcp/register-editor', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            editorId,
+            projectName: cur.name,
+            mode: cur.mode ?? '2d',
+            activeSceneId: sc.id,
+            sceneCount: cur.scenes.length,
+            objectCount: sc.objects.length,
+            snapshot: {
+              id: cur.id,
+              name: cur.name,
+              mode: cur.mode ?? '2d',
+              activeSceneId: sc.id,
+              sceneCount: cur.scenes.length,
+              objectCount: sc.objects.length,
+            },
+          }),
+        });
+      } catch {
+        // Reintentado en el siguiente heartbeat
+      }
+    };
+
+    void syncConfigAndRegister();
+    if (!mcpConfig.enabled) return () => { closed = true; };
+
+    const es = new EventSource(`/api/mcp/events?editorId=${encodeURIComponent(editorId)}`);
+    const onMcpToolCall = (evt: MessageEvent) => {
+      if (closed || !evt.data) return;
+      let payload: { callId?: string; tool?: string; args?: Record<string, unknown> };
+      try {
+        payload = JSON.parse(evt.data) as typeof payload;
+      } catch {
+        return;
+      }
+      if (!payload.callId || !payload.tool) return;
+
+      const cur = actionsRef.current;
+      const outcome = executeMcpToolOnEditor({
+        tool: payload.tool,
+        args: payload.args ?? {},
+        project: cur.history.present,
+        selectedIds: cur.selectedIds,
+        plugins: cur.mergedPlugins,
+      });
+
+      if (outcome.ok && outcome.nextProject) {
+        commitProjectChange(outcome.nextProject);
+      }
+      if (outcome.ok && outcome.nextSelectedIds !== undefined) {
+        setSelectedIds(outcome.nextSelectedIds);
+      }
+      if (outcome.ok && outcome.switchToInspector) {
+        setRightTab('inspector');
+      }
+
+      void fetch('/api/mcp/tool-result', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          callId: payload.callId,
+          ok: outcome.ok,
+          result: outcome.result,
+          error: outcome.error,
+        }),
+      }).catch(() => {});
+    };
+    es.addEventListener('mcp_tool_call', onMcpToolCall as EventListener);
+
+    const heartbeatId = window.setInterval(() => {
+      void syncConfigAndRegister();
+    }, 12000);
+
+    return () => {
+      closed = true;
+      window.clearInterval(heartbeatId);
+      es.removeEventListener('mcp_tool_call', onMcpToolCall as EventListener);
+      es.close();
+    };
+  }, [mcpConfig.enabled, mcpConfig.token, mcpConfig.clientPreset, commitProjectChange]);
+
+  const handleSaveMcpConfig = useCallback((next: McpClientSettings) => {
+    setMcpConfig(next);
+    try {
+      window.localStorage.setItem('nexus_mcp_config_v1', JSON.stringify(next));
+    } catch {
+      // Ignorar localStorage restringido
+    }
+  }, []);
+
+  const handleSavePlugin = useCallback(
+    async (plugin: NexusPluginPackage) => {
+      const saved = await nexusStorage.saveLocalPlugin(plugin);
+      setLocalPlugins((prev) => {
+        const filtered = prev.filter((p) => p.id !== saved.id);
+        return [saved, ...filtered];
+      });
+      const current = actionsRef.current.history.present;
+      const prevProjPlugins = current.plugins ?? [];
+      commitProjectChange({
+        ...current,
+        plugins: [saved, ...prevProjPlugins.filter((p) => p.id !== saved.id)],
+      });
+    },
+    [commitProjectChange]
+  );
+
+  const handleTogglePlugin = useCallback(
+    async (pluginId: string, enabled: boolean) => {
+      const target = actionsRef.current.mergedPlugins.find((p) => p.id === pluginId);
+      if (!target) return;
+      await handleSavePlugin({ ...target, enabled, updatedAt: Date.now() });
+      onNotify('info', `Plugin "${target.name}" ${enabled ? 'activado' : 'desactivado'}.`);
+    },
+    [handleSavePlugin, onNotify]
+  );
+
+  const handleDeletePlugin = useCallback(
+    async (pluginId: string) => {
+      await nexusStorage.deleteLocalPlugin(pluginId).catch(() => {});
+      setLocalPlugins((prev) => prev.filter((p) => p.id !== pluginId));
+      const current = actionsRef.current.history.present;
+      commitProjectChange({
+        ...current,
+        plugins: (current.plugins ?? []).filter((p) => p.id !== pluginId),
+      });
+      onNotify('info', 'Plugin eliminado.');
+    },
+    [commitProjectChange, onNotify]
+  );
+
+  const handleRunPluginTool = useCallback(
+    (plugin: NexusPluginPackage, toolId: string) => {
+      const cur = actionsRef.current;
+      const exec = runEditorPluginAction(
+        cur.history.present,
+        cur.activeScene.id,
+        cur.selectedIds,
+        plugin,
+        { kind: 'tool', toolId }
+      );
+      if (!exec.ok) {
+        onNotify('error', exec.error || `Error al ejecutar "${plugin.name}".`);
+        return;
+      }
+      commitProjectChange(exec.nextProject);
+      setSelectedIds(exec.nextSelectedIds);
+      const lastNote = exec.notifications[exec.notifications.length - 1];
+      onNotify(
+        lastNote?.type ?? 'success',
+        lastNote?.text ?? `Herramienta de "${plugin.name}" ejecutada.`
+      );
+    },
+    [commitProjectChange, onNotify]
   );
 
   const handleManualSave = useCallback(async () => {
@@ -247,6 +481,40 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     !transientProject && !isPreviewOpen,
     handleAutosaveStatus
   );
+
+  // Guardar inmediatamente si se cierra o recarga la pestaña con cambios pendientes
+  const dirtyRef = useRef(isDirty);
+  dirtyRef.current = isDirty;
+  useEffect(() => {
+    const flushUnsaved = () => {
+      if (!dirtyRef.current) return;
+      const toPersist = actionsRef.current.history.present;
+      void nexusStorage
+        .saveProject(toPersist)
+        .then((saved) => {
+          dirtyRef.current = false;
+          setIsDirty(false);
+          setSaveStatus('saved');
+          setLastSavedAt(saved.updatedAt);
+        })
+        .catch(() => {
+          // Silencioso al cerrar la página para no bloquear la salida
+        });
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushUnsaved();
+      }
+    };
+
+    window.addEventListener('pagehide', flushUnsaved);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flushUnsaved);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
 
   const handleUndo = useCallback(() => {
     setTransientProject(null);
@@ -845,35 +1113,36 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   const handleSelectScene = useCallback(
     (sceneId: string) => {
       const current = actionsRef.current.history.present;
+      setSelectedIds([]);
+      setRightTab('inspector');
       if (current.activeSceneId === sceneId) return;
       commitProjectChange({ ...current, activeSceneId: sceneId });
-      setSelectedIds([]);
     },
     [commitProjectChange]
   );
 
   const handleCreateScene = useCallback(
-    (name: string, kind: SceneKind) => {
+    (name: string, kind: SceneKind, options?: CreateSceneOptions) => {
       const current = actionsRef.current.history.present;
-      const newScene: SceneData = {
+      const newScene = createSceneForProject({
         id: createId('scene'),
         name,
         kind,
         backgroundColor: current.settings.backgroundColor,
-        gridVisible: kind !== 'main_menu' && kind !== 'pause',
-        gridSize: 32,
-        snapToGrid: false,
-        objects: [],
-        mechanics: [],
-      };
+        mode: current.mode ?? '2d',
+        sceneContext: options?.sceneContext,
+        existingScenes: current.scenes,
+      });
       commitProjectChange({
         ...current,
         activeSceneId: newScene.id,
+        initialSceneId: options?.makeInitial ? newScene.id : current.initialSceneId,
         scenes: [...current.scenes, newScene],
       });
       setSelectedIds([]);
+      onNotify('success', `Escena "${newScene.name}" creada.`);
     },
-    [commitProjectChange]
+    [commitProjectChange, onNotify]
   );
 
   const handleDuplicateScene = useCallback(
@@ -1073,7 +1342,11 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         isDirty={isDirty}
         onBackToProjects={async () => {
           if (isDirty) {
-            await nexusStorage.saveProject(history.present);
+            try {
+              await nexusStorage.saveProject(history.present);
+            } catch {
+              // Permitir volver siempre al gestor incluso si el proyecto actual falla al guardar
+            }
           }
           onBackToProjects();
         }}
@@ -1171,7 +1444,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           onOpenVehicleWizard={() => setIsVehicleWizardOpen(true)}
         />
 
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="relative flex min-w-0 flex-1 flex-col">
           <SceneTabsBar
             scenes={project.scenes}
             activeSceneId={activeScene.id}
@@ -1183,7 +1456,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             onDeleteScene={handleDeleteScene}
             onSetInitialScene={handleSetInitialScene}
           />
-          <div className="flex min-h-0 flex-1 overflow-hidden">
+          <div className="relative z-0 flex min-h-0 flex-1 overflow-hidden">
             {(project.mode ?? '2d') === '3d' ? (
               <ThreeStageViewport
                 scene={activeScene}
@@ -1520,6 +1793,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             onOpenVehicleWizard={() => setIsVehicleWizardOpen(true)}
             project={project}
             selectedIds={selectedIds}
+            plugins={mergedPlugins}
             onCommitCommandResult={(nextProject, createdIds, summary) => {
               commitProjectChange(nextProject);
               if (createdIds.length > 0) setSelectedIds(createdIds);
@@ -1531,6 +1805,11 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             onChangeSaveSlots={(saveSlots: ProjectSaveSlot[]) =>
               commitProjectChange({ ...history.present, saveSlots })
             }
+            onSavePlugin={handleSavePlugin}
+            onTogglePlugin={handleTogglePlugin}
+            onDeletePlugin={handleDeletePlugin}
+            onRunPluginTool={handleRunPluginTool}
+            onNotify={onNotify}
           />
         </div>
 
@@ -1643,6 +1922,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       <ProjectSettingsModal
         open={isSettingsOpen}
         project={project}
+        mcpConfig={mcpConfig}
+        onSaveMcpConfig={handleSaveMcpConfig}
         onClose={() => setIsSettingsOpen(false)}
         onSave={handleSaveProjectSettings}
       />
@@ -1656,6 +1937,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         initialSceneId={project.initialSceneId ?? activeScene.id}
         prefabs={project.prefabs}
         scripts={project.scripts ?? []}
+        plugins={mergedPlugins}
         dialogues={project.dialogues ?? []}
         dataTables={project.dataTables ?? []}
         i18n={project.i18n}

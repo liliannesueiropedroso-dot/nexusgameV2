@@ -5,7 +5,9 @@ import type {
   GameObjectData,
   I18nConfig,
   ProjectVariable,
+  SceneContextType,
   SceneData,
+  SceneKind,
   TouchControlsConfig,
 } from '../../engine/core/types';
 
@@ -206,6 +208,7 @@ export interface NexusProjectSummary {
   sceneCount: number;
   objectCount: number;
   assetCount: number;
+  corrupted?: boolean;
 }
 
 /**
@@ -243,20 +246,144 @@ export interface ExportedProjectManifest {
   assets: Array<ProjectAssetMeta & { path: string }>;
 }
 
+export function isValidProjectRecord(project: unknown): project is NexusProject {
+  if (!project || typeof project !== 'object') return false;
+  const p = project as Partial<NexusProject>;
+  if (typeof p.id !== 'string' || !p.id.trim()) return false;
+  if (!p.settings || typeof p.settings !== 'object') return false;
+  if (!Array.isArray(p.scenes) || p.scenes.length === 0) return false;
+  return p.scenes.every(
+    (s) => Boolean(s) && typeof s === 'object' && typeof s.id === 'string' && Array.isArray(s.objects)
+  );
+}
+
 export function summarizeProject(project: NexusProject): NexusProjectSummary {
-  const objectCount = project.scenes.reduce((acc, s) => acc + s.objects.length, 0);
+  const safeScenes = Array.isArray(project?.scenes) ? project.scenes : [];
+  const safeAssets = Array.isArray(project?.assets) ? project.assets : [];
+  const safeSettings =
+    project?.settings && typeof project.settings === 'object' ? project.settings : null;
+  const corrupted = !isValidProjectRecord(project);
+  const objectCount = safeScenes.reduce(
+    (acc, s) => acc + (s && Array.isArray(s.objects) ? s.objects.length : 0),
+    0
+  );
   return {
-    id: project.id,
-    mode: project.mode ?? '2d',
-    name: project.name,
-    updatedAt: project.updatedAt,
-    createdAt: project.createdAt,
-    width: project.settings.width,
-    height: project.settings.height,
-    orientation: project.settings.orientation,
-    backgroundColor: project.settings.backgroundColor,
-    sceneCount: project.scenes.length,
+    id: typeof project?.id === 'string' ? project.id : 'unknown',
+    mode: project?.mode === '3d' ? '3d' : '2d',
+    name:
+      typeof project?.name === 'string' && project.name.trim().length > 0
+        ? project.name
+        : 'Proyecto sin nombre',
+    updatedAt: Number.isFinite(project?.updatedAt) ? project.updatedAt : Date.now(),
+    createdAt: Number.isFinite(project?.createdAt) ? project.createdAt : Date.now(),
+    width:
+      safeSettings && Number.isFinite(safeSettings.width) && safeSettings.width > 0
+        ? safeSettings.width
+        : 1280,
+    height:
+      safeSettings && Number.isFinite(safeSettings.height) && safeSettings.height > 0
+        ? safeSettings.height
+        : 720,
+    orientation: safeSettings?.orientation === 'vertical' ? 'vertical' : 'horizontal',
+    backgroundColor:
+      typeof safeSettings?.backgroundColor === 'string' && safeSettings.backgroundColor
+        ? safeSettings.backgroundColor
+        : '#18181b',
+    sceneCount: safeScenes.length,
     objectCount,
-    assetCount: project.assets.length,
+    assetCount: safeAssets.length,
+    corrupted,
   };
 }
+
+export function resolveSceneContextForKind(kind: SceneKind): SceneContextType {
+  switch (kind) {
+    case 'main_menu':
+    case 'level_select':
+    case 'game_over':
+    case 'victory':
+    case 'credits':
+    case 'loading':
+      return 'menu';
+    case 'pause':
+      return 'pause';
+    case 'inventory':
+    case 'shop':
+      return 'inventory';
+    case 'hud':
+    case 'dialog':
+      return 'ui';
+    case 'level':
+    case 'cutscene':
+    case 'custom':
+    default:
+      return 'gameplay';
+  }
+}
+
+export function createSceneForProject(params: {
+  id: string;
+  name: string;
+  kind: SceneKind;
+  backgroundColor: string;
+  mode?: ProjectMode;
+  sceneContext?: SceneContextType;
+  existingScenes?: SceneData[];
+}): SceneData {
+  const {
+    id,
+    name,
+    kind,
+    backgroundColor,
+    mode = '2d',
+    sceneContext,
+    existingScenes = [],
+  } = params;
+  const trimmedBase = name.trim() || `Escena_${String(existingScenes.length + 1).padStart(2, '0')}`;
+  const existingNames = new Set(existingScenes.map((s) => s.name.trim().toLowerCase()));
+  let uniqueName = trimmedBase;
+  if (existingNames.has(uniqueName.toLowerCase())) {
+    let suffix = 2;
+    while (existingNames.has(`${trimmedBase}_${suffix}`.toLowerCase())) {
+      suffix++;
+    }
+    uniqueName = `${trimmedBase}_${suffix}`;
+  }
+
+  const isGameplayScene = kind === 'level' || kind === 'cutscene' || kind === 'custom';
+  const resolvedContext = sceneContext ?? resolveSceneContextForKind(kind);
+
+  return {
+    id,
+    name: uniqueName,
+    kind,
+    sceneContext: resolvedContext,
+    backgroundColor: mode === '3d' && (!backgroundColor || backgroundColor === '#18181b')
+      ? '#131722'
+      : backgroundColor || '#18181b',
+    gridVisible: isGameplayScene,
+    gridSize: 32,
+    snapToGrid: false,
+    ...(mode === '3d'
+      ? {
+          lighting: {
+            ambientColor: '#b7c7e8',
+            ambientIntensity: 0.48,
+            smartBounce: true,
+            bounceIntensity: 0.65,
+            skyColor: '#8cb8ff',
+            groundColor: '#2d2722',
+            sunColor: '#fff5dd',
+            sunIntensity: 1.45,
+            fogEnabled: true,
+            fogColor: '#131722',
+            fogNear: 22,
+            fogFar: 95,
+          },
+        }
+      : {}),
+    objects: [],
+    mechanics: [],
+  };
+}
+

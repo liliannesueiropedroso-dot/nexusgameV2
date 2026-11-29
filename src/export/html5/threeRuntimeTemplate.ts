@@ -102,11 +102,15 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
 
   function buildArchGeometry() {
     var outer = new THREE.Shape();
-    outer.moveTo(-0.5, -0.5); outer.lineTo(0.5, -0.5); outer.lineTo(0.5, 0.5); outer.lineTo(-0.5, 0.5); outer.closePath();
-    var hole = new THREE.Path();
-    hole.moveTo(-0.28, -0.5); hole.lineTo(0.28, -0.5); hole.lineTo(0.28, 0.05);
-    hole.absarc(0, 0.05, 0.28, 0, Math.PI, false); hole.lineTo(-0.28, -0.5);
-    outer.holes.push(hole);
+    outer.moveTo(-0.5, -0.5);
+    outer.lineTo(-0.28, -0.5);
+    outer.lineTo(-0.28, 0.05);
+    outer.absarc(0, 0.05, 0.28, Math.PI, 0, true);
+    outer.lineTo(0.28, -0.5);
+    outer.lineTo(0.5, -0.5);
+    outer.lineTo(0.5, 0.5);
+    outer.lineTo(-0.5, 0.5);
+    outer.closePath();
     var g = new THREE.ExtrudeGeometry(outer, { depth: 1, bevelEnabled: false, curveSegments: 16 });
     g.translate(0, 0, -0.5);
     g.computeVertexNormals();
@@ -114,16 +118,29 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
   }
 
   function deserializeCsgGeometry(d) {
+    var rawPos = d && Array.isArray(d.positions) ? d.positions : [];
+    var vertCount = Math.floor(rawPos.length / 3);
+    if (vertCount < 3) return new THREE.BoxGeometry(1, 1, 1);
+    var safePos = new Float32Array(vertCount * 3);
+    for (var i = 0; i < vertCount * 3; i++) {
+      var v = Number(rawPos[i]);
+      safePos[i] = Number.isFinite(v) ? v : 0;
+    }
     var geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.Float32BufferAttribute(d.positions || [], 3));
-    if (d.normals && d.normals.length === (d.positions || []).length) {
-      geom.setAttribute('normal', new THREE.Float32BufferAttribute(d.normals, 3));
+    geom.setAttribute('position', new THREE.BufferAttribute(safePos, 3));
+    if (d.normals && d.normals.length === vertCount * 3) {
+      var safeNorm = new Float32Array(vertCount * 3);
+      for (var ni = 0; ni < vertCount * 3; ni++) {
+        var nv = Number(d.normals[ni]);
+        safeNorm[ni] = Number.isFinite(nv) ? nv : 0;
+      }
+      geom.setAttribute('normal', new THREE.BufferAttribute(safeNorm, 3));
     }
-    if (d.uvs && d.uvs.length > 0) {
-      geom.setAttribute('uv', new THREE.Float32BufferAttribute(d.uvs, 2));
+    if (d.uvs && d.uvs.length === vertCount * 2) {
+      geom.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(d.uvs), 2));
     }
-    if (d.indices && d.indices.length > 0) geom.setIndex(d.indices);
-    if (!d.normals || d.normals.length !== (d.positions || []).length) geom.computeVertexNormals();
+    if (d.indices && d.indices.length >= 3) geom.setIndex(d.indices);
+    if (!geom.getAttribute('normal')) geom.computeVertexNormals();
     geom.computeBoundingBox();
     geom.computeBoundingSphere();
     return geom;
@@ -272,13 +289,13 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       side: THREE.BackSide,
       depthWrite: false,
       uniforms: uniforms,
-      vertexShader: 'varying vec3 vWorldPos; void main() { vec4 wp = modelMatrix * vec4(position, 1.0); vWorldPos = wp.xyz; gl_Position = projectionMatrix * viewMatrix * wp; }',
+      vertexShader: 'varying vec3 vLocalDir; void main() { vLocalDir = position; vec4 wp = modelMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * viewMatrix * wp; }',
       fragmentShader: [
-        'uniform vec3 uZenith; uniform vec3 uHorizon; uniform float uTime; uniform float uClouds; varying vec3 vWorldPos;',
+        'uniform vec3 uZenith; uniform vec3 uHorizon; uniform float uTime; uniform float uClouds; varying vec3 vLocalDir;',
         'float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }',
         'float noise(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f); return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y); }',
         'void main() {',
-        '  vec3 dir = normalize(vWorldPos);',
+        '  vec3 dir = normalize(vLocalDir);',
         '  float h = clamp(dir.y, 0.0, 1.0);',
         '  vec3 sky = mix(uHorizon, uZenith, pow(h, 0.58));',
         '  if (uClouds > 0.5 && dir.y > 0.04) {',
@@ -291,7 +308,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         '}'
       ].join('\\n')
     });
-    var mesh = new THREE.Mesh(new THREE.SphereGeometry(180, 24, 14), mat);
+    var mesh = new THREE.Mesh(new THREE.SphereGeometry(180, 28, 18), mat);
     mesh.frustumCulled = false;
     mesh.renderOrder = -10;
     return { mesh: mesh, uniforms: uniforms };
@@ -980,7 +997,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     loadedRoot.updateMatrixWorld(true);
     loadedRoot.traverse(function (obj) {
       if (obj.isSkinnedMesh && obj.skeleton) {
-        try { obj.skeleton.calculateInverses(); obj.skeleton.update(); } catch (_) {}
+        try { obj.skeleton.update(); } catch (_) {}
       }
     });
     var box = new THREE.Box3().setFromObject(loadedRoot);
@@ -1008,6 +1025,12 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       );
     }
     wrapper.add(loadedRoot);
+    wrapper.updateMatrixWorld(true);
+    wrapper.traverse(function (obj) {
+      if (obj.isSkinnedMesh && obj.skeleton) {
+        try { obj.skeleton.update(); } catch (_) {}
+      }
+    });
     return wrapper;
   }
 
@@ -1024,18 +1047,26 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
   }
 
   function isHipOrRootBoneKey3D(nk) {
-    return nk === 'hips' || nk === 'pelvis' || nk === 'root' || nk === 'rootnode';
+    return (
+      nk === 'hips' ||
+      nk === 'pelvis' ||
+      nk === 'root' ||
+      nk === 'rootnode' ||
+      nk === 'rootmotion' ||
+      nk === 'armature' ||
+      nk === 'bip01'
+    );
   }
 
-  function retargetClipForRoot3D(clip, targetRoot) {
+  function retargetClipForRoot3D(clip, targetRoot, isPrimaryClip) {
     if (!clip || !targetRoot) return clip;
     var exactNames = new Set();
     var normalizedMap = new Map();
-    var boneRestPosMap = new Map();
+    var nodeByName = new Map();
     targetRoot.traverse(function (node) {
       if (node.name) {
         exactNames.add(node.name);
-        boneRestPosMap.set(node.name, node.position.clone());
+        nodeByName.set(node.name, node);
         var nk = normalizeBoneKey3D(node.name);
         if (nk && !normalizedMap.has(nk)) normalizedMap.set(nk, node.name);
       }
@@ -1046,45 +1077,51 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     var rawTracks = clip.tracks || [];
     for (var ti = 0; ti < rawTracks.length; ti++) {
       var track = rawTracks[ti];
-      var dotIdx = track.name.indexOf('.');
+      var propMatch = track.name.match(/(\.(?:position|quaternion|scale|rotation|morphTargetInfluences|visible|opacity|color)(?:\[[^\]]+\])?)$/);
+      var dotIdx = propMatch ? (track.name.length - propMatch[1].length) : track.name.lastIndexOf('.');
       if (dotIdx <= 0) { nextTracks.push(track); continue; }
       var targetNode = track.name.slice(0, dotIdx);
       var propPath = track.name.slice(dotIdx);
       var nk = normalizeBoneKey3D(targetNode);
-      var isRootOrBone = exactNames.has(targetNode) || normalizedMap.has(nk) || isHipOrRootBoneKey3D(nk);
-      if (propPath === '.scale' && isRootOrBone) {
-        remappedAny = true;
-        continue;
-      }
-      var finalNodeName = exactNames.has(targetNode) ? targetNode : (normalizedMap.get(nk) || targetNode);
-      var needsRename = finalNodeName !== targetNode;
-      if (propPath === '.position' && isHipOrRootBoneKey3D(nk)) {
-        var clonedPos = track.clone();
-        if (needsRename) clonedPos.name = finalNodeName + propPath;
-        var restP = boneRestPosMap.get(finalNodeName);
-        var restX = restP ? restP.x : 0;
-        var restY = restP ? restP.y : 0.9;
-        var restZ = restP ? restP.z : 0;
-        var vals = clonedPos.values;
-        var srcBaseY = vals.length >= 2 && Math.abs(vals[1]) > 0.001 ? Math.abs(vals[1]) : 1;
-        var scaleYRatio = restY > 0.001 ? restY / srcBaseY : 1;
-        for (var vi = 0; vi + 2 < vals.length; vi += 3) {
-          vals[vi] = restX;
-          vals[vi + 1] = vals[vi + 1] * scaleYRatio;
-          vals[vi + 2] = restZ;
+      if (propPath === '.scale') {
+        var scaleDestName = exactNames.has(targetNode) ? targetNode : normalizedMap.get(nk);
+        var scaleDestObj = scaleDestName ? nodeByName.get(scaleDestName) : null;
+        if (!scaleDestObj || scaleDestObj.isBone || isHipOrRootBoneKey3D(nk)) {
+          remappedAny = true;
+          continue;
         }
-        remappedAny = true;
-        nextTracks.push(clonedPos);
+      }
+      var finalNodeName = exactNames.has(targetNode) ? targetNode : normalizedMap.get(nk);
+      if (!finalNodeName) {
+        nextTracks.push(track);
         continue;
       }
-      if (needsRename) {
-        var cloned = track.clone();
-        cloned.name = finalNodeName + propPath;
-        remappedAny = true;
-        nextTracks.push(cloned);
-      } else {
+      var resolvedNk = normalizeBoneKey3D(finalNodeName);
+      var isHipPos = !isPrimaryClip && propPath === '.position' && isHipOrRootBoneKey3D(resolvedNk);
+      var needsRename = finalNodeName !== targetNode;
+      if (!needsRename && !isHipPos) {
         nextTracks.push(track);
+        continue;
       }
+      var cloned = track.clone();
+      cloned.name = finalNodeName + propPath;
+      if (isHipPos && cloned.values && cloned.values.length >= 3) {
+        var destObj = nodeByName.get(finalNodeName);
+        var restX = destObj ? destObj.position.x : 0;
+        var restY = destObj ? destObj.position.y : cloned.values[1];
+        var restZ = destObj ? destObj.position.z : 0;
+        var srcBaseY = Math.abs(cloned.values[1]) > 1e-4 ? cloned.values[1] : 1;
+        var ratioY = Math.abs(restY) > 1e-4 ? restY / srcBaseY : 1;
+        var nextVals = new Float32Array(cloned.values.length);
+        for (var vi = 0; vi + 2 < cloned.values.length; vi += 3) {
+          nextVals[vi] = restX;
+          nextVals[vi + 1] = cloned.values[vi + 1] * ratioY;
+          nextVals[vi + 2] = restZ;
+        }
+        cloned.values = nextVals;
+      }
+      remappedAny = true;
+      nextTracks.push(cloned);
     }
     if (!remappedAny) return clip;
     return new THREE.AnimationClip(clip.name, clip.duration, nextTracks, clip.blendMode);
@@ -1095,8 +1132,8 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     var cond = String(raw || '').trim();
     if (!cond || cond === 'manual') return false;
     var low = cond.toLowerCase();
-    if (low === 'falling' || low === 'isfalling') return !ctx.isGrounded && Number(ctx.vy || 0) <= 0;
-    if (low === '!falling' || low === '!isfalling') return ctx.isGrounded || Number(ctx.vy || 0) > 0;
+    if (low === 'falling' || low === 'isfalling') return !ctx.isGrounded && Number(ctx.vy || 0) <= 0.05;
+    if (low === '!falling' || low === '!isfalling') return ctx.isGrounded || Number(ctx.vy || 0) > 0.05;
     if (cond === 'animFinished' || cond === 'animFinished == true') {
       return Boolean(ctx.animFinished || (ctx.animProgress !== undefined && ctx.animProgress >= 0.99));
     }
@@ -1223,15 +1260,19 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     return false;
   }
 
+  function safeClip3d(node) {
+    return String((node && (node.clipName || node.name)) || 'idle').trim();
+  }
+
   function stepAnimFsm3d(fsm, curState, ctx) {
     if (!fsm || !fsm.states || fsm.states.length === 0) return null;
     var cur = fsm.states.find(function (s) { return s.name === curState || s.id === curState; });
     if (!cur) {
       cur = fsm.states.find(function (s) { return s.id === fsm.initialStateId; }) || fsm.states[0];
-      return { changed: true, stateName: cur.name, clipName: cur.clipName, assetId: cur.assetId || null, timeScale: cur.timeScale || 1, loopMode: cur.loopMode || 'LoopRepeat', blendDuration: 0.15, node: cur };
+      return { changed: true, stateName: cur.name, clipName: safeClip3d(cur), assetId: cur.assetId || null, timeScale: Math.max(0.1, cur.timeScale || 1), loopMode: cur.loopMode || 'LoopRepeat', blendDuration: 0.15, node: cur };
     }
     function mkRes(nxt, blend) {
-      return { changed: true, stateName: nxt.name, clipName: nxt.clipName, assetId: nxt.assetId || null, timeScale: nxt.timeScale || 1, loopMode: nxt.loopMode || 'LoopRepeat', blendDuration: Math.max(0.05, blend || 0.18), node: nxt };
+      return { changed: true, stateName: nxt.name, clipName: safeClip3d(nxt), assetId: nxt.assetId || null, timeScale: Math.max(0.1, nxt.timeScale || 1), loopMode: nxt.loopMode || 'LoopRepeat', blendDuration: Math.max(0.05, blend || 0.18), node: nxt };
     }
     var trs = fsm.transitions || [];
     var curTerm = isTerminalNode3d(cur);
@@ -1244,7 +1285,10 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       }
       return null;
     }
-    var wTerm = trs.filter(function (t) { return t.fromStateId === '*' && (String(t.conditionExpr || '').indexOf('var:') >= 0 || String(t.conditionExpr || '').indexOf('<= 0') >= 0); });
+    var wTerm = trs.filter(function (t) {
+      var ceLow = String(t.conditionExpr || '').toLowerCase();
+      return t.fromStateId === '*' && t.toStateId !== cur.id && (ceLow.indexOf('var:') >= 0 || ceLow.indexOf('death') >= 0 || ceLow.indexOf('<= 0') >= 0);
+    });
     var r1 = checkList(wTerm);
     if (r1) return r1;
     for (var ti = 0; ti < fsm.states.length; ti++) {
@@ -1257,7 +1301,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         if (stA.id !== cur.id && stA.fromAnyState && !isTerminalNode3d(stA) && nodeTriggerMatches3d(stA, ctx)) return mkRes(stA, 0.12);
       }
     }
-    var direct = trs.filter(function (t) { return t.fromStateId === cur.id; });
+    var direct = trs.filter(function (t) { return t.fromStateId === cur.id && t.toStateId !== cur.id; });
     var r2 = checkList(direct);
     if (r2) return r2;
     if (!curTerm && isLocomotionNode3d(cur, fsm.initialStateId)) {
@@ -1266,7 +1310,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         if (stL.id !== cur.id && !stL.fromAnyState && nodeTriggerMatches3d(stL, ctx)) return mkRes(stL, 0.12);
       }
     }
-    var wGen = trs.filter(function (t) { return t.fromStateId === '*' && wTerm.indexOf(t) < 0; });
+    var wGen = trs.filter(function (t) { return t.fromStateId === '*' && t.toStateId !== cur.id && wTerm.indexOf(t) < 0; });
     var r3 = checkList(wGen);
     if (r3) return r3;
     if (shouldAutoReturn3d(cur, ctx)) {
@@ -1276,7 +1320,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       else if (cur.returnMode === 'smart_locomotion') ret = resolveSmartLocomotion3d(fsm, cur, ctx);
       if (ret && ret.id !== cur.id) return mkRes(ret, 0.15);
     }
-    return { changed: false, stateName: cur.name, clipName: cur.clipName, assetId: cur.assetId || null, timeScale: cur.timeScale || 1, loopMode: cur.loopMode || 'LoopRepeat', blendDuration: 0.25, node: cur };
+    return { changed: false, stateName: cur.name, clipName: safeClip3d(cur), assetId: cur.assetId || null, timeScale: Math.max(0.1, cur.timeScale || 1), loopMode: cur.loopMode || 'LoopRepeat', blendDuration: 0.25, node: cur };
   }
 
   // ---- NavMesh A* ----
@@ -1377,10 +1421,42 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     }
   }
 
+  var OFFLINE_ASSETS = (typeof window !== 'undefined' && window.__NEXUS_OFFLINE_ASSETS__) ? window.__NEXUS_OFFLINE_ASSETS__ : {};
+  var IS_FILE_PROTOCOL = typeof window !== 'undefined' && window.location && window.location.protocol === 'file:';
+
+  function dataUrlToArrayBuffer3D(dataUrl) {
+    var comma = String(dataUrl).indexOf(',');
+    var meta = comma >= 0 ? dataUrl.slice(0, comma) : '';
+    var payload = comma >= 0 ? dataUrl.slice(comma + 1) : String(dataUrl);
+    if (meta.indexOf(';base64') >= 0) {
+      var bin = atob(payload);
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return bytes.buffer;
+    }
+    var decoded = decodeURIComponent(payload);
+    var out = new Uint8Array(decoded.length);
+    for (var j = 0; j < decoded.length; j++) out[j] = decoded.charCodeAt(j) & 0xff;
+    return out.buffer;
+  }
+
+  async function loadGameData3D() {
+    if (!IS_FILE_PROTOCOL) {
+      try {
+        var r = await fetch('data/game.json');
+        if (r.ok) return await r.json();
+      } catch (_) {}
+    }
+    if (typeof window !== 'undefined' && window.__NEXUS_GAME_DATA__) {
+      return window.__NEXUS_GAME_DATA__;
+    }
+    throw new Error('No se pudo cargar data/game.json ni el respaldo local.');
+  }
+
   async function boot() {
     if (window.NexusPortal) await window.NexusPortal.init();
-    var res = await fetch('data/game.json');
-    var gameData = await res.json();
+    var gameData = await loadGameData3D();
+    var scenes = gameData.scenes || [];
     var stageWrap = document.getElementById('nx-stage-wrap');
     var hudScoreBox = document.getElementById('nx-score-box');
     var scoreSpan = document.getElementById('nx-score');
@@ -1395,6 +1471,17 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     (gameData.assets || []).forEach(function (a) { assetMap.set(a.id, a); });
     var audioBuffers = new Map();
     var currentMusic = null;
+
+    window.addEventListener('nx-portal-pause', function () {
+      if (audioCtx && audioCtx.state === 'running') {
+        try { audioCtx.suspend(); } catch (_) {}
+      }
+    });
+    window.addEventListener('nx-portal-resume', function () {
+      if (audioCtx && audioCtx.state === 'suspended') {
+        try { audioCtx.resume(); } catch (_) {}
+      }
+    });
 
     function getAudioCtx() {
       if (!audioCtx) {
@@ -1415,8 +1502,17 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       var meta = assetMap.get(assetId);
       var ctx = getAudioCtx();
       if (!meta || !ctx) return null;
-      var r = await fetch(meta.path);
-      var ab = await r.arrayBuffer();
+      var ab = null;
+      if (!IS_FILE_PROTOCOL) {
+        try {
+          var r = await fetch(meta.path);
+          if (r.ok) ab = await r.arrayBuffer();
+        } catch (_) {}
+      }
+      if (!ab && OFFLINE_ASSETS[assetId]) {
+        ab = dataUrlToArrayBuffer3D(OFFLINE_ASSETS[assetId]);
+      }
+      if (!ab) return null;
       var decoded = await ctx.decodeAudioData(ab);
       audioBuffers.set(assetId, decoded);
       return decoded;
@@ -1532,6 +1628,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     webgl.setPixelRatio(currentActiveDpr3D);
     webgl.outputColorSpace = THREE.SRGBColorSpace;
     webgl.toneMapping = THREE.ACESFilmicToneMapping;
+    webgl.toneMappingExposure = 1.05;
     webgl.shadowMap.enabled = !software;
     webgl.shadowMap.type = THREE.PCFSoftShadowMap;
     stageWrap.appendChild(webgl.domElement);
@@ -1755,7 +1852,6 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       openDialogueNode3D(g, nextId);
     }
 
-    var scenes = gameData.scenes || [];
     var currentScene = scenes.find(function (s) { return s.id === (gameData.initialSceneId || gameData.activeSceneId); }) || scenes[0];
     var worldGroup = new THREE.Group();
     threeScene.add(worldGroup);
@@ -1784,9 +1880,42 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     var skyRef = null;
     var sunLightRef = null;
     var ambientLightRef = null;
+    var hemiLightRef = null;
     var gltfLoader = EXT.GLTFLoader ? new EXT.GLTFLoader() : null;
     var fbxLoader = EXT.FBXLoader ? new EXT.FBXLoader() : null;
     var texLoader = new THREE.TextureLoader();
+
+    function loadTexture3D(assetId, onLoad, onError) {
+      var meta = assetMap.get(assetId);
+      var offlineUrl = OFFLINE_ASSETS[assetId] || null;
+      var tex = new THREE.Texture();
+      function applyOfflineTex(dstTex) {
+        var target = dstTex || tex;
+        if (!offlineUrl) {
+          if (onError) onError();
+          return target;
+        }
+        var img = new Image();
+        img.onload = function () {
+          target.image = img;
+          target.needsUpdate = true;
+          if (onLoad) onLoad(target);
+        };
+        img.onerror = function () { if (onError) onError(); };
+        img.src = offlineUrl;
+        return target;
+      }
+      if (IS_FILE_PROTOCOL || !meta || !meta.path) {
+        return applyOfflineTex(tex);
+      }
+      var httpTex = texLoader.load(
+        meta.path,
+        function (loaded) { if (onLoad) onLoad(loaded); },
+        undefined,
+        function () { applyOfflineTex(httpTex); }
+      );
+      return httpTex;
+    }
 
     // ---- Real Chunk Asset Streaming + HLOD Combinado/Billboard ----
     var streamedTexTargets3D = new Map();
@@ -2105,7 +2234,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
             var texTargets = streamedTexTargets3D.get(entry.assetId) || [];
             if (texTargets.length > 0) {
               pendingTasks.push(new Promise(function (resolve) {
-                texLoader.load(metaA.path, function (t) {
+                loadTexture3D(entry.assetId, function (t) {
                   if (entry.refCount <= 0 || !activeStreamState3D || activeStreamState3D !== stCtx) {
                     t.dispose();
                     resolve();
@@ -2124,7 +2253,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
                     t.dispose();
                   });
                   resolve();
-                }, undefined, function () { resolve(); });
+                }, function () { resolve(); });
               }));
             }
             var glbTargets = streamedGlbTargets3D.get(entry.assetId) || [];
@@ -2305,24 +2434,83 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       }
     }
 
+    function detectModelFormat3D(meta, buf) {
+      var fmt = meta && meta.format ? String(meta.format).toLowerCase() : '';
+      var pathStr = String((meta && (meta.path || meta.name)) || '').toLowerCase();
+      if (fmt === 'fbx' || /\\.fbx$/.test(pathStr)) return 'fbx';
+      if (fmt === 'gltf' || /\\.gltf$/.test(pathStr)) return 'gltf';
+      if (fmt === 'glb' || /\\.glb$/.test(pathStr)) return 'glb';
+      if (buf && buf.byteLength >= 4) {
+        var bytes = new Uint8Array(buf, 0, Math.min(32, buf.byteLength));
+        if (bytes[0] === 0x67 && bytes[1] === 0x6c && bytes[2] === 0x54 && bytes[3] === 0x46) return 'glb';
+        var headText = '';
+        for (var bi = 0; bi < bytes.length; bi++) headText += String.fromCharCode(bytes[bi]);
+        if (headText.indexOf('Kaydara FBX') >= 0 || headText.indexOf('; FBX') >= 0) return 'fbx';
+        if (headText.trim().indexOf('{') === 0) return 'gltf';
+      }
+      return 'glb';
+    }
+
     function loadModel3DAsset(assetId, normSize, onLoaded) {
       var meta = assetMap.get(assetId);
-      if (!meta) return;
-      var pathStr = String(meta.path || meta.name || '').toLowerCase();
-      var isFbx = meta.format === 'fbx' || /\\.fbx$/.test(pathStr);
-      if (isFbx && fbxLoader) {
+      var offlineUrl = OFFLINE_ASSETS[assetId] || null;
+      if (!meta && !offlineUrl) return;
+      function parseBuffer3D(buf) {
+        var det = detectModelFormat3D(meta, buf);
+        if (det === 'fbx' && fbxLoader) {
+          var fbxRoot = fbxLoader.parse(buf, '');
+          var rawFbxAnims = Array.isArray(fbxRoot.animations) ? fbxRoot.animations.slice() : [];
+          var rootFbx = normSize !== false ? normalizeModelRoot3D(fbxRoot, normSize || 1.0) : fbxRoot;
+          onLoaded({ root: rootFbx, animations: rawFbxAnims });
+        } else if (gltfLoader) {
+          gltfLoader.parse(buf, '', function (gltf) {
+            var rawAnims = Array.isArray(gltf.animations) ? gltf.animations.slice() : [];
+            var sceneObj = gltf.scene || new THREE.Group();
+            var root = normSize !== false ? normalizeModelRoot3D(sceneObj, normSize || 1.0) : sceneObj;
+            onLoaded({ root: root, animations: rawAnims });
+          }, function (err) { console.warn('[NEXUS 3D GLTF Parse]', assetId, err); });
+        }
+      }
+      function parseOffline() {
+        if (!offlineUrl) return;
+        try {
+          parseBuffer3D(dataUrlToArrayBuffer3D(offlineUrl));
+        } catch (err) { console.warn('[NEXUS 3D Offline Model]', assetId, err); }
+      }
+      if (IS_FILE_PROTOCOL || !meta || !meta.path) {
+        if (offlineUrl) parseOffline();
+        return;
+      }
+      var detHint = detectModelFormat3D(meta, null);
+      if (detHint === 'fbx' && fbxLoader) {
         fbxLoader.load(meta.path, function (fbxRoot) {
           var rawAnims = Array.isArray(fbxRoot.animations) ? fbxRoot.animations.slice() : [];
           var root = normSize !== false ? normalizeModelRoot3D(fbxRoot, normSize || 1.0) : fbxRoot;
           onLoaded({ root: root, animations: rawAnims });
-        }, undefined, function (err) { console.warn('[NEXUS 3D FBX]', assetId, err); });
-      } else if (gltfLoader) {
+        }, undefined, function (err) {
+          if (offlineUrl) parseOffline();
+          else console.warn('[NEXUS 3D FBX]', assetId, err);
+        });
+      } else if (gltfLoader && (meta.format === 'glb' || meta.format === 'gltf' || /\\.(glb|gltf)$/i.test(String(meta.path || '')))) {
         gltfLoader.load(meta.path, function (gltf) {
           var rawAnims = Array.isArray(gltf.animations) ? gltf.animations.slice() : [];
           var sceneObj = gltf.scene || new THREE.Group();
           var root = normSize !== false ? normalizeModelRoot3D(sceneObj, normSize || 1.0) : sceneObj;
           onLoaded({ root: root, animations: rawAnims });
-        }, undefined, function (err) { console.warn('[NEXUS 3D GLTF]', assetId, err); });
+        }, undefined, function (err) {
+          if (offlineUrl) parseOffline();
+          else console.warn('[NEXUS 3D GLTF]', assetId, err);
+        });
+      } else {
+        fetch(meta.path).then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.arrayBuffer();
+        }).then(function (buf) {
+          parseBuffer3D(buf);
+        }).catch(function (err) {
+          if (offlineUrl) parseOffline();
+          else console.warn('[NEXUS 3D Model Fetch]', assetId, err);
+        });
       }
     }
 
@@ -2490,6 +2678,10 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           var prm = tgt.getAttribute('data-nexus-param') || '';
           var val = tgt.getAttribute('data-nexus-value') || '';
           if (act === 'pause.toggle') setPaused(!paused);
+          else if (act === 'fullscreen.toggle') {
+            if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(function () {});
+            else document.exitFullscreen().catch(function () {});
+          }
           else if (act === 'ui.closeSelf') wrap.style.display = 'none';
           else if (act === 'scene.restart') loadScene3D(currentScene.id);
           else if (act === 'scene.load') loadScene3D(prm);
@@ -2575,7 +2767,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       if (texAssetId && assetMap.has(texAssetId)) {
         customTex = particleTexCache.get(texAssetId) || null;
         if (!customTex) {
-          customTex = texLoader.load(assetMap.get(texAssetId).path);
+          customTex = loadTexture3D(texAssetId);
           customTex.colorSpace = THREE.SRGBColorSpace;
           particleTexCache.set(texAssetId, customTex);
         }
@@ -2659,12 +2851,15 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
 
       var lt = currentScene.lighting || { ambientColor: '#b7c7e8', ambientIntensity: 0.48, smartBounce: true, bounceIntensity: 0.65, skyColor: '#8cb8ff', groundColor: '#2d2722', sunColor: '#fff5dd', sunIntensity: 1.45, fogEnabled: true, fogColor: currentScene.backgroundColor || '#131622', fogNear: 20, fogFar: 90 };
       var dnInit = lt.dayNightEnabled ? computeDayNightLighting(lt, lt.timeOfDay) : null;
-      var skyState = dnInit || { zenithColor: lt.skyColor || '#1d4ed8', horizonColor: currentScene.backgroundColor || '#8cb8ff', sunColor: lt.sunColor || '#fff5dd', sunIntensity: lt.sunIntensity !== undefined ? lt.sunIntensity : 1.45, ambientColor: lt.ambientColor || '#b7c7e8', ambientIntensity: lt.ambientIntensity !== undefined ? lt.ambientIntensity : 0.48, fogColor: lt.fogColor || currentScene.backgroundColor || '#131622', sunPosition: [16, 28, 14] };
+      var skyState = dnInit || { zenithColor: lt.skyColor || '#1d4ed8', horizonColor: currentScene.backgroundColor || '#131622', sunColor: lt.sunColor || '#fff5dd', sunIntensity: lt.sunIntensity !== undefined ? lt.sunIntensity : 1.45, ambientColor: lt.ambientColor || '#b7c7e8', ambientIntensity: lt.ambientIntensity !== undefined ? lt.ambientIntensity : 0.48, fogColor: lt.fogColor || currentScene.backgroundColor || '#131622', sunPosition: [16, 28, 14] };
 
-      threeScene.background = new THREE.Color(skyState.horizonColor);
-      threeScene.fog = lt.fogEnabled ? new THREE.Fog(skyState.fogColor, lt.fogNear || 20, lt.fogFar || 90) : null;
-      if (lt.skyDomeAssetId && assetMap.has(lt.skyDomeAssetId)) {
-        texLoader.load(assetMap.get(lt.skyDomeAssetId).path, function (skyTex) {
+      threeScene.background = new THREE.Color(currentScene.backgroundColor || '#131622');
+      threeScene.fog = lt.fogEnabled ? new THREE.Fog(dnInit ? dnInit.fogColor : (lt.fogColor || currentScene.backgroundColor || '#131622'), lt.fogNear || 20, lt.fogFar || 90) : null;
+      skyRef = createSkyDomeMesh(skyState.zenithColor, skyState.horizonColor, lt.cloudsEnabled !== false);
+      skyRef.mesh.visible = Boolean(lt.dayNightEnabled && !lt.skyDomeAssetId);
+      worldGroup.add(skyRef.mesh);
+      if (lt.skyDomeAssetId && (assetMap.has(lt.skyDomeAssetId) || OFFLINE_ASSETS[lt.skyDomeAssetId])) {
+        loadTexture3D(lt.skyDomeAssetId, function (skyTex) {
           skyTex.mapping = THREE.EquirectangularReflectionMapping;
           skyTex.colorSpace = THREE.SRGBColorSpace;
           threeScene.background = skyTex;
@@ -2672,12 +2867,15 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           if (skyRef && skyRef.mesh) skyRef.mesh.visible = false;
         });
       }
-      skyRef = createSkyDomeMesh(skyState.zenithColor, skyState.horizonColor, lt.cloudsEnabled !== false);
-      worldGroup.add(skyRef.mesh);
 
       ambientLightRef = new THREE.AmbientLight(skyState.ambientColor, skyState.ambientIntensity);
       worldGroup.add(ambientLightRef);
-      if (lt.smartBounce !== false) worldGroup.add(new THREE.HemisphereLight(lt.skyColor || '#8cb8ff', lt.groundColor || '#2d2722', lt.bounceIntensity || 0.65));
+      hemiLightRef = null;
+      if (lt.smartBounce !== false || lt.dayNightEnabled) {
+        hemiLightRef = new THREE.HemisphereLight(dnInit ? dnInit.zenithColor : (lt.skyColor || '#8cb8ff'), lt.groundColor || '#2d2722', lt.bounceIntensity !== undefined ? lt.bounceIntensity : 0.65);
+        hemiLightRef.position.set(0, 30, 0);
+        worldGroup.add(hemiLightRef);
+      }
       sunLightRef = new THREE.DirectionalLight(skyState.sunColor, skyState.sunIntensity);
       sunLightRef.position.set(skyState.sunPosition[0], skyState.sunPosition[1], skyState.sunPosition[2]);
       if (!software) { sunLightRef.castShadow = true; sunLightRef.shadow.mapSize.set(1024, 1024); }
@@ -2727,7 +2925,11 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         var t3 = src.transform3d ? cloneData(src.transform3d) : { x: 0, y: 1, z: 0, rx: 0, ry: 0, rz: 0, sx: 1, sy: 1, sz: 1 };
         var hpComp = (src.components || []).find(function (c) { return c.enabled && (c.type === 'health' || c.type === 'combat.health_system'); });
         var initMaxHp = hpComp && hpComp.config && hpComp.config.maxHp !== undefined ? Math.max(1, Number(hpComp.config.maxHp)) : 100;
-        var st = { id: src.id, name: src.name, type: src.type, visible: src.visible, layer: src.layer || 'Default', tags: Array.isArray(src.tags) ? src.tags.slice() : [], t3: t3, originT3: cloneData(t3), vx: 0, vy: 0, vz: 0, isGrounded: false, coyoteTimer: 0, jumpBufferTimer: 0, jumpsUsed: 0, dashTimer: 0, dashCooldownTimer: 0, patrolPhase: 0, waypointIndex: 0, waypointForward: true, invulnTimer: 0, hp: initMaxHp, maxHp: initMaxHp, _prevHp: undefined, alertTimer: 0, lastKnownTarget: null, currentAnimState: '', activeClip: '', activeAnimAssetId: null, animTimeScale: 1, animLoopMode: 'LoopRepeat', animProgress: 0, animFinished: false, blendDuration: 0.25, navPath: [], navTimer: 0, source: src };
+        var animInit = (src.animStateMachine && src.animStateMachine.states && src.animStateMachine.states.length > 0)
+          ? (src.animStateMachine.states.find(function (s) { return s.id === src.animStateMachine.initialStateId; }) || src.animStateMachine.states[0])
+          : null;
+        var initClipDef = animInit ? safeClip3d(animInit) : ((src.mesh3d && src.mesh3d.clipNames && src.mesh3d.clipNames[0]) || '');
+        var st = { id: src.id, name: src.name, type: src.type, visible: src.visible, layer: src.layer || 'Default', tags: Array.isArray(src.tags) ? src.tags.slice() : [], t3: t3, originT3: cloneData(t3), vx: 0, vy: 0, vz: 0, isGrounded: false, coyoteTimer: 0, jumpBufferTimer: 0, jumpsUsed: 0, dashTimer: 0, dashCooldownTimer: 0, patrolPhase: 0, waypointIndex: 0, waypointForward: true, invulnTimer: 0, hp: initMaxHp, maxHp: initMaxHp, _prevHp: undefined, alertTimer: 0, lastKnownTarget: null, currentAnimState: animInit ? animInit.name : '', activeClip: initClipDef, activeAnimAssetId: animInit ? (animInit.assetId || null) : null, animTimeScale: animInit ? Math.max(0.1, animInit.timeScale || 1) : 1, animLoopMode: animInit ? (animInit.loopMode || 'LoopRepeat') : 'LoopRepeat', animProgress: 0, _lastSeenAnimProgress: 0, animElapsed: 0, animFinished: false, blendDuration: 0.25, navPath: [], navTimer: 0, source: src };
         if (src.boneSocket && src.boneSocket.boneName && src.parentId) {
           pendingBoneSockets3D.push({ childId: src.id, parentId: src.parentId, obj: src });
         }
@@ -2783,8 +2985,38 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
                 folHolder.add(instMesh);
               });
             }
-          } else if (m3.shape === 'glb' && m3.glbAssetId && assetMap.has(m3.glbAssetId)) {
+          } else if (m3.shape === 'glb' && m3.glbAssetId && (assetMap.has(m3.glbAssetId) || OFFLINE_ASSETS[m3.glbAssetId])) {
             var grp = new THREE.Group();
+            function resolveActionForEntry3D(mm, reqAssetId, reqClip) {
+              var amMap = mm.actions;
+              if (reqAssetId) {
+                var keyExact = reqAssetId + ':' + (reqClip || '');
+                if (reqClip && amMap.has(keyExact)) return amMap.get(keyExact);
+                if (reqClip) {
+                  var prefix = reqAssetId + ':';
+                  var lcReq = String(reqClip).toLowerCase();
+                  var foundPrefix = null;
+                  amMap.forEach(function (v, k) {
+                    if (!foundPrefix && k.indexOf(prefix) === 0 && k.slice(prefix.length).toLowerCase() === lcReq) foundPrefix = v;
+                  });
+                  if (foundPrefix) return foundPrefix;
+                }
+                if (amMap.has('__asset_first__:' + reqAssetId)) return amMap.get('__asset_first__:' + reqAssetId);
+                if (mm.loadedAssetIds && !mm.loadedAssetIds.has(reqAssetId) && (assetMap.has(reqAssetId) || OFFLINE_ASSETS[reqAssetId])) {
+                  return null;
+                }
+              }
+              if (reqClip && amMap.has(reqClip)) return amMap.get(reqClip);
+              if (reqClip) {
+                var lcAll = String(reqClip).toLowerCase();
+                var foundAny = null;
+                amMap.forEach(function (v, k) {
+                  if (!foundAny && k.indexOf('__asset_first__:') !== 0 && k.toLowerCase() === lcAll) foundAny = v;
+                });
+                if (foundAny) return foundAny;
+              }
+              return null;
+            }
             function hydrateGlbInstance3D(onDone) {
               var cancelledGlb = false;
               var mountedRootRef = null;
@@ -2799,13 +3031,16 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
                     meshCnt++;
                     ch.castShadow = m3.castShadow !== false && !software;
                     ch.receiveShadow = m3.receiveShadow !== false && !software;
-                    ch.frustumCulled = src.optimization && src.optimization.frustumCulling !== undefined ? src.optimization.frustumCulling : true;
+                    ch.frustumCulled = ch.isSkinnedMesh ? false : (src.optimization && src.optimization.frustumCulling !== undefined ? src.optimization.frustumCulling : true);
+                    if (ch.isSkinnedMesh && ch.skeleton) {
+                      try { ch.skeleton.update(); } catch (_) {}
+                    }
                   }
                 });
                 if (meshCnt === 0 && boneCnt > 0) grp.add(new THREE.SkeletonHelper(loaded.root));
                 grp.add(loaded.root);
                 loadedRoots3D.set(src.id, loaded.root);
-                if (src.optimization && src.optimization.lodEnabled && src.optimization.lodAssetId && assetMap.has(src.optimization.lodAssetId)) {
+                if (src.optimization && src.optimization.lodEnabled && src.optimization.lodAssetId && (assetMap.has(src.optimization.lodAssetId) || OFFLINE_ASSETS[src.optimization.lodAssetId])) {
                   loadModel3DAsset(src.optimization.lodAssetId, 1.0, function (lodRes) {
                     if (cancelledGlb) { disposeObject3DTree3D(lodRes.root); return; }
                     mountedLodRef = lodRes.root;
@@ -2822,32 +3057,46 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
                   grp.scale.set(t3.sx, t3.sy, t3.sz);
                   trimeshCache.set(src.id, extractTrimeshFromObject3D(grp));
                 }
-                var extraIds = Array.from(new Set((src.animStateMachine && src.animStateMachine.states ? src.animStateMachine.states : []).map(function (s) { return s.assetId; }).filter(function (id) { return id && id !== m3.glbAssetId && assetMap.has(id); })));
+                var extraIds = Array.from(new Set((src.animStateMachine && src.animStateMachine.states ? src.animStateMachine.states : []).map(function (s) { return s.assetId; }).filter(function (id) { return id && id !== m3.glbAssetId && (assetMap.has(id) || OFFLINE_ASSETS[id]); })));
                 if ((loaded.animations && loaded.animations.length > 0) || extraIds.length > 0) {
                   var mixer = new THREE.AnimationMixer(loaded.root);
                   var am = new Map();
-                  loaded.animations.forEach(function (cl) {
+                  var loadedAssetIds = new Set([m3.glbAssetId]);
+                  var primaryCleaned = [];
+                  loaded.animations.forEach(function (rawCl) {
+                    var cl = retargetClipForRoot3D(rawCl, loaded.root, true);
+                    primaryCleaned.push(cl);
                     var act = mixer.clipAction(cl);
                     am.set(cl.name, act);
                     am.set(m3.glbAssetId + ':' + cl.name, act);
                     if (!am.has('__asset_first__:' + m3.glbAssetId)) am.set('__asset_first__:' + m3.glbAssetId, act);
                   });
-                  var initKey = (st.activeAnimAssetId || '') + ':' + (st.activeClip || (loaded.animations[0] ? loaded.animations[0].name : ''));
-                  var initAct = (st.activeAnimAssetId && st.activeClip && am.get(initKey)) || (st.activeClip && am.get(st.activeClip)) || (st.activeAnimAssetId && am.get('__asset_first__:' + st.activeAnimAssetId)) || (loaded.animations[0] ? am.get(loaded.animations[0].name) : null);
+                  var mixerEntry = { mixer: mixer, actions: am, loadedAssetIds: loadedAssetIds, activeKey: null, activeAction: null, resolveAction: resolveActionForEntry3D };
+                  var initKey = (st.activeAnimAssetId || '') + ':' + (st.activeClip || (primaryCleaned[0] ? primaryCleaned[0].name : ''));
+                  var initAct = resolveActionForEntry3D(mixerEntry, st.activeAnimAssetId, st.activeClip);
+                  if (!initAct && (!st.activeAnimAssetId || st.activeAnimAssetId === m3.glbAssetId) && primaryCleaned[0]) {
+                    initAct = am.get(primaryCleaned[0].name) || null;
+                  }
                   if (initAct) {
                     var loopKind = st.animLoopMode === 'LoopOnce' ? THREE.LoopOnce : st.animLoopMode === 'LoopPingPong' ? THREE.LoopPingPong : THREE.LoopRepeat;
+                    initAct.enabled = true;
+                    initAct.paused = false;
                     initAct.setLoop(loopKind, st.animLoopMode === 'LoopOnce' ? 1 : Infinity);
                     initAct.clampWhenFinished = st.animLoopMode === 'LoopOnce';
-                    initAct.timeScale = st.animTimeScale || 1;
-                    initAct.reset().play();
+                    initAct.reset();
+                    initAct.setEffectiveTimeScale(Math.max(0.1, st.animTimeScale || 1));
+                    initAct.setEffectiveWeight(1);
+                    initAct.play();
+                    mixerEntry.activeKey = initKey;
+                    mixerEntry.activeAction = initAct;
                   }
-                  var mixerEntry = { mixer: mixer, actions: am, activeKey: initAct ? initKey : null, activeAction: initAct || null };
                   mixerMap.set(src.id, mixerEntry);
                   extraIds.forEach(function (eid) {
                     loadModel3DAsset(eid, false, function (eg) {
                       if (cancelledGlb) return;
+                      loadedAssetIds.add(eid);
                       (eg.animations || []).forEach(function (rawEcl) {
-                        var ecl = retargetClipForRoot3D(rawEcl, loaded.root);
+                        var ecl = retargetClipForRoot3D(rawEcl, loaded.root, false);
                         var eAct = mixer.clipAction(ecl);
                         if (!am.has(ecl.name)) am.set(ecl.name, eAct);
                         am.set(eid + ':' + ecl.name, eAct);
@@ -2907,7 +3156,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
                 streamedTexTargets3D.set(assetId, tList);
                 return;
               }
-              texLoader.load(assetMap.get(assetId).path, function (t) {
+              loadTexture3D(assetId, function (t) {
                 if (isColor) t.colorSpace = THREE.SRGBColorSpace;
                 mat[slot] = t;
                 if (slot === 'aoMap') mat.aoMapIntensity = 0.9;
@@ -3066,15 +3315,27 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         overrideCameraId: null,
         cameraManualLock: false,
         cameraBlend: null,
-        cameraState: {
-          activeCameraId: currentScene.cameraConfig && currentScene.cameraConfig.smartCamera && currentScene.cameraConfig.smartCamera.activeCameraId ? currentScene.cameraConfig.smartCamera.activeCameraId : null,
-          posX: 0, posY: 7, posZ: 13,
-          lookAtX: 0, lookAtY: 1, lookAtZ: 0,
-          fov: (currentScene.cameraConfig && currentScene.cameraConfig.smartCamera && currentScene.cameraConfig.smartCamera.fov) || 55,
-          orbitYawDeg: 0, orbitPitchDeg: -18,
-          smoothWallT: 1,
-          transitionFrom: null, transitionElapsed: 0, transitionDuration: 0
-        },
+        cameraState: (function () {
+          var objs3 = currentScene.objects || [];
+          var actId = currentScene.activeCameraId || (currentScene.cameraConfig && currentScene.cameraConfig.smartCamera && currentScene.cameraConfig.smartCamera.activeCameraId) || null;
+          var actCam = actId ? objs3.find(function (o) { return o.id === actId && o.type === 'camera_3d'; }) : null;
+          if (!actCam || (actCam.camera3d && actCam.camera3d.isMainCamera === false)) {
+            actCam = objs3.find(function (o) { return o.type === 'camera_3d' && o.camera3d && o.camera3d.isMainCamera; }) || actCam || objs3.find(function (o) { return o.type === 'camera_3d'; }) || null;
+          }
+          var camPos0 = actCam && actCam.transform3d ? actCam.transform3d : { x: 0, y: 7, z: 13 };
+          var camFov0 = (actCam && actCam.camera3d && actCam.camera3d.fov) || (currentScene.cameraConfig && currentScene.cameraConfig.smartCamera && currentScene.cameraConfig.smartCamera.fov) || 55;
+          var camSh0 = (actCam && actCam.camera3d && actCam.camera3d.shoulderSide) || (currentScene.cameraConfig && currentScene.cameraConfig.smartCamera && currentScene.cameraConfig.smartCamera.shoulderSide) || 1;
+          return {
+            activeCameraId: actCam ? actCam.id : actId,
+            posX: camPos0.x || 0, posY: camPos0.y !== undefined ? camPos0.y : 7, posZ: camPos0.z !== undefined ? camPos0.z : 13,
+            lookAtX: 0, lookAtY: 1, lookAtZ: 0,
+            fov: camFov0,
+            orbitYawDeg: 0, orbitPitchDeg: -18,
+            shoulderSide: camSh0,
+            smoothWallT: 1,
+            transitionFrom: null, transitionElapsed: 0, transitionDuration: 0
+          };
+        })(),
         camPos: new THREE.Vector3(0, 7, 13),
         camLook: new THREE.Vector3(0, 1, 0),
         mpSocket: null,
@@ -3189,16 +3450,18 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         },
         applyImpulse: function (ix, iy, iz) { so.vx += Number(ix || 0); so.vy += Number(iy || 0); so.vz += Number(iz || 0); },
         setVelocity: function (vx, vy, vz) { so.vx = Number(vx || 0); so.vy = Number(vy || 0); if (vz !== undefined) so.vz = Number(vz || 0); },
-        playAnim: function (clipName) { so.activeClip = clipName; so.animProgress = 0; so.animFinished = false; },
+        playAnim: function (clipName) { so.activeClip = clipName; so.animProgress = 0; so._lastSeenAnimProgress = 0; so.animElapsed = 0; so.animFinished = false; },
         setAnimState: function (stateName) {
           so.currentAnimState = stateName;
           so.animProgress = 0;
+          so._lastSeenAnimProgress = 0;
+          so.animElapsed = 0;
           so.animFinished = false;
           var stNode = so.source.animStateMachine && so.source.animStateMachine.states ? so.source.animStateMachine.states.find(function (s) { return s.name === stateName || s.id === stateName; }) : null;
           if (stNode) {
-            so.activeClip = stNode.clipName;
+            so.activeClip = safeClip3d(stNode);
             so.activeAnimAssetId = stNode.assetId || null;
-            so.animTimeScale = stNode.timeScale || 1;
+            so.animTimeScale = Math.max(0.1, stNode.timeScale || 1);
             so.animLoopMode = stNode.loopMode || 'LoopRepeat';
           }
         },
@@ -3670,12 +3933,46 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     // ---- Entrada Universal: Teclado, Joystick Analógico 360° Táctil, Gamepad ----
     var heldKeys = new Set();
     var justPressed = new Set();
+    var fsmJustPressed = new Set();
     var touchCfg = gameData.settings && gameData.settings.touchControls ? gameData.settings.touchControls : {};
     var touchOverlayEl = document.getElementById('nx-touch-controls');
-    if (touchOverlayEl && (touchCfg.enabledByDefault || TOUCH_OPT)) {
-      touchOverlayEl.classList.remove('hidden');
-      touchOverlayEl.style.opacity = String(Math.max(0.25, Math.min(1, touchCfg.opacity || 0.85)));
+    var hasSeenTouch3d = false;
+    function shouldAutoShowTouch3D() {
+      var enabledByCfg = Boolean(touchCfg.enabledByDefault || TOUCH_OPT);
+      if (!enabledByCfg) return false;
+      if (hasSeenTouch3d) return true;
+      var ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+      var maxTp = typeof navigator !== 'undefined' ? Number(navigator.maxTouchPoints || 0) : 0;
+      if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Tablet|Mobile|Silk|Kindle/i.test(ua)) return true;
+      if (/Macintosh/i.test(ua) && maxTp > 1) return true;
+      var coarse = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(pointer: coarse)').matches : false;
+      var hoverNone = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(hover: none)').matches : false;
+      var minDim = typeof window !== 'undefined' ? Math.min(window.innerWidth || 9999, window.innerHeight || 9999) : 9999;
+      if (coarse && (maxTp > 0 || hoverNone || minDim <= 1366)) return true;
+      if (maxTp > 0 && minDim <= 1366) return true;
+      return false;
     }
+    function syncTouchOverlayVisibility3D() {
+      if (!touchOverlayEl) return;
+      var showTouch = shouldAutoShowTouch3D();
+      touchOverlayEl.classList.toggle('hidden', !showTouch);
+      if (showTouch) {
+        touchOverlayEl.style.opacity = String(Math.max(0.25, Math.min(1, touchCfg.opacity || 0.85)));
+      }
+    }
+    syncTouchOverlayVisibility3D();
+    window.addEventListener('pointerdown', function (ev) {
+      if (ev && ev.pointerType === 'touch') {
+        hasSeenTouch3d = true;
+        syncTouchOverlayVisibility3D();
+      }
+    }, { passive: true });
+    window.addEventListener('touchstart', function () {
+      hasSeenTouch3d = true;
+      syncTouchOverlayVisibility3D();
+    }, { passive: true });
+    window.addEventListener('resize', syncTouchOverlayVisibility3D);
+    window.addEventListener('orientationchange', syncTouchOverlayVisibility3D);
     var touchAxis = { x: 0, y: 0 };
     var touchBtns = { jump: false, action: false, dash: false };
     var prevTouchJump = false;
@@ -3728,7 +4025,10 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     });
 
     window.addEventListener('keydown', function (e) {
-      if (!heldKeys.has(e.code)) justPressed.add(e.code);
+      if (!heldKeys.has(e.code)) {
+        justPressed.add(e.code);
+        fsmJustPressed.add(e.code);
+      }
       heldKeys.add(e.code);
     });
     window.addEventListener('keyup', function (e) { heldKeys.delete(e.code); });
@@ -3860,12 +4160,14 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         var stName = String(p.state || p.stateName || 'idle');
         tgt.currentAnimState = stName;
         tgt.animProgress = 0;
+        tgt._lastSeenAnimProgress = 0;
+        tgt.animElapsed = 0;
         tgt.animFinished = false;
         var fsmNode = tgt.source.animStateMachine && tgt.source.animStateMachine.states ? tgt.source.animStateMachine.states.find(function (s) { return s.name === stName || s.id === stName; }) : null;
         if (fsmNode) {
-          tgt.activeClip = fsmNode.clipName;
+          tgt.activeClip = safeClip3d(fsmNode);
           tgt.activeAnimAssetId = fsmNode.assetId || null;
-          tgt.animTimeScale = fsmNode.timeScale || 1;
+          tgt.animTimeScale = Math.max(0.1, fsmNode.timeScale || 1);
           tgt.animLoopMode = fsmNode.loopMode || 'LoopRepeat';
         }
       }
@@ -4198,15 +4500,25 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           if (sunOv.timeOfDay !== undefined) activeSim.dayClock = sunOv.timeOfDay;
           else activeSim.dayClock = (activeSim.dayClock + dt * (ltCur.dayCycleSpeed !== undefined ? ltCur.dayCycleSpeed : 0.25)) % 24;
           var dn = computeDayNightLighting(ltCur, activeSim.dayClock);
-          if (skyRef) { skyRef.uniforms.uZenith.value.set(dn.zenithColor); skyRef.uniforms.uHorizon.value.set(dn.horizonColor); }
+          if (skyRef) {
+            skyRef.mesh.visible = !ltCur.skyDomeAssetId;
+            skyRef.uniforms.uZenith.value.set(dn.zenithColor);
+            skyRef.uniforms.uHorizon.value.set(dn.horizonColor);
+          }
           if (sunLightRef) { sunLightRef.position.set(dn.sunPosition[0], dn.sunPosition[1], dn.sunPosition[2]); sunLightRef.color.set(sunOv.color || dn.sunColor); sunLightRef.intensity = sunOv.intensity !== undefined ? sunOv.intensity : dn.sunIntensity; }
           if (ambientLightRef) { ambientLightRef.color.set(dn.ambientColor); ambientLightRef.intensity = dn.ambientIntensity; }
+          if (hemiLightRef) hemiLightRef.color.set(dn.zenithColor);
           if (threeScene.fog) threeScene.fog.color.set(dn.fogColor);
-          if (threeScene.background && threeScene.background.isColor) threeScene.background.set(dn.horizonColor);
-          else threeScene.background = new THREE.Color(dn.horizonColor);
-        } else if (sunLightRef && (sunOv.intensity !== undefined || sunOv.color !== undefined)) {
-          if (sunOv.intensity !== undefined) sunLightRef.intensity = sunOv.intensity;
-          if (sunOv.color !== undefined) sunLightRef.color.set(sunOv.color);
+          if (!ltCur.skyDomeAssetId) {
+            if (threeScene.background && threeScene.background.isColor) threeScene.background.set(dn.horizonColor);
+            else threeScene.background = new THREE.Color(dn.horizonColor);
+          }
+        } else {
+          if (skyRef && skyRef.mesh) skyRef.mesh.visible = false;
+          if (sunLightRef && (sunOv.intensity !== undefined || sunOv.color !== undefined)) {
+            if (sunOv.intensity !== undefined) sunLightRef.intensity = sunOv.intensity;
+            if (sunOv.color !== undefined) sunLightRef.color.set(sunOv.color);
+          }
         }
         if (skyRef) skyRef.uniforms.uTime.value = activeSim.elapsedTime;
 
@@ -4394,7 +4706,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           sim3dAccumulator -= FIXED_DT;
           fixedStepCount++;
           var stepDt = FIXED_DT;
-          var jpStep = fixedStepCount === 1 ? justPressed : new Set();
+          var jpStep = fixedStepCount === 1 ? new Set(justPressed) : new Set();
           var jumpPressedStep = jpStep.has('Space') || (touchBtns.jump && !prevTouchJump) || Boolean(gp && gp.buttons[0] && gp.buttons[0].pressed && !prevTouchJump);
           if (fixedStepCount === 1) prevTouchJump = touchBtns.jump || Boolean(gp && gp.buttons[0] && gp.buttons[0].pressed);
 
@@ -5227,7 +5539,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
             });
           });
         }
-        justPressed.clear();
+        if (fixedStepCount > 0) justPressed.clear();
 
         var player = primaryPlayer3d || objs[0];
         var playerWorld = player ? getWorldT3(player, objs) : null;
@@ -5376,6 +5688,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
                 pCurId = pObj.source.parentId; hop++;
               }
             }
+            o.animElapsed = (o.animElapsed || 0) + dt;
             var mmTrack = mixerMap.get(o.id);
             if (mmTrack && mmTrack.activeAction) {
               var clipObj = mmTrack.activeAction.getClip ? mmTrack.activeAction.getClip() : null;
@@ -5385,7 +5698,16 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
                 if (o.animLoopMode === 'LoopOnce' && mmTrack.activeAction.time >= clipDur * 0.98) o.animFinished = true;
               }
             }
-            var fsmRes = stepAnimFsm3d(o.source.animStateMachine, o.currentAnimState, { speed: Math.hypot(motionRef.vx, motionRef.vz), vy: motionRef.vy, isGrounded: motionRef.isGrounded, animFinished: Boolean(o.animFinished), animProgress: o.animProgress || 0, heldKeys: heldKeys, justPressedKeys: justPressed, variables: variables });
+            var extProg3 = o.animProgress || 0;
+            var prevSeen3 = o._lastSeenAnimProgress || 0;
+            if (extProg3 === prevSeen3 && o.animElapsed > 0) {
+              var estDur3 = 0.65 / Math.max(0.2, o.animTimeScale || 1);
+              var fallbackProg3 = Math.min(1, o.animElapsed / estDur3);
+              o.animProgress = fallbackProg3;
+              if (o.animLoopMode === 'LoopOnce' && fallbackProg3 >= 0.99) o.animFinished = true;
+            }
+            o._lastSeenAnimProgress = o.animProgress || 0;
+            var fsmRes = stepAnimFsm3d(o.source.animStateMachine, o.currentAnimState, { speed: Math.hypot(motionRef.vx, motionRef.vz), vy: motionRef.vy, isGrounded: motionRef.isGrounded, animFinished: Boolean(o.animFinished), animProgress: o.animProgress || 0, heldKeys: heldKeys, justPressedKeys: fsmJustPressed, variables: variables });
             if (fsmRes && fsmRes.changed) {
               o.currentAnimState = fsmRes.stateName;
               o.activeClip = fsmRes.clipName;
@@ -5394,6 +5716,8 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
               o.animLoopMode = fsmRes.loopMode || 'LoopRepeat';
               o.blendDuration = fsmRes.blendDuration;
               o.animProgress = 0;
+              o._lastSeenAnimProgress = 0;
+              o.animElapsed = 0;
               o.animFinished = false;
             } else if (fsmRes && fsmRes.node && fsmRes.node.frameEvents && fsmRes.node.frameEvents.length > 0) {
               var totalF3 = Math.max(1, fsmRes.node.frameCount || 12);
@@ -5536,32 +5860,47 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           if (mm && vis) {
             var desiredKey = (o.activeAnimAssetId || '') + ':' + (o.activeClip || '');
             if ((o.activeClip || o.activeAnimAssetId) && desiredKey !== mm.activeKey) {
-              var nxtAct = (o.activeAnimAssetId && o.activeClip && mm.actions.get(desiredKey)) || (o.activeClip && mm.actions.get(o.activeClip)) || (o.activeAnimAssetId && mm.actions.get('__asset_first__:' + o.activeAnimAssetId));
-              if (!nxtAct && o.activeClip) {
-                var lc = String(o.activeClip).toLowerCase();
-                mm.actions.forEach(function (actVal, actKey) {
-                  if (!nxtAct && actKey.indexOf('__asset_first__:') !== 0 && actKey.toLowerCase() === lc) nxtAct = actVal;
-                });
-              }
+              var nxtAct = mm.resolveAction ? mm.resolveAction(mm, o.activeAnimAssetId, o.activeClip) : null;
               if (nxtAct) {
-                var oldAct = null;
-                if (mm.activeKey) {
-                  var sepIdx = mm.activeKey.indexOf(':');
-                  var pAst = sepIdx >= 0 ? mm.activeKey.slice(0, sepIdx) : '';
-                  var pClp = sepIdx >= 0 ? mm.activeKey.slice(sepIdx + 1) : mm.activeKey;
-                  oldAct = (pAst && pClp && mm.actions.get(pAst + ':' + pClp)) || (pClp && mm.actions.get(pClp)) || (pAst && mm.actions.get('__asset_first__:' + pAst)) || null;
-                }
+                var oldAct = mm.activeAction || null;
+                var seenStop = new Set();
+                mm.actions.forEach(function (actItem) {
+                  if (!actItem || seenStop.has(actItem)) return;
+                  seenStop.add(actItem);
+                  if (actItem !== nxtAct && actItem !== oldAct && (actItem.isRunning() || actItem.getEffectiveWeight() > 0.001)) {
+                    actItem.stop();
+                  }
+                });
                 var lk = o.animLoopMode === 'LoopOnce' ? THREE.LoopOnce : o.animLoopMode === 'LoopPingPong' ? THREE.LoopPingPong : THREE.LoopRepeat;
+                nxtAct.enabled = true;
+                nxtAct.paused = false;
+                if (typeof nxtAct.stopFading === 'function') nxtAct.stopFading();
+                if (typeof nxtAct.stopWarping === 'function') nxtAct.stopWarping();
                 nxtAct.setLoop(lk, o.animLoopMode === 'LoopOnce' ? 1 : Infinity);
                 nxtAct.clampWhenFinished = o.animLoopMode === 'LoopOnce';
-                nxtAct.timeScale = o.animTimeScale || 1;
-                nxtAct.reset().play();
-                if (oldAct && oldAct !== nxtAct) oldAct.crossFadeTo(nxtAct, Math.max(0.05, o.blendDuration || 0.25), true);
+                nxtAct.reset();
+                nxtAct.setEffectiveTimeScale(Math.max(0.1, o.animTimeScale || 1));
+                nxtAct.setEffectiveWeight(1);
+                nxtAct.play();
+                if (oldAct && oldAct !== nxtAct) {
+                  if (typeof oldAct.stopFading === 'function') oldAct.stopFading();
+                  if (typeof oldAct.stopWarping === 'function') oldAct.stopWarping();
+                  oldAct.enabled = true;
+                  oldAct.crossFadeTo(nxtAct, Math.max(0.05, o.blendDuration || 0.25), false);
+                }
                 mm.activeKey = desiredKey;
                 mm.activeAction = nxtAct;
               }
             }
             mm.mixer.update(dt);
+            if (mm.activeAction) {
+              var clipObj = mm.activeAction.getClip ? mm.activeAction.getClip() : null;
+              var clipDur = clipObj && clipObj.duration ? clipObj.duration : 0;
+              if (clipDur > 0) {
+                o.animProgress = Math.min(1, mm.activeAction.time / clipDur);
+                o.animFinished = o.animLoopMode === 'LoopOnce' ? mm.activeAction.time >= clipDur - 0.02 : false;
+              }
+            }
           }
         });
 
@@ -5604,9 +5943,10 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           });
         }
         if (cs.shoulderSide === undefined) cs.shoulderSide = cCfg.shoulderSide || 1;
-        if (justPressed.has('KeyV') && cCfg.allowShoulderSwap !== false) {
+        if (fsmJustPressed.has('KeyV') && cCfg.allowShoulderSwap !== false) {
           cs.shoulderSide = cs.shoulderSide === 1 ? -1 : 1;
         }
+        fsmJustPressed.clear();
         var camOwnPos = activeCamObj ? getWorldT3(activeCamObj, objs) : { x: 0, y: 7, z: 13 };
 
         if (activeSim.cameraBlend && activeSim.cameraBlend.active) {
@@ -5640,7 +5980,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
             dLookY = dPosY + Math.sin(pR1) * 8;
             dLookZ = dPosZ - Math.cos(yR1) * cosP1 * 8;
           } else if (cCfg.mode === 'top_down') {
-            var tdH = Math.max(8, cCfg.distance || 16);
+            var tdH = Math.max(2, isFinite(cCfg.distance) && cCfg.distance > 0 ? cCfg.distance : 16);
             dLookX = camTgtW.x + (camTgtObj.vx || 0) * (cCfg.lookAhead || 0) * 0.2;
             dLookY = camTgtW.y + 0.4;
             dLookZ = camTgtW.z + (camTgtObj.vz || 0) * (cCfg.lookAhead || 0) * 0.2;
@@ -5650,7 +5990,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           } else if (cCfg.mode === 'third_person_orbit') {
             var yR3 = (cs.orbitYawDeg || 0) * DEG2RAD;
             cs.orbitPitchDeg = Math.max(cCfg.pitchMinDeg !== undefined ? cCfg.pitchMinDeg : -50, Math.min(cCfg.pitchMaxDeg !== undefined ? cCfg.pitchMaxDeg : 25, cs.orbitPitchDeg || -18));
-            var pR3 = cs.orbitPitchDeg * DEG2RAD, dist3 = Math.max(2.5, cCfg.distance || 10), horiz3 = Math.cos(pR3) * dist3;
+            var pR3 = cs.orbitPitchDeg * DEG2RAD, dist3 = Math.max(0.8, isFinite(cCfg.distance) && cCfg.distance > 0 ? cCfg.distance : 10), horiz3 = Math.cos(pR3) * dist3;
             var rX3 = Math.cos(yR3), rZ3 = -Math.sin(yR3);
             dLookX = camTgtW.x + (camTgtObj.vx || 0) * (cCfg.lookAhead || 0) * 0.15 + rX3 * shX;
             dLookY = camTgtW.y + 1.1 + shY;
@@ -5658,20 +5998,39 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
             dPosX = dLookX + Math.sin(yR3) * horiz3;
             dPosY = dLookY - Math.sin(pR3) * dist3;
             dPosZ = dLookZ + Math.cos(yR3) * horiz3;
-          } else if (cCfg.mode === 'deadzone') {
-            var dzX = camTgtW.x - cs.lookAtX, dzZ = camTgtW.z - cs.lookAtZ;
-            var hwD = Math.max(0.2, (cCfg.deadzoneW || 2) * 0.5), hhD = Math.max(0.2, (cCfg.deadzoneH || 2) * 0.5);
-            dLookX = cs.lookAtX + (Math.abs(dzX) > hwD ? dzX - Math.sign(dzX) * hwD : 0) + shX;
-            dLookY = camTgtW.y + 0.8 + shY;
-            dLookZ = cs.lookAtZ + (Math.abs(dzZ) > hhD ? dzZ - Math.sign(dzZ) * hhD : 0);
-            dPosX = dLookX + (cCfg.offsetX || 0); dPosY = dLookY + (cCfg.offsetY || 6.5); dPosZ = dLookZ + (cCfg.offsetZ || 11);
           } else {
-            dLookX = camTgtW.x + (camTgtObj.vx || 0) * (cCfg.lookAhead || 0) * 0.25 + shX;
-            dLookY = camTgtW.y + 0.8 + shY;
-            dLookZ = camTgtW.z + (camTgtObj.vz || 0) * (cCfg.lookAhead || 0) * 0.25;
-            dPosX = dLookX + (cCfg.offsetX || 0);
-            dPosY = dLookY + (cCfg.offsetY !== undefined ? cCfg.offsetY : 6.5);
-            dPosZ = dLookZ + (cCfg.offsetZ !== undefined ? cCfg.offsetZ : 11);
+            var rawOx = cCfg.offsetX || 0;
+            var rawOy = cCfg.offsetY !== undefined ? cCfg.offsetY : 6.5;
+            var rawOz = cCfg.offsetZ !== undefined ? cCfg.offsetZ : 11;
+            var rawLen = Math.hypot(rawOx, rawOy, rawOz);
+            var effOx = rawOx, effOy = rawOy, effOz = rawOz;
+            if (isFinite(cCfg.distance) && cCfg.distance > 0) {
+              if (rawLen > 0.001) {
+                var dScale = cCfg.distance / rawLen;
+                effOx = rawOx * dScale;
+                effOy = rawOy * dScale;
+                effOz = rawOz * dScale;
+              } else {
+                effOx = 0;
+                effOy = cCfg.distance * 0.45;
+                effOz = cCfg.distance * 0.89;
+              }
+            }
+            if (cCfg.mode === 'deadzone') {
+              var dzX = camTgtW.x - cs.lookAtX, dzZ = camTgtW.z - cs.lookAtZ;
+              var hwD = Math.max(0.2, (cCfg.deadzoneW || 2) * 0.5), hhD = Math.max(0.2, (cCfg.deadzoneH || 2) * 0.5);
+              dLookX = cs.lookAtX + (Math.abs(dzX) > hwD ? dzX - Math.sign(dzX) * hwD : 0) + shX;
+              dLookY = camTgtW.y + 0.8 + shY;
+              dLookZ = cs.lookAtZ + (Math.abs(dzZ) > hhD ? dzZ - Math.sign(dzZ) * hhD : 0);
+              dPosX = dLookX + effOx; dPosY = dLookY + effOy; dPosZ = dLookZ + effOz;
+            } else {
+              dLookX = camTgtW.x + (camTgtObj.vx || 0) * (cCfg.lookAhead || 0) * 0.25 + shX;
+              dLookY = camTgtW.y + 0.8 + shY;
+              dLookZ = camTgtW.z + (camTgtObj.vz || 0) * (cCfg.lookAhead || 0) * 0.25;
+              dPosX = dLookX + effOx;
+              dPosY = dLookY + effOy;
+              dPosZ = dLookZ + effOz;
+            }
           }
 
           var safeAnchorX = camTgtW ? camTgtW.x : dLookX;
@@ -5861,10 +6220,14 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
 
         if (Math.abs(camera.fov - cs.fov) > 0.05) { camera.fov = cs.fov; camera.updateProjectionMatrix(); }
         camera.position.set(cs.posX, cs.posY, cs.posZ);
+        if (skyRef && skyRef.mesh && skyRef.mesh.visible) {
+          skyRef.mesh.position.copy(camera.position);
+        }
         if (activeSim.shakeTimer > 0) {
           activeSim.shakeTimer = Math.max(0, activeSim.shakeTimer - dt);
           camera.position.x += (Math.random() - 0.5) * activeSim.shakeIntensity;
           camera.position.y += (Math.random() - 0.5) * activeSim.shakeIntensity;
+          if (skyRef && skyRef.mesh && skyRef.mesh.visible) skyRef.mesh.position.copy(camera.position);
         }
         camera.lookAt(cs.lookAtX, cs.lookAtY, cs.lookAtZ);
         updateAudioListener3D(camera.position.x, camera.position.y, camera.position.z);

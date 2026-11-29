@@ -9,9 +9,46 @@ import {
   sanitizeNetId,
   verifyPlayerSessionToken,
 } from './src/engine/multiplayer/roomState.ts';
+import { attachMcpRoutes, NexusMcpBridge } from './src/server/mcpBridge.ts';
 
-const PORT = Number(process.env.PORT || 3000);
-const HOST = '0.0.0.0';
+function resolveServerHostAndPort(): { host: string; port: number } {
+  const args = process.argv.slice(2);
+  let cliPort: number | undefined;
+  let cliHost: string | undefined;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--port' && args[i + 1]) {
+      const parsed = Number(args[++i]);
+      if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) cliPort = parsed;
+    } else if (arg.startsWith('--port=')) {
+      const parsed = Number(arg.slice('--port='.length));
+      if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) cliPort = parsed;
+    } else if (arg === '--host' && args[i + 1]) {
+      cliHost = args[++i];
+    } else if (arg.startsWith('--host=')) {
+      cliHost = arg.slice('--host='.length);
+    }
+  }
+
+  const envPort = Number(process.env.PORT);
+  const nginxPort = Number(process.env.NGINX_PORT);
+  const defaultPort = Number(process.env.DEFAULT_APP_PORT) || 3000;
+  const safeEnvPort =
+    Number.isInteger(envPort) &&
+    envPort > 0 &&
+    envPort < 65536 &&
+    envPort !== nginxPort
+      ? envPort
+      : undefined;
+
+  return {
+    host: (cliHost || process.env.HOST || '0.0.0.0').trim() || '0.0.0.0',
+    port: cliPort ?? safeEnvPort ?? defaultPort,
+  };
+}
+
+const { host: HOST, port: PORT } = resolveServerHostAndPort();
 const IS_PROD = process.env.NODE_ENV === 'production';
 const SAVE_DIR = path.resolve(process.cwd(), '.nexus-saves');
 const MAX_WS_PAYLOAD_BYTES = 16 * 1024;
@@ -71,6 +108,17 @@ async function startServer(): Promise<void> {
     }
   }
 
+  let viteServer: import('vite').ViteDevServer | null = null;
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      mode: IS_PROD ? 'production' : 'development',
+      viteReady: IS_PROD || viteServer !== null,
+      port: PORT,
+    });
+  });
+
   app.get('/api/multiplayer/health', (_req, res) => {
     res.json({
       ok: true,
@@ -82,6 +130,9 @@ async function startServer(): Promise<void> {
   app.get('/api/multiplayer/rooms', (_req, res) => {
     res.json({ ok: true, rooms: roomManager.listRooms() });
   });
+
+  const mcpBridge = new NexusMcpBridge();
+  attachMcpRoutes(app, mcpBridge);
 
   const claimedSessionPlayers = new Set<string>();
 
@@ -163,12 +214,45 @@ async function startServer(): Promise<void> {
   });
 
   if (!IS_PROD) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
-      appType: 'spa',
+    let viteInitError: unknown = null;
+    const vitePromise = import('vite')
+      .then(({ createServer: createViteServer }) =>
+        createViteServer({
+          server: {
+            middlewareMode: true,
+            hmr: false,
+            ws: false,
+            watch: null,
+          },
+          appType: 'spa',
+        })
+      )
+      .then((vite) => {
+        viteServer = vite;
+        return vite;
+      })
+      .catch((err) => {
+        viteInitError = err;
+        console.error('[NEXUS] Error inicializando Vite dev middleware:', err);
+        throw err;
+      });
+
+    app.use(async (req, res, next) => {
+      if (req.path.startsWith('/api/') || req.path.startsWith('/ws/')) {
+        next();
+        return;
+      }
+      if (viteInitError) {
+        res.status(500).send('Vite failed to initialize');
+        return;
+      }
+      try {
+        const vite = viteServer ?? (await vitePromise);
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
     });
-    app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
@@ -314,6 +398,20 @@ async function startServer(): Promise<void> {
     ws.on('close', () => detachSocket(ws));
     ws.on('error', () => detachSocket(ws));
   });
+
+  httpServer.on('error', (err) => {
+    console.error(`[NEXUS] Error en servidor HTTP (${HOST}:${PORT}):`, err);
+    process.exit(1);
+  });
+
+  const shutdown = () => {
+    void viteServer?.close().catch(() => undefined);
+    wss.close();
+    httpServer.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 
   httpServer.listen(PORT, HOST, () => {
     console.log(`[NEXUS] Servidor y multijugador WebSocket escuchando en http://${HOST}:${PORT}`);

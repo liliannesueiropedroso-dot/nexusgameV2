@@ -260,6 +260,11 @@ export const ProjectManager: React.FC<ProjectManagerProps> = ({
                               >
                                 {proj.mode === '3d' ? '3D' : '2D'}
                               </span>
+                              {proj.corrupted ? (
+                                <span className="rounded border border-red-500/40 bg-red-600/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-red-300">
+                                  Dañado
+                                </span>
+                              ) : null}
                             </div>
                           )}
                         </div>

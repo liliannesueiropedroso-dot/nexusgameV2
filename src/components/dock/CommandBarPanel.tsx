@@ -5,8 +5,10 @@ import {
   CheckCircle2,
   ClipboardPaste,
   Copy,
+  Download,
   Eraser,
   Play,
+  Puzzle,
   ShieldAlert,
   Star,
   Terminal,
@@ -17,10 +19,17 @@ import {
   planCommandBarInput,
   type CommandBarMode,
 } from '../../engine/commandbar/commandPlan';
+import { triggerBlobDownload } from '../../export/zipExporter';
+import {
+  createPluginFromCommandCode,
+  exportPluginToZipBlob,
+} from '../../plugins/pluginSystem';
 import type {
   CommandBarHistoryEntry,
+  NexusPluginPackage,
   NexusProject,
 } from '../../project/models/project';
+import { sanitizeFilename } from '../../utils/id';
 
 export interface CommandBarDraftSignal {
   text: string;
@@ -38,6 +47,8 @@ interface CommandBarPanelProps {
     summary: string
   ) => void;
   onUpdateCommandHistory: (next: CommandBarHistoryEntry[]) => void;
+  onSavePlugin?: (plugin: NexusPluginPackage) => void | Promise<void>;
+  onNotify?: (type: 'info' | 'success' | 'error', text: string) => void;
 }
 
 type RecipeCategory = 'gameplay' | 'scripts' | 'mundo' | 'camara' | 'streaming';
@@ -206,6 +217,8 @@ export const CommandBarPanel: React.FC<CommandBarPanelProps> = ({
   externalCommandDraft,
   onCommitCommandResult,
   onUpdateCommandHistory,
+  onSavePlugin,
+  onNotify,
 }) => {
   const [mode, setMode] = useState<CommandBarMode>('dsl');
   const [inputText, setInputText] = useState<string>(STUDIO_RECIPES[6].cmd);
@@ -213,6 +226,9 @@ export const CommandBarPanel: React.FC<CommandBarPanelProps> = ({
   const [destructiveConfirmed, setDestructiveConfirmed] = useState(false);
   const [lastAppliedMsg, setLastAppliedMsg] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [convertOpen, setConvertOpen] = useState(false);
+  const [pluginNameDraft, setPluginNameDraft] = useState('Mi Herramienta');
+  const [pluginDescDraft, setPluginDescDraft] = useState('');
 
   useEffect(() => {
     if (!externalCommandDraft) return;
@@ -494,16 +510,93 @@ export const CommandBarPanel: React.FC<CommandBarPanelProps> = ({
             </span>
           )}
 
-          <button
-            type="button"
-            disabled={!plan.valid || (plan.requiresDestructiveConfirm && !destructiveConfirmed)}
-            onClick={handleExecute}
-            className="inline-flex items-center gap-1.5 rounded bg-cyan-600 px-3 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-cyan-500 disabled:cursor-not-allowed disabled:bg-zinc-700 disabled:text-zinc-400"
-          >
-            <Play className="h-3 w-3" />
-            <span>Ejecutar Plan</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onSavePlugin && (
+              <button
+                type="button"
+                disabled={!inputText.trim()}
+                onClick={() => setConvertOpen((v) => !v)}
+                data-testid="cmd-convert-plugin-btn"
+                className="inline-flex items-center gap-1 rounded border border-violet-500/50 bg-violet-600/20 px-2.5 py-1 text-[11px] font-semibold text-violet-200 hover:bg-violet-600/35 disabled:opacity-40"
+              >
+                <Puzzle className="h-3 w-3" />
+                <span>Convertir en Plugin</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!plan.valid || (plan.requiresDestructiveConfirm && !destructiveConfirmed)}
+              onClick={handleExecute}
+              className="inline-flex items-center gap-1.5 rounded bg-cyan-600 px-3 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-cyan-500 disabled:cursor-not-allowed disabled:bg-zinc-700 disabled:text-zinc-400"
+            >
+              <Play className="h-3 w-3" />
+              <span>Ejecutar Plan</span>
+            </button>
+          </div>
         </div>
+
+        {convertOpen && onSavePlugin && (
+          <div className="flex flex-wrap items-center gap-1.5 rounded border border-violet-500/40 bg-[#151320] p-2">
+            <input
+              type="text"
+              value={pluginNameDraft}
+              onChange={(e) => setPluginNameDraft(e.target.value)}
+              placeholder="Nombre de la herramienta plugin"
+              aria-label="Nombre del plugin"
+              className="min-w-[130px] flex-1 rounded border border-[#35324a] bg-[#0e0e14] px-2 py-1 text-[11px] text-zinc-100"
+            />
+            <input
+              type="text"
+              value={pluginDescDraft}
+              onChange={(e) => setPluginDescDraft(e.target.value)}
+              placeholder="Descripción breve (opcional)"
+              aria-label="Descripción del plugin"
+              className="min-w-[140px] flex-1 rounded border border-[#35324a] bg-[#0e0e14] px-2 py-1 text-[11px] text-zinc-100"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                const pkg = createPluginFromCommandCode({
+                  name: pluginNameDraft,
+                  description: pluginDescDraft,
+                  commandText: inputText,
+                  mode,
+                });
+                await onSavePlugin(pkg);
+                setConvertOpen(false);
+                setLastAppliedMsg(`Plugin "${pkg.name}" guardado en la pestaña Plugins.`);
+                onNotify?.('success', `Herramienta "${pkg.name}" convertida en Plugin.`);
+              }}
+              data-testid="cmd-save-plugin-confirm"
+              className="inline-flex items-center gap-1 rounded bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-500"
+            >
+              <Check className="h-3 w-3" />
+              <span>Guardar Plugin</span>
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const pkg = createPluginFromCommandCode({
+                  name: pluginNameDraft,
+                  description: pluginDescDraft,
+                  commandText: inputText,
+                  mode,
+                });
+                await onSavePlugin(pkg);
+                const blob = await exportPluginToZipBlob(pkg);
+                const fname = `${sanitizeFilename(pkg.name)}.nexus-plugin.zip`;
+                triggerBlobDownload(blob, fname);
+                setConvertOpen(false);
+                setLastAppliedMsg(`Plugin "${pkg.name}" guardado y descargado (${fname}).`);
+                onNotify?.('success', `Plugin "${pkg.name}" exportado en .zip.`);
+              }}
+              className="inline-flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-600/20 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-600/35"
+            >
+              <Download className="h-3 w-3" />
+              <span>Guardar + .zip</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Columna central: Plan & Diff visual */}

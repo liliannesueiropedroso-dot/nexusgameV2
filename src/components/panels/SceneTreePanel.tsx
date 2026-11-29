@@ -106,7 +106,7 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
   };
 
   const handleRowClick = (e: React.MouseEvent, id: string) => {
-    if (e.ctrlKey || e.metaKey) {
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
       if (selectedSet.has(id)) {
         onSelect(selectedIds.filter((s) => s !== id));
       } else {

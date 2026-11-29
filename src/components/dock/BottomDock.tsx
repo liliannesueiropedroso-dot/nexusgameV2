@@ -9,6 +9,7 @@ import {
   Globe,
   Layers,
   MessageSquare,
+  Puzzle,
   Sparkles,
   Terminal,
   Volume2,
@@ -28,6 +29,7 @@ import type {
 } from '../../engine/core/types';
 import type {
   CommandBarHistoryEntry,
+  NexusPluginPackage,
   NexusProject,
   NexusScriptAsset,
   PrefabDefinition,
@@ -41,6 +43,7 @@ import { DiagnosticsPanel } from './DiagnosticsPanel';
 import { DialogueEditorPanel } from './DialogueEditorPanel';
 import { MechanicsPanel } from './MechanicsPanel';
 import { ParticleStudioPanel } from './ParticleStudioPanel';
+import { PluginsPanel } from './PluginsPanel';
 import { SceneAnimatorPanel } from './SceneAnimatorPanel';
 import { VariablesPanel } from './VariablesPanel';
 import { WorldStreamingPanel } from './WorldStreamingPanel';
@@ -56,6 +59,7 @@ export type DockTab =
   | 'audio'
   | 'streaming'
   | 'commandbar'
+  | 'plugins'
   | 'diagnostics';
 
 interface BottomDockProps {
@@ -100,9 +104,15 @@ interface BottomDockProps {
   onOpenVehicleWizard?: () => void;
   project?: NexusProject;
   selectedIds?: string[];
+  plugins?: NexusPluginPackage[];
   onCommitCommandResult?: (nextProject: NexusProject, createdIds: string[], summary: string) => void;
   onUpdateCommandHistory?: (next: CommandBarHistoryEntry[]) => void;
   onChangeSaveSlots?: (slots: ProjectSaveSlot[]) => void;
+  onSavePlugin?: (plugin: NexusPluginPackage) => void | Promise<void>;
+  onTogglePlugin?: (pluginId: string, enabled: boolean) => void | Promise<void>;
+  onDeletePlugin?: (pluginId: string) => void | Promise<void>;
+  onRunPluginTool?: (plugin: NexusPluginPackage, toolId: string) => void;
+  onNotify?: (type: 'info' | 'success' | 'error', text: string) => void;
   externalCommandDraft?: CommandBarDraftSignal | null;
 }
 
@@ -148,9 +158,15 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onOpenVehicleWizard,
   project,
   selectedIds = [],
+  plugins = [],
   onCommitCommandResult,
   onUpdateCommandHistory,
   onChangeSaveSlots,
+  onSavePlugin,
+  onTogglePlugin,
+  onDeletePlugin,
+  onRunPluginTool,
+  onNotify,
   externalCommandDraft,
 }) => {
   const handleTabClick = (tab: DockTab) => {
@@ -325,6 +341,22 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           <button
             type="button"
             role="tab"
+            aria-selected={open && activeTab === 'plugins'}
+            onClick={() => handleTabClick('plugins')}
+            data-testid="dock-tab-plugins"
+            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+              open && activeTab === 'plugins'
+                ? 'bg-[#25252d] text-violet-400'
+                : 'text-zinc-400 hover:bg-[#202026] hover:text-zinc-200'
+            }`}
+          >
+            <Puzzle className="h-3.5 w-3.5" />
+            <span>Plugins ({plugins.length})</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={open && activeTab === 'diagnostics'}
             onClick={() => handleTabClick('diagnostics')}
             className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
@@ -467,6 +499,18 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               externalCommandDraft={externalCommandDraft}
               onCommitCommandResult={onCommitCommandResult}
               onUpdateCommandHistory={onUpdateCommandHistory}
+              onSavePlugin={onSavePlugin}
+              onNotify={onNotify}
+            />
+          )}
+          {activeTab === 'plugins' && onSavePlugin && onTogglePlugin && onDeletePlugin && onRunPluginTool && (
+            <PluginsPanel
+              plugins={plugins}
+              onSavePlugin={onSavePlugin}
+              onTogglePlugin={onTogglePlugin}
+              onDeletePlugin={onDeletePlugin}
+              onRunPluginTool={onRunPluginTool}
+              onNotify={onNotify}
             />
           )}
           {activeTab === 'diagnostics' && (

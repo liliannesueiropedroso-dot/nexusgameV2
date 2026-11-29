@@ -200,7 +200,10 @@ export function retargetClipForRoot(
   const nextTracks: THREE.KeyframeTrack[] = [];
 
   for (const track of clip.tracks) {
-    const dotIdx = track.name.indexOf('.');
+    const propMatch = track.name.match(
+      /(\.(?:position|quaternion|scale|rotation|morphTargetInfluences|visible|opacity|color)(?:\[[^\]]+\])?)$/
+    );
+    const dotIdx = propMatch ? track.name.length - propMatch[1].length : track.name.lastIndexOf('.');
     if (dotIdx <= 0) {
       nextTracks.push(track);
       continue;

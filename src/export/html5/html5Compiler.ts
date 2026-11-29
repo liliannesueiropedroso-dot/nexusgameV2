@@ -18,6 +18,31 @@ export interface CompiledHtml5Package {
   filesIncluded: string[];
 }
 
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  if (typeof btoa === 'function') {
+    const chunkSize = 0x8000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+      binary += String.fromCharCode(...slice);
+    }
+    return btoa(binary);
+  }
+  const g = globalThis as { Buffer?: { from: (arr: Uint8Array) => { toString: (enc: string) => string } } };
+  if (g.Buffer) {
+    return g.Buffer.from(bytes).toString('base64');
+  }
+  return '';
+}
+
+async function blobToDataUrl(blob: Blob, fallbackMimeType?: string): Promise<string> {
+  const mime = (blob.type || fallbackMimeType || 'application/octet-stream').trim();
+  const ab = await blob.arrayBuffer();
+  const b64 = arrayBufferToBase64(ab);
+  return `data:${mime};base64,${b64}`;
+}
+
 export async function loadBundledPixiScript(): Promise<string | null> {
   if (typeof fetch === 'undefined') return null;
   try {
@@ -50,9 +75,14 @@ export async function compileProjectToHtml5Zip(
   const zip = new JSZip();
   const filesIncluded: string[] = [];
   const projectMode = project.mode ?? '2d';
+  const includeOfflineAssets = options.offlineAssets !== false;
+  const normalizedOptions: Html5CompileOptions = {
+    ...options,
+    offlineAssets: includeOfflineAssets,
+  };
 
   // 1. index.html con inyección real del SDK de la plataforma seleccionada y motor 2D/3D
-  zip.file('index.html', generateIndexHtml(project.name, options, projectMode));
+  zip.file('index.html', generateIndexHtml(project.name, normalizedOptions, projectMode));
   filesIncluded.push('index.html');
 
   // 2. Estilos CSS
@@ -60,7 +90,7 @@ export async function compileProjectToHtml5Zip(
   filesIncluded.push('css/style.css');
 
   // 3. Motor 2D (PixiJS) o Motor 3D (Three.js) empaquetado localmente sin CDN externo
-  zip.file('js/portal-sdk.js', generatePortalSdkJs(options));
+  zip.file('js/portal-sdk.js', generatePortalSdkJs(normalizedOptions));
   filesIncluded.push('js/portal-sdk.js');
 
   if (projectMode === '3d') {
@@ -74,7 +104,7 @@ export async function compileProjectToHtml5Zip(
     zip.file('js/three.min.js', threeCode);
     filesIncluded.push('js/three.min.js');
 
-    zip.file('js/nexus-3d-runtime.js', generateNexus3DRuntimeJs(options));
+    zip.file('js/nexus-3d-runtime.js', generateNexus3DRuntimeJs(normalizedOptions));
     filesIncluded.push('js/nexus-3d-runtime.js');
   } else {
     const pixiCode =
@@ -87,12 +117,12 @@ export async function compileProjectToHtml5Zip(
     zip.file('js/pixi.min.js', pixiCode);
     filesIncluded.push('js/pixi.min.js');
 
-    zip.file('js/nexus-runtime.js', generateNexusRuntimeJs(options));
+    zip.file('js/nexus-runtime.js', generateNexusRuntimeJs(normalizedOptions));
     filesIncluded.push('js/nexus-runtime.js');
   }
 
   // 4. Archivo de configuración requerido por Playgama Bridge
-  if (options.portal === 'playgama') {
+  if (normalizedOptions.portal === 'playgama') {
     zip.file('playgama-bridge-config.json', generatePlaygamaConfig(project.name));
     filesIncluded.push('playgama-bridge-config.json');
   }
@@ -102,7 +132,7 @@ export async function compileProjectToHtml5Zip(
     engine: 'NEXUS GAME ENGINE',
     formatVersion: '1.0.0',
     mode: projectMode,
-    portal: options.portal,
+    portal: normalizedOptions.portal,
     name: project.name,
     settings: structuredClone(project.settings),
     initialSceneId: project.initialSceneId ?? project.activeSceneId,
@@ -133,15 +163,25 @@ export async function compileProjectToHtml5Zip(
       filename: asset.filename,
       mimeType: asset.mimeType,
       kind: asset.kind ?? 'image',
+      format: asset.format,
       width: asset.width,
       height: asset.height,
       path: buildAssetArchivePath(asset.id, asset.filename),
     })),
   };
 
-  zip.file('data/game.json', JSON.stringify(compiledGameData, null, 2));
+  const compiledGameJson = JSON.stringify(compiledGameData, null, 2);
+  zip.file('data/game.json', compiledGameJson);
   filesIncluded.push('data/game.json');
 
+  // Respaldo JS clásico de game.json para ejecución directa sin servidor (file://)
+  zip.file(
+    'js/game-data.js',
+    `window.__NEXUS_GAME_DATA__ = ${JSON.stringify(compiledGameData)};\n`
+  );
+  filesIncluded.push('js/game-data.js');
+
+  const offlineAssetMap: Record<string, string> = {};
   const assetsFolder = zip.folder('assets');
   if (assetsFolder) {
     for (const asset of project.assets) {
@@ -155,15 +195,28 @@ export async function compileProjectToHtml5Zip(
       const rel = archivePath.replace(/^assets\//, '');
       assetsFolder.file(rel, blob);
       filesIncluded.push(archivePath);
+
+      if (includeOfflineAssets) {
+        offlineAssetMap[asset.id] = await blobToDataUrl(blob, asset.mimeType);
+      }
     }
   }
 
-  const portalSpec = PORTAL_TARGETS.find((p) => p.id === options.portal);
+  if (includeOfflineAssets) {
+    zip.file(
+      'js/nexus-offline-assets.js',
+      `window.__NEXUS_OFFLINE_ASSETS__ = ${JSON.stringify(offlineAssetMap)};\n`
+    );
+    filesIncluded.push('js/nexus-offline-assets.js');
+  }
+
+  const portalSpec = PORTAL_TARGETS.find((p) => p.id === normalizedOptions.portal);
   const deployReadme = `NEXUS GAME ENGINE — Compilación HTML5
 ======================================
 Proyecto: ${project.name}
-Plataforma destino: ${portalSpec?.name ?? options.portal}
+Plataforma destino: ${portalSpec?.name ?? normalizedOptions.portal}
 Resolución base: ${project.settings.width} x ${project.settings.height}
+Ejecución sin servidor (file://): ${includeOfflineAssets ? 'Activada (respaldo offline completo)' : 'Desactivada (solo HTTP / portales)'}
 
 Archivos generados:
 ${filesIncluded.map((f) => `- ${f}`).join('\n')}
@@ -171,8 +224,13 @@ ${filesIncluded.map((f) => `- ${f}`).join('\n')}
 Notas de integración:
 ${portalSpec?.lifecycleNotes ?? ''}
 
-Para probar localmente, sirve esta carpeta con cualquier servidor HTTP estático
-(por ejemplo: npx serve . o python3 -m http.server 8080).
+Uso local sin servidor:
+${includeOfflineAssets
+  ? 'Descomprime este ZIP y abre index.html directamente haciendo doble clic en tu navegador; todos los datos, imágenes, audio y modelos 3D cargarán sin errores CORS.'
+  : 'Descomprime y sirve esta carpeta con cualquier servidor HTTP estático (ej. npx serve . o python3 -m http.server 8080).'}
+
+Publicación en portales HTML5 (itch.io, Poki, CrazyGames, Playgama, Yandex, GameDistribution):
+Sube este archivo .zip directamente al panel del portal seleccionado (index.html está en la raíz y todas las rutas son relativas).
 `;
   zip.file('README_DEPLOY.txt', deployReadme);
   filesIncluded.push('README_DEPLOY.txt');
@@ -186,7 +244,7 @@ Para probar localmente, sirve esta carpeta con cualquier servidor HTTP estático
   const safeName = sanitizeFilename(project.name.trim() || 'nexus_game').toLowerCase();
   return {
     blob,
-    filename: `${safeName}_${options.portal}_html5.zip`,
+    filename: `${safeName}_${normalizedOptions.portal}_html5.zip`,
     filesIncluded,
   };
 }

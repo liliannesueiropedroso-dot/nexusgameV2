@@ -291,15 +291,74 @@ export function createSimulation3DState(
     };
   });
 
+  const objById = new Map<string, Sim3DObjectState>(objects.map((o) => [o.id, o]));
+  const getWorldT3 = (o: Sim3DObjectState): Transform3D => {
+    if (!o.source.parentId || o.source.parentId === o.id) return o.t3;
+    const chain: Sim3DObjectState[] = [];
+    let cur: Sim3DObjectState | undefined = o;
+    const vis = new Set<string>();
+    while (cur && !vis.has(cur.id)) {
+      vis.add(cur.id);
+      chain.unshift(cur);
+      cur = cur.source.parentId ? objById.get(cur.source.parentId) : undefined;
+    }
+    let wx = 0;
+    let wy = 0;
+    let wz = 0;
+    let wsx = 1;
+    let wsy = 1;
+    let wsz = 1;
+    let wry = 0;
+    for (const node of chain) {
+      const rad = (wry * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const lx = node.t3.x * wsx;
+      const lz = node.t3.z * wsz;
+      wx += lx * cos + lz * sin;
+      wy += node.t3.y * wsy;
+      wz += -lx * sin + lz * cos;
+      wry += node.t3.ry;
+      wsx *= node.t3.sx;
+      wsy *= node.t3.sy;
+      wsz *= node.t3.sz;
+    }
+    return {
+      ...o.t3,
+      x: wx,
+      y: wy,
+      z: wz,
+      ry: wry,
+      sx: wsx,
+      sy: wsy,
+      sz: wsz,
+    };
+  };
+
+  const activeCamMatch = scene.activeCameraId ? objById.get(scene.activeCameraId) : undefined;
   const mainCamObj =
+    (activeCamMatch &&
+    activeCamMatch.type === 'camera_3d' &&
+    activeCamMatch.source.camera3d?.isMainCamera !== false
+      ? activeCamMatch
+      : undefined) ??
     objects.find((o) => o.type === 'camera_3d' && o.source.camera3d?.isMainCamera) ??
+    (activeCamMatch && activeCamMatch.type === 'camera_3d' ? activeCamMatch : undefined) ??
     objects.find((o) => o.type === 'camera_3d') ??
     null;
 
+  const mainCamWorld = mainCamObj ? getWorldT3(mainCamObj) : null;
   const cameraState: SmartCameraState = createInitialSmartCameraState(
     mainCamObj?.id ?? null,
-    mainCamObj ? { x: mainCamObj.t3.x, y: mainCamObj.t3.y, z: mainCamObj.t3.z } : { x: 0, y: 7, z: 14 }
+    mainCamWorld ? { x: mainCamWorld.x, y: mainCamWorld.y, z: mainCamWorld.z } : { x: 0, y: 7, z: 14 }
   );
+  if (mainCamObj?.source.camera3d) {
+    cameraState.fov = mainCamObj.source.camera3d.fov || 55;
+    cameraState.shoulderSide = mainCamObj.source.camera3d.shoulderSide ?? 1;
+  } else if (scene.cameraConfig?.smartCamera) {
+    cameraState.fov = scene.cameraConfig.smartCamera.fov || 55;
+    cameraState.shoulderSide = scene.cameraConfig.smartCamera.shoulderSide ?? 1;
+  }
 
   const navMesh: NavMeshData | null =
     scene.navMesh ??
@@ -447,50 +506,6 @@ export function createSimulation3DState(
     if (loggedScriptErrors.has(errorKey)) return;
     loggedScriptErrors.add(errorKey);
     pushLog(`Script ${scriptName}: ${err instanceof Error ? err.message : String(err)}`);
-  };
-
-  const objById = new Map<string, Sim3DObjectState>(objects.map((o) => [o.id, o]));
-  const getWorldT3 = (o: Sim3DObjectState): Transform3D => {
-    if (!o.source.parentId || o.source.parentId === o.id) return o.t3;
-    const chain: Sim3DObjectState[] = [];
-    let cur: Sim3DObjectState | undefined = o;
-    const vis = new Set<string>();
-    while (cur && !vis.has(cur.id)) {
-      vis.add(cur.id);
-      chain.unshift(cur);
-      cur = cur.source.parentId ? objById.get(cur.source.parentId) : undefined;
-    }
-    let wx = 0;
-    let wy = 0;
-    let wz = 0;
-    let wsx = 1;
-    let wsy = 1;
-    let wsz = 1;
-    let wry = 0;
-    for (const node of chain) {
-      const rad = (wry * Math.PI) / 180;
-      const cos = Math.cos(rad);
-      const sin = Math.sin(rad);
-      const lx = node.t3.x * wsx;
-      const lz = node.t3.z * wsz;
-      wx += lx * cos + lz * sin;
-      wy += node.t3.y * wsy;
-      wz += -lx * sin + lz * cos;
-      wry += node.t3.ry;
-      wsx *= node.t3.sx;
-      wsy *= node.t3.sy;
-      wsz *= node.t3.sz;
-    }
-    return {
-      ...o.t3,
-      x: wx,
-      y: wy,
-      z: wz,
-      ry: wry,
-      sx: wsx,
-      sy: wsy,
-      sz: wsz,
-    };
   };
 
   const resolveObjectRef = (ref?: string | null): Sim3DObjectState | null => {

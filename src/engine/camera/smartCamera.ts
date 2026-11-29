@@ -719,7 +719,10 @@ export function stepSmartCamera3D(
     desiredLookY = desiredPosY + Math.sin(pitchRad) * 8;
     desiredLookZ = desiredPosZ - Math.cos(yawRad) * cosP * 8;
   } else if (config.mode === 'top_down') {
-    const height = Math.max(8, config.distance || 16);
+    const height = Math.max(
+      2,
+      Number.isFinite(config.distance) && config.distance > 0 ? config.distance : 16
+    );
     const aheadX = (target.vx ?? 0) * config.lookAhead * 0.2;
     const aheadZ = (target.vz ?? 0) * config.lookAhead * 0.2;
     desiredLookX = target.x + aheadX;
@@ -733,7 +736,10 @@ export function stepSmartCamera3D(
     const clampedPitch = clamp(state.orbitPitchDeg, config.pitchMinDeg, config.pitchMaxDeg);
     state.orbitPitchDeg = clampedPitch;
     const pitchRad = (clampedPitch * Math.PI) / 180;
-    const dist = Math.max(2.5, config.distance || 10);
+    const dist = Math.max(
+      0.8,
+      Number.isFinite(config.distance) && config.distance > 0 ? config.distance : 10
+    );
     const horiz = Math.cos(pitchRad) * dist;
     // Vector lateral derecho de la cámara orbital para desplazamiento de hombro (OTS)
     const rightX = Math.cos(yawRad);
@@ -744,29 +750,51 @@ export function stepSmartCamera3D(
     desiredPosX = desiredLookX + Math.sin(yawRad) * horiz;
     desiredPosY = desiredLookY - Math.sin(pitchRad) * dist;
     desiredPosZ = desiredLookZ + Math.cos(yawRad) * horiz;
-  } else if (config.mode === 'deadzone') {
-    const dx = target.x - state.lookAtX;
-    const dz = target.z - state.lookAtZ;
-    const halfW = Math.max(0.2, config.deadzoneW * 0.5);
-    const halfH = Math.max(0.2, config.deadzoneH * 0.5);
-    const shiftX = Math.abs(dx) > halfW ? dx - Math.sign(dx) * halfW : 0;
-    const shiftZ = Math.abs(dz) > halfH ? dz - Math.sign(dz) * halfH : 0;
-    desiredLookX = state.lookAtX + shiftX + shoulderX;
-    desiredLookY = target.y + 0.8 + shoulderY;
-    desiredLookZ = state.lookAtZ + shiftZ;
-    desiredPosX = desiredLookX + config.offsetX;
-    desiredPosY = desiredLookY + config.offsetY;
-    desiredPosZ = desiredLookZ + config.offsetZ;
   } else {
-    // smooth_follow
-    const aheadX = (target.vx ?? 0) * config.lookAhead * 0.25;
-    const aheadZ = (target.vz ?? 0) * config.lookAhead * 0.25;
-    desiredLookX = target.x + aheadX + shoulderX;
-    desiredLookY = target.y + 0.8 + shoulderY;
-    desiredLookZ = target.z + aheadZ;
-    desiredPosX = desiredLookX + config.offsetX;
-    desiredPosY = desiredLookY + config.offsetY;
-    desiredPosZ = desiredLookZ + config.offsetZ;
+    const rawOx = config.offsetX ?? 0;
+    const rawOy = config.offsetY ?? 6.5;
+    const rawOz = config.offsetZ ?? 11;
+    const rawLen = Math.hypot(rawOx, rawOy, rawOz);
+    const hasDist = Number.isFinite(config.distance) && config.distance > 0;
+    let effOx = rawOx;
+    let effOy = rawOy;
+    let effOz = rawOz;
+    if (hasDist) {
+      if (rawLen > 0.001) {
+        const scale = config.distance / rawLen;
+        effOx = rawOx * scale;
+        effOy = rawOy * scale;
+        effOz = rawOz * scale;
+      } else {
+        effOx = 0;
+        effOy = config.distance * 0.45;
+        effOz = config.distance * 0.89;
+      }
+    }
+    if (config.mode === 'deadzone') {
+      const dx = target.x - state.lookAtX;
+      const dz = target.z - state.lookAtZ;
+      const halfW = Math.max(0.2, config.deadzoneW * 0.5);
+      const halfH = Math.max(0.2, config.deadzoneH * 0.5);
+      const shiftX = Math.abs(dx) > halfW ? dx - Math.sign(dx) * halfW : 0;
+      const shiftZ = Math.abs(dz) > halfH ? dz - Math.sign(dz) * halfH : 0;
+      desiredLookX = state.lookAtX + shiftX + shoulderX;
+      desiredLookY = target.y + 0.8 + shoulderY;
+      desiredLookZ = state.lookAtZ + shiftZ;
+      desiredPosX = desiredLookX + effOx;
+      desiredPosY = desiredLookY + effOy;
+      desiredPosZ = desiredLookZ + effOz;
+    } else {
+      // smooth_follow
+      const aheadX = (target.vx ?? 0) * config.lookAhead * 0.25;
+      const aheadZ = (target.vz ?? 0) * config.lookAhead * 0.25;
+      desiredLookX = target.x + aheadX + shoulderX;
+      desiredLookY = target.y + 0.8 + shoulderY;
+      desiredLookZ = target.z + aheadZ;
+      desiredPosX = desiredLookX + effOx;
+      desiredPosY = desiredLookY + effOy;
+      desiredPosZ = desiredLookZ + effOz;
+    }
   }
 
   const checkWallCollision =

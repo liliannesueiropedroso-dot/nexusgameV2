@@ -74,9 +74,36 @@ export class NexusIndexedDBStorage {
       const tx = db.transaction(STORE_PROJECTS, 'readonly');
       const store = tx.objectStore(STORE_PROJECTS);
       const all = await txPromise<NexusProject[]>(store.getAll());
-      return all
-        .map(summarizeProject)
-        .sort((a, b) => b.updatedAt - a.updatedAt);
+      const summaries: NexusProjectSummary[] = [];
+      for (const raw of all) {
+        if (!raw || typeof raw !== 'object' || typeof (raw as { id?: unknown }).id !== 'string') {
+          continue;
+        }
+        try {
+          summaries.push(summarizeProject(raw));
+        } catch {
+          summaries.push({
+            id: String((raw as { id: string }).id),
+            mode: '2d',
+            name:
+              typeof (raw as { name?: unknown }).name === 'string' &&
+              (raw as { name: string }).name.trim()
+                ? (raw as { name: string }).name
+                : 'Proyecto dañado',
+            updatedAt: Date.now(),
+            createdAt: Date.now(),
+            width: 1280,
+            height: 720,
+            orientation: 'horizontal',
+            backgroundColor: '#18181b',
+            sceneCount: 0,
+            objectCount: 0,
+            assetCount: 0,
+            corrupted: true,
+          });
+        }
+      }
+      return summaries.sort((a, b) => b.updatedAt - a.updatedAt);
     } finally {
       db.close();
     }

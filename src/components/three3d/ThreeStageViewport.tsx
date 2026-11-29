@@ -254,6 +254,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     texCache: Map<string, THREE.Texture>;
     defaultEnvTex: THREE.Texture;
     animatedUniforms: Array<{ uTime: { value: number } }>;
+    skyMesh: THREE.Mesh | null;
     isSoftwareGl: boolean;
     requestRender: () => void;
   } | null>(null);
@@ -428,6 +429,9 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
         if (!mounted) return;
         renderDirty = false;
         orbit.update();
+        if (threeRef.current?.skyMesh && threeRef.current.skyMesh.visible) {
+          threeRef.current.skyMesh.position.copy(camera.position);
+        }
         renderer.render(threeScene, camera);
         const finish = () => {
           renderBusy = false;
@@ -995,6 +999,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       texCache,
       defaultEnvTex: envTex,
       animatedUniforms: [],
+      skyMesh: null,
       isSoftwareGl,
       requestRender,
     };
@@ -1066,6 +1071,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     threeScene.environment = ctx.defaultEnvTex;
 
     ctx.animatedUniforms = [];
+    ctx.skyMesh = null;
 
     const lCfg = scene.lighting;
     if (lCfg) {
@@ -1118,6 +1124,14 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           : null;
       }
     } else {
+      ambientLight.color.set('#dbeafe');
+      ambientLight.intensity = 0.25;
+      hemiLight.color.set('#a5c9ff');
+      hemiLight.groundColor.set('#3d342d');
+      hemiLight.intensity = 0.85;
+      sunLight.color.set('#fff1d6');
+      sunLight.intensity = 2.0;
+      sunLight.position.set(14, 22, 10);
       threeScene.fog = new THREE.Fog(bgColor, 38, 120);
     }
 
@@ -1146,10 +1160,12 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     if (lCfg?.dayNightEnabled) {
       const dn = computeDayNightLighting(lCfg);
       const skyRes = createSkyDomeMesh(dn.zenithColor, dn.horizonColor, lCfg.cloudsEnabled !== false);
+      skyRes.mesh.visible = !lCfg.skyDomeAssetId;
       disposer.trackGeometry(skyRes.mesh.geometry);
       disposer.trackMaterial(skyRes.mesh.material);
       objectsRoot.add(skyRes.mesh);
       ctx.animatedUniforms.push(skyRes.uniforms);
+      ctx.skyMesh = skyRes.mesh;
     }
 
     const obstaclePositions: THREE.Vector3[] = [];
@@ -2145,16 +2161,33 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     setBrushMode('gizmo');
   };
 
-  // Operaciones booleanas CSG reales (Unir / Perforar)
-  const selectedMeshes = scene.objects.filter(
+  // Operaciones booleanas CSG reales (Unir / Perforar) preservando orden de selección
+  const NON_SOLID_CSG_SHAPES = new Set(['glb', 'terrain', 'water', 'grass_field']);
+  const objectsById = new Map(scene.objects.map((o) => [o.id, o]));
+  const selectedOrderedObjects = selectedIds
+    .map((id) => objectsById.get(id))
+    .filter((o): o is GameObjectData => Boolean(o));
+  const selectedMeshes = selectedOrderedObjects.filter(
     (o) =>
-      selectedIds.includes(o.id) &&
       o.type === 'mesh_3d' &&
       o.mesh3d &&
-      o.mesh3d.shape !== 'glb'
+      !NON_SOLID_CSG_SHAPES.has(o.mesh3d.shape)
+  );
+  const selectedNonSolidMeshes = selectedOrderedObjects.filter(
+    (o) =>
+      o.type !== 'mesh_3d' ||
+      !o.mesh3d ||
+      NON_SOLID_CSG_SHAPES.has(o.mesh3d.shape)
   );
 
   const handleRunCsg = (mode: 'union' | 'subtract') => {
+    if (selectedNonSolidMeshes.length > 0 && selectedMeshes.length < 2) {
+      onNotify?.(
+        'info',
+        'Solo las mallas sólidas cerradas (Cubo, Esfera, Cilindro, Rampa, Escaleras, Arco o CSG) son compatibles con CSG.'
+      );
+      return;
+    }
     if (selectedMeshes.length < 2) {
       onNotify?.(
         'info',
@@ -2164,7 +2197,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     }
     try {
       const [baseObj, ...toolObjects] = selectedMeshes;
-      const result = performCsgOperation(baseObj, toolObjects, mode);
+      const result = performCsgOperation(baseObj, toolObjects, mode, scene.objects);
       const removeSet = new Set(selectedMeshes.map((m) => m.id));
       const newObj = createGameObject('mesh_3d', scene.objects, {
         name: `${baseObj.name}_${mode === 'union' ? 'CSG_Union' : 'CSG_Corte'}`,
@@ -2173,6 +2206,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
         y3d: result.center.y,
         z3d: result.center.z,
       });
+      newObj.parentId = null;
       newObj.mesh3d = {
         ...baseObj.mesh3d!,
         shape: 'csg',
@@ -2433,7 +2467,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           <button
             type="button"
             onClick={() => handleRunCsg('union')}
-            disabled={selectedMeshes.length < 2}
+            disabled={selectedIds.length < 2}
             title="Unir las mallas 3D seleccionadas (Shift+clic)"
             className="inline-flex items-center gap-1 rounded bg-indigo-600/85 px-2 py-1 text-[11px] font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
           >
@@ -2443,7 +2477,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           <button
             type="button"
             onClick={() => handleRunCsg('subtract')}
-            disabled={selectedMeshes.length < 2}
+            disabled={selectedIds.length < 2}
             title="Perforar la 1ª malla usando las siguientes seleccionadas"
             className="inline-flex items-center gap-1 rounded bg-rose-600/85 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-500 disabled:opacity-40"
           >

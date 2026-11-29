@@ -23,12 +23,32 @@ export function generateIndexHtml(
   } else if (options.portal === 'playgama') {
     sdkHeadScript =
       '  <script src="https://bridge.playgama.com/playgama-bridge.js"></script>\n';
+  } else if (options.portal === 'yandex') {
+    sdkHeadScript =
+      '  <script src="https://yandex.ru/games/sdk/v2"></script>\n';
+  } else if (options.portal === 'gamedistribution') {
+    const gdId = escapeHtml((options.gameDistributionId || 'nexus-demo-game-id').trim() || 'nexus-demo-game-id');
+    sdkHeadScript = `  <script>
+    window["GD_OPTIONS"] = {
+      gameId: "${gdId}",
+      onEvent: function (event) {
+        try {
+          if (event && event.name === 'SDK_GAME_PAUSE') {
+            window.dispatchEvent(new CustomEvent('nx-portal-pause'));
+          } else if (event && event.name === 'SDK_GAME_START') {
+            window.dispatchEvent(new CustomEvent('nx-portal-resume'));
+          }
+        } catch (_) {}
+      }
+    };
+  </script>
+  <script src="https://html5.api.gamedistribution.com/main.min.js"></script>\n`;
   } else if (options.portal === 'custom' && options.customSdkUrl?.trim()) {
     sdkHeadScript = `  <script src="${escapeHtml(options.customSdkUrl.trim())}"></script>\n`;
   }
 
   const touchControlsHtml = `
-  <div id="nx-touch-controls" class="${options.touchControls ? '' : 'hidden'}" aria-label="Controles táctiles">
+  <div id="nx-touch-controls" class="hidden" aria-label="Controles táctiles">
     <div id="nx-joystick-zone">
       <div id="nx-joystick-ring">
         <div id="nx-joystick-knob"></div>
@@ -41,17 +61,43 @@ export function generateIndexHtml(
     </div>
   </div>`;
 
-  const fullscreenBtnHtml = options.showFullscreenButton
+  const showPauseButton = options.showPauseButton === true;
+  const showFullscreenButton = options.showFullscreenButton === true;
+  const pauseBtnHtml = showPauseButton
+    ? '<button type="button" id="nx-pause-btn">Pausa</button>'
+    : '';
+  const fullscreenBtnHtml = showFullscreenButton
     ? '<button type="button" id="nx-fs-btn" title="Pantalla completa" aria-label="Pantalla completa">[ ]</button>'
     : '';
+  const hudHtml =
+    showPauseButton || showFullscreenButton
+      ? `    <div id="nx-hud">
+      <div id="nx-score-box" class="hidden">Puntos: <span id="nx-score">0</span></div>
+      <div id="nx-hud-actions">
+        ${pauseBtnHtml}
+        ${fullscreenBtnHtml}
+      </div>
+    </div>\n`
+      : '';
+  const pauseOverlayHtml = `    <div id="nx-pause-overlay" class="hidden">
+      <div class="nx-modal">
+        <h2>Juego en pausa</h2>
+        <button type="button" id="nx-resume-btn">Continuar</button>
+      </div>
+    </div>`;
+
+  const offlineScripts =
+    options.offlineAssets !== false
+      ? `  <script src="js/game-data.js"></script>\n  <script src="js/nexus-offline-assets.js"></script>\n`
+      : `  <script src="js/game-data.js"></script>\n`;
 
   const runtimeScripts =
     projectMode === '3d'
       ? `  <script src="js/three.min.js"></script>
-  <script src="js/portal-sdk.js"></script>
+${offlineScripts}  <script src="js/portal-sdk.js"></script>
   <script src="js/nexus-3d-runtime.js"></script>`
       : `  <script src="js/pixi.min.js"></script>
-  <script src="js/portal-sdk.js"></script>
+${offlineScripts}  <script src="js/portal-sdk.js"></script>
   <script src="js/nexus-runtime.js"></script>`;
 
   return `<!doctype html>
@@ -65,19 +111,7 @@ ${sdkHeadScript}  <link rel="stylesheet" href="css/style.css" />
 <body>
   <div id="nx-root">
     <div id="nx-stage-wrap"></div>
-    <div id="nx-hud">
-      <div id="nx-score-box" class="hidden">Puntos: <span id="nx-score">0</span></div>
-      <div id="nx-hud-actions">
-        <button type="button" id="nx-pause-btn">Pausa</button>
-        ${fullscreenBtnHtml}
-      </div>
-    </div>
-    <div id="nx-pause-overlay" class="hidden">
-      <div class="nx-modal">
-        <h2>Juego en pausa</h2>
-        <button type="button" id="nx-resume-btn">Continuar</button>
-      </div>
-    </div>
+${hudHtml}${pauseOverlayHtml}
     ${touchControlsHtml}
   </div>
 
@@ -274,9 +308,12 @@ html, body, #nx-root {
 export function generatePortalSdkJs(options: Html5CompileOptions): string {
   return `(function () {
   var TARGET = ${JSON.stringify(options.portal)};
+  var IS_FILE_PROTOCOL = typeof window !== 'undefined' && window.location && window.location.protocol === 'file:';
   var initialized = false;
   var playing = false;
   var memStorage = {};
+  var yandexSdk = null;
+  var yandexPlayer = null;
 
   function emitPortalEvent(type) {
     try {
@@ -284,8 +321,30 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
     } catch (_) {}
   }
 
+  function emitPauseSignal(paused) {
+    try {
+      window.dispatchEvent(new CustomEvent(paused ? 'nx-portal-pause' : 'nx-portal-resume'));
+    } catch (_) {}
+  }
+
+  function withTimeout(promise, ms) {
+    return Promise.race([
+      promise,
+      new Promise(function (resolve) { setTimeout(resolve, ms); })
+    ]);
+  }
+
   function storageGet(key) {
     if (Object.prototype.hasOwnProperty.call(memStorage, key)) return memStorage[key];
+    try {
+      if (!IS_FILE_PROTOCOL && TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.data) {
+        var cgVal = window.CrazyGames.SDK.data.getItem(key);
+        if (cgVal !== null && cgVal !== undefined) {
+          memStorage[key] = String(cgVal);
+          return memStorage[key];
+        }
+      }
+    } catch (_) {}
     try {
       var val = window.localStorage.getItem('nx_portal_' + key);
       if (val !== null) memStorage[key] = val;
@@ -299,11 +358,14 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
     var str = String(value);
     memStorage[key] = str;
     try { window.localStorage.setItem('nx_portal_' + key, str); } catch (_) {}
+    if (IS_FILE_PROTOCOL) return;
     try {
       if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.data) {
         window.CrazyGames.SDK.data.setItem(key, str);
       } else if (TARGET === 'playgama' && window.bridge && window.bridge.storage) {
         window.bridge.storage.set(key, str).catch(function () {});
+      } else if (TARGET === 'yandex' && yandexPlayer && yandexPlayer.setData) {
+        yandexPlayer.setData(Object.assign({}, memStorage), true).catch(function () {});
       }
     } catch (_) {}
   }
@@ -326,33 +388,52 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
   function submitScore(boardId, score, playerName) {
     var k = 'lb_' + (boardId || 'default');
     var list = getLeaderboard(boardId);
-    list.push({ name: String(playerName || 'Jugador'), score: Math.round(Number(score) || 0), date: Date.now() });
+    var cleanScore = Math.round(Number(score) || 0);
+    list.push({ name: String(playerName || 'Jugador'), score: cleanScore, date: Date.now() });
     list.sort(function (a, b) { return b.score - a.score; });
     list = list.slice(0, 10);
     var json = JSON.stringify(list);
     storageSet(k, json);
     try { window.localStorage.setItem('nx_leaderboard', json); } catch (_) {}
-    try {
-      if (TARGET === 'playgama' && window.bridge && window.bridge.leaderboards && window.bridge.leaderboards.setScore) {
-        window.bridge.leaderboards.setScore({ id: boardId || 'default', score: Math.round(Number(score) || 0) }).catch(function () {});
-      }
-    } catch (_) {}
+    if (!IS_FILE_PROTOCOL) {
+      try {
+        if (TARGET === 'playgama' && window.bridge && window.bridge.leaderboards && window.bridge.leaderboards.setScore) {
+          window.bridge.leaderboards.setScore({ id: boardId || 'default', score: cleanScore }).catch(function () {});
+        } else if (TARGET === 'yandex' && yandexSdk && yandexSdk.getLeaderboards) {
+          yandexSdk.getLeaderboards().then(function (lbs) {
+            if (lbs && lbs.setLeaderboardScore) return lbs.setLeaderboardScore(boardId || 'default', cleanScore);
+          }).catch(function () {});
+        }
+      } catch (_) {}
+    }
     return list;
   }
 
   async function init() {
     if (initialized) return;
     initialized = true;
+    if (IS_FILE_PROTOCOL) return;
     try {
-      if (TARGET === 'poki' && window.PokiSDK) {
-        await window.PokiSDK.init();
-      } else if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK) {
-        await window.CrazyGames.SDK.init();
+      if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.init) {
+        await withTimeout(window.PokiSDK.init(), 2500);
+      } else if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.init) {
+        await withTimeout(window.CrazyGames.SDK.init(), 2500);
         if (window.CrazyGames.SDK.game && window.CrazyGames.SDK.game.loadingStart) {
           window.CrazyGames.SDK.game.loadingStart();
         }
-      } else if (TARGET === 'playgama' && window.bridge) {
-        await window.bridge.initialize();
+      } else if (TARGET === 'playgama' && window.bridge && window.bridge.initialize) {
+        await withTimeout(window.bridge.initialize(), 2500);
+      } else if (TARGET === 'yandex' && window.YaGames && window.YaGames.init) {
+        yandexSdk = await withTimeout(window.YaGames.init(), 2500);
+        if (yandexSdk && yandexSdk.getPlayer) {
+          try {
+            yandexPlayer = await withTimeout(yandexSdk.getPlayer({ scopes: false }), 1500);
+            if (yandexPlayer && yandexPlayer.getData) {
+              var pData = await withTimeout(yandexPlayer.getData(), 1500);
+              if (pData && typeof pData === 'object') Object.assign(memStorage, pData);
+            }
+          } catch (_) {}
+        }
       }
     } catch (err) {
       console.warn('[NexusPortal] SDK fallback activo:', err);
@@ -360,6 +441,7 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
   }
 
   function loadingFinished() {
+    if (IS_FILE_PROTOCOL) return;
     try {
       if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.gameLoadingFinished) {
         window.PokiSDK.gameLoadingFinished();
@@ -367,6 +449,8 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
         window.CrazyGames.SDK.game.loadingStop();
       } else if (TARGET === 'playgama' && window.bridge && window.bridge.platform) {
         window.bridge.platform.sendMessage('game_ready');
+      } else if (TARGET === 'yandex' && yandexSdk && yandexSdk.features && yandexSdk.features.LoadingAPI) {
+        yandexSdk.features.LoadingAPI.ready();
       }
     } catch (err) {
       console.warn('[NexusPortal] loadingFinished:', err);
@@ -376,11 +460,14 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
   function gameplayStart() {
     if (playing) return;
     playing = true;
+    if (IS_FILE_PROTOCOL) return;
     try {
       if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.gameplayStart) {
         window.PokiSDK.gameplayStart();
       } else if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.game) {
         window.CrazyGames.SDK.game.gameplayStart();
+      } else if (TARGET === 'yandex' && yandexSdk && yandexSdk.features && yandexSdk.features.GameplayAPI) {
+        yandexSdk.features.GameplayAPI.start();
       }
     } catch (err) {
       console.warn('[NexusPortal] gameplayStart:', err);
@@ -390,11 +477,14 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
   function gameplayStop() {
     if (!playing) return;
     playing = false;
+    if (IS_FILE_PROTOCOL) return;
     try {
       if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.gameplayStop) {
         window.PokiSDK.gameplayStop();
       } else if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.game) {
         window.CrazyGames.SDK.game.gameplayStop();
+      } else if (TARGET === 'yandex' && yandexSdk && yandexSdk.features && yandexSdk.features.GameplayAPI) {
+        yandexSdk.features.GameplayAPI.stop();
       }
     } catch (err) {
       console.warn('[NexusPortal] gameplayStop:', err);
@@ -403,39 +493,69 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
 
   async function showAd() {
     gameplayStop();
-    try {
-      if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.commercialBreak) {
-        await window.PokiSDK.commercialBreak();
-      } else if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.ad) {
-        await window.CrazyGames.SDK.ad.requestAd('midgame');
-      } else if (TARGET === 'playgama' && window.bridge && window.bridge.advertisement) {
-        await window.bridge.advertisement.showInterstitial();
+    emitPauseSignal(true);
+    if (!IS_FILE_PROTOCOL) {
+      try {
+        if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.commercialBreak) {
+          await window.PokiSDK.commercialBreak();
+        } else if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.ad) {
+          await window.CrazyGames.SDK.ad.requestAd('midgame');
+        } else if (TARGET === 'playgama' && window.bridge && window.bridge.advertisement) {
+          await window.bridge.advertisement.showInterstitial();
+        } else if (TARGET === 'yandex' && yandexSdk && yandexSdk.adv && yandexSdk.adv.showFullscreenAdv) {
+          await new Promise(function (resolve) {
+            yandexSdk.adv.showFullscreenAdv({ callbacks: { onClose: resolve, onError: resolve } });
+          });
+        } else if (TARGET === 'gamedistribution' && window.gdsdk && window.gdsdk.showAd) {
+          await window.gdsdk.showAd();
+        }
+      } catch (err) {
+        console.warn('[NexusPortal] showAd:', err);
       }
-    } catch (err) {
-      console.warn('[NexusPortal] showAd:', err);
     }
+    emitPauseSignal(false);
     emitPortalEvent('adClosed');
     gameplayStart();
   }
 
   async function showRewarded() {
     gameplayStop();
+    emitPauseSignal(true);
     var rewarded = false;
-    try {
-      if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.rewardedBreak) {
-        rewarded = Boolean(await window.PokiSDK.rewardedBreak());
-      } else if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.ad) {
-        await window.CrazyGames.SDK.ad.requestAd('rewarded');
-        rewarded = true;
-      } else if (TARGET === 'playgama' && window.bridge && window.bridge.advertisement) {
-        await window.bridge.advertisement.showRewarded();
-        rewarded = true;
-      } else {
-        rewarded = true;
+    if (IS_FILE_PROTOCOL) {
+      rewarded = true;
+    } else {
+      try {
+        if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.rewardedBreak) {
+          rewarded = Boolean(await window.PokiSDK.rewardedBreak());
+        } else if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.ad) {
+          await window.CrazyGames.SDK.ad.requestAd('rewarded');
+          rewarded = true;
+        } else if (TARGET === 'playgama' && window.bridge && window.bridge.advertisement) {
+          await window.bridge.advertisement.showRewarded();
+          rewarded = true;
+        } else if (TARGET === 'yandex' && yandexSdk && yandexSdk.adv && yandexSdk.adv.showRewardedVideo) {
+          rewarded = await new Promise(function (resolve) {
+            var done = false;
+            yandexSdk.adv.showRewardedVideo({
+              callbacks: {
+                onRewarded: function () { done = true; },
+                onClose: function () { resolve(done); },
+                onError: function () { resolve(false); }
+              }
+            });
+          });
+        } else if (TARGET === 'gamedistribution' && window.gdsdk && window.gdsdk.showAd) {
+          await window.gdsdk.showAd('rewarded');
+          rewarded = true;
+        } else {
+          rewarded = true;
+        }
+      } catch (err) {
+        console.warn('[NexusPortal] showRewarded:', err);
       }
-    } catch (err) {
-      console.warn('[NexusPortal] showRewarded:', err);
     }
+    emitPauseSignal(false);
     if (rewarded) emitPortalEvent('rewarded');
     emitPortalEvent('adClosed');
     gameplayStart();
@@ -444,6 +564,7 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
 
   window.NexusPortal = {
     target: TARGET,
+    isLocalFile: IS_FILE_PROTOCOL,
     init: init,
     loadingFinished: loadingFinished,
     gameplayStart: gameplayStart,
@@ -587,16 +708,62 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     return String(raw).replace(/\\{([a-zA-Z0-9_]+)\\}/g, function (_, k) { return vars.has(k) ? String(vars.get(k)) : '0'; });
   }
 
-  function getWorldColliders(obj) {
+  function getWorldTransform2D(obj, objMap) {
+    if (!obj || !obj.transform) {
+      return { x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1, width: 0, height: 0, anchorX: 0.5, anchorY: 0.5 };
+    }
+    if (!obj.parentId || obj.parentId === obj.id) return obj.transform;
+    var map = objMap;
+    if (!map && typeof activeSim !== 'undefined' && activeSim && activeSim.scene && activeSim.scene.objects) {
+      map = new Map();
+      activeSim.scene.objects.forEach(function (it) { map.set(it.id, it); });
+    }
+    if (!map) return obj.transform;
+    var chain = [];
+    var cur = obj;
+    var vis = new Set();
+    while (cur && !vis.has(cur.id)) {
+      vis.add(cur.id);
+      chain.unshift(cur);
+      cur = cur.parentId ? map.get(cur.parentId) : null;
+    }
+    var wx = 0, wy = 0, wrot = 0, wsx = 1, wsy = 1;
+    chain.forEach(function (node) {
+      var rad = wrot * (Math.PI / 180);
+      var c = Math.cos(rad), s = Math.sin(rad);
+      var lx = node.transform.x * wsx;
+      var ly = node.transform.y * wsy;
+      wx += lx * c - ly * s;
+      wy += lx * s + ly * c;
+      wrot += node.transform.rotation;
+      wsx *= node.transform.scaleX;
+      wsy *= node.transform.scaleY;
+    });
+    return Object.assign({}, obj.transform, { x: wx, y: wy, rotation: wrot, scaleX: wsx, scaleY: wsy });
+  }
+
+  function isWorldVisible2D(obj, objMap) {
+    var cur = obj;
+    var vis = new Set();
+    while (cur && !vis.has(cur.id)) {
+      if (!cur.visible) return false;
+      vis.add(cur.id);
+      cur = cur.parentId && objMap ? objMap.get(cur.parentId) : null;
+    }
+    return true;
+  }
+
+  function getWorldColliders(obj, objMap) {
     var cols = obj.colliders;
-    var sx = Math.abs(obj.transform.scaleX);
-    var sy = Math.abs(obj.transform.scaleY);
+    var wt = obj.parentId ? getWorldTransform2D(obj, objMap) : obj.transform;
+    var sx = Math.abs(wt.scaleX);
+    var sy = Math.abs(wt.scaleY);
     var objLayer = obj.layer || 'Default';
     if (!cols || cols.length === 0) {
-      var w = Math.max(1, obj.transform.width * sx);
-      var h = Math.max(1, obj.transform.height * sy);
-      var left = obj.transform.x - w * obj.transform.anchorX;
-      var top = obj.transform.y - h * obj.transform.anchorY;
+      var w = Math.max(1, wt.width * sx);
+      var h = Math.max(1, wt.height * sy);
+      var left = wt.x - w * wt.anchorX;
+      var top = wt.y - h * wt.anchorY;
       var isTrig = obj.components && obj.components.some(function (c) {
         return c.enabled && (c.type === 'collectible' || c.type === 'goal_portal' || c.type === 'checkpoint');
       });
@@ -606,10 +773,10 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     cols.forEach(function (col) {
       if (col.enabled === false) return;
       if (col.shape === 'smart_alpha' && col.smartRects && col.smartRects.length > 0) {
-        var sw = Math.max(4, Math.abs(obj.transform.width * sx));
-        var sh = Math.max(4, Math.abs(obj.transform.height * sy));
-        var baseLeft = obj.transform.x - sw * obj.transform.anchorX;
-        var baseTop = obj.transform.y - sh * obj.transform.anchorY;
+        var sw = Math.max(4, Math.abs(wt.width * sx));
+        var sh = Math.max(4, Math.abs(wt.height * sy));
+        var baseLeft = wt.x - sw * wt.anchorX;
+        var baseTop = wt.y - sh * wt.anchorY;
         var flipX = Boolean(obj.sprite && obj.sprite.flipX);
         var flipY = Boolean(obj.sprite && obj.sprite.flipY);
         col.smartRects.forEach(function (sr) {
@@ -625,8 +792,8 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       }
       var cw = Math.max(1, col.width * sx);
       var ch = Math.max(1, col.height * sy);
-      var cx = obj.transform.x + (0.5 - obj.transform.anchorX) * obj.transform.width * sx + (col.offsetX || 0) * sx;
-      var cy = obj.transform.y + (0.5 - obj.transform.anchorY) * obj.transform.height * sy + (col.offsetY || 0) * sy;
+      var cx = wt.x + (0.5 - wt.anchorX) * wt.width * sx + (col.offsetX || 0) * sx;
+      var cy = wt.y + (0.5 - wt.anchorY) * wt.height * sy + (col.offsetY || 0) * sy;
       if (col.shape === 'circle') {
         var r = Math.max(1, (col.radius || Math.max(col.width, col.height) * 0.5) * Math.max(sx, sy));
         out.push({ kind: 'circle', left: cx - r, right: cx + r, top: cy - r, bottom: cy + r, cx: cx, cy: cy, radius: r, isSensor: Boolean(col.isSensor), layer: col.layer || objLayer, mask: col.mask });
@@ -1218,13 +1385,69 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     }
   }
 
+  var OFFLINE_ASSETS = (typeof window !== 'undefined' && window.__NEXUS_OFFLINE_ASSETS__) ? window.__NEXUS_OFFLINE_ASSETS__ : {};
+  var IS_FILE_PROTOCOL = typeof window !== 'undefined' && window.location && window.location.protocol === 'file:';
+
+  function dataUrlToArrayBuffer2D(dataUrl) {
+    var comma = String(dataUrl).indexOf(',');
+    var meta = comma >= 0 ? dataUrl.slice(0, comma) : '';
+    var payload = comma >= 0 ? dataUrl.slice(comma + 1) : String(dataUrl);
+    if (meta.indexOf(';base64') >= 0) {
+      var bin = atob(payload);
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return bytes.buffer;
+    }
+    var decoded = decodeURIComponent(payload);
+    var out = new Uint8Array(decoded.length);
+    for (var j = 0; j < decoded.length; j++) out[j] = decoded.charCodeAt(j) & 0xff;
+    return out.buffer;
+  }
+
+  function loadPixiImageFromUrl(url) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image();
+      img.onload = function () {
+        try {
+          resolve(PIXI.Texture.from(img));
+        } catch (err) {
+          reject(err);
+        }
+      };
+      img.onerror = function (err) { reject(err); };
+      img.src = url;
+    });
+  }
+
+  async function loadGameData2D() {
+    if (!IS_FILE_PROTOCOL) {
+      try {
+        var resp = await fetch('data/game.json');
+        if (resp.ok) return await resp.json();
+      } catch (_) {}
+    }
+    if (typeof window !== 'undefined' && window.__NEXUS_GAME_DATA__) {
+      return window.__NEXUS_GAME_DATA__;
+    }
+    throw new Error('No se pudo cargar data/game.json ni el respaldo local.');
+  }
+
+  window.addEventListener('nx-portal-pause', function () {
+    if (audioCtx && audioCtx.state === 'running') {
+      try { audioCtx.suspend(); } catch (_) {}
+    }
+  });
+  window.addEventListener('nx-portal-resume', function () {
+    if (audioCtx && audioCtx.state === 'suspended') {
+      try { audioCtx.resume(); } catch (_) {}
+    }
+  });
+
   async function boot() {
     if (window.NexusPortal) {
       await window.NexusPortal.init();
     }
-    var resp = await fetch('data/game.json');
-    if (!resp.ok) throw new Error('No se pudo cargar data/game.json');
-    var gameData = await resp.json();
+    var gameData = await loadGameData2D();
     var stageW = gameData.settings.width || 1280;
     var stageH = gameData.settings.height || 720;
     var scenes = gameData.scenes || [];
@@ -1252,19 +1475,38 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     var audioExts = ['wav', 'mp3', 'ogg', 'm4a', 'aac', 'flac', 'webm'];
     for (var i = 0; i < assets.length; i++) {
       var asset = assets[i];
+      var offlineUrl = OFFLINE_ASSETS[asset.id] || null;
       try {
         if (asset.kind === 'audio' || audioExts.indexOf(asset.format) >= 0) {
-          var aRes = await fetch(asset.path);
-          if (aRes.ok) {
-            var ab = await aRes.arrayBuffer();
+          var ab = null;
+          if (!IS_FILE_PROTOCOL) {
+            try {
+              var aRes = await fetch(asset.path);
+              if (aRes.ok) ab = await aRes.arrayBuffer();
+            } catch (_) {}
+          }
+          if (!ab && offlineUrl) {
+            ab = dataUrlToArrayBuffer2D(offlineUrl);
+          }
+          if (ab) {
             rawAudioData.set(asset.id, ab);
             if (audioCtx && audioCtx.state === 'running') {
               await decodeAssetIfNeeded(asset.id);
             }
           }
         } else {
-          var tex = await PIXI.Assets.load(asset.path);
-          textures.set(asset.id, tex);
+          var tex = null;
+          if (IS_FILE_PROTOCOL && offlineUrl) {
+            tex = await loadPixiImageFromUrl(offlineUrl);
+          } else {
+            try {
+              tex = await PIXI.Assets.load(asset.path);
+            } catch (loadErr) {
+              if (offlineUrl) tex = await loadPixiImageFromUrl(offlineUrl);
+              else throw loadErr;
+            }
+          }
+          if (tex) textures.set(asset.id, tex);
         }
       } catch (e) {
         console.warn('Error cargando recurso:', asset.path, e);
@@ -1293,7 +1535,9 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     app.stage.addChild(world);
 
     function renderLighting2DExport(sim) {
-      var lights = (sim.scene.objects || []).filter(function (o) { return o.visible && o.type === 'light_2d' && o.light2d; });
+      var objMap2 = new Map();
+      (sim.scene.objects || []).forEach(function (o) { objMap2.set(o.id, o); });
+      var lights = (sim.scene.objects || []).filter(function (o) { return isWorldVisible2D(o, objMap2) && o.type === 'light_2d' && o.light2d; });
       if (lights.length === 0 || !lightCtx) {
         lightSprite.visible = false;
         return;
@@ -1302,11 +1546,12 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       lightCtx.globalCompositeOperation = 'source-over';
       lightCtx.clearRect(0, 0, lightCanvas.width, lightCanvas.height);
       var occluders = (sim.scene.objects || []).filter(function (o) {
-        return o.visible && o.type !== 'light_2d' && ((o.colliders && o.colliders.some(function (c) { return !c.isTrigger; })) || (o.components && o.components.some(function (c) { return c.enabled && c.type === 'solid'; })));
+        return isWorldVisible2D(o, objMap2) && o.type !== 'light_2d' && ((o.colliders && o.colliders.some(function (c) { return !c.isTrigger; })) || (o.components && o.components.some(function (c) { return c.enabled && c.type === 'solid'; })));
       });
       var sCtx = singleLightCanvas.getContext('2d');
       lights.forEach(function (lObj) {
         var cfg = lObj.light2d;
+        var lw = lObj.parentId ? getWorldTransform2D(lObj, objMap2) : lObj.transform;
         var radius = Math.max(10, Number(cfg.radius || 220));
         var intensity = Math.max(0, Math.min(3, Number(cfg.intensity !== undefined ? cfg.intensity : 1)));
         var softness = Math.max(0, Math.min(1, Number(cfg.softness !== undefined ? cfg.softness : 0.7)));
@@ -1315,7 +1560,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         var fullHex = hex.length === 3 ? hex.split('').map(function (c) { return c + c; }).join('') : hex;
         var nHex = parseInt(fullHex, 16) || 0xfef08a;
         var cr = (nHex >> 16) & 255, cg = (nHex >> 8) & 255, cb = nHex & 255;
-        var cx = lObj.transform.x - sim.cameraPos.x, cy = lObj.transform.y - sim.cameraPos.y;
+        var cx = lw.x - sim.cameraPos.x, cy = lw.y - sim.cameraPos.y;
         var dia = Math.ceil(radius * 2) + 4;
         if (singleLightCanvas.width !== dia || singleLightCanvas.height !== dia) {
           singleLightCanvas.width = dia; singleLightCanvas.height = dia;
@@ -1327,8 +1572,8 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         var lc = dia * 0.5;
         sCtx.save();
         if (cfg.kind === 'spot') {
-          var dirRad = ((Number(cfg.directionDeg || 0)) * Math.PI) / 180;
-          var coneRad = Math.max(0.15, ((Number(cfg.coneAngleDeg || 60) * 0.5) * Math.PI) / 180);
+          var dirRad = ((Number(cfg.directionDeg || 0) + (lw.rotation || 0)) * Math.PI) / 180;
+          var coneRad = Math.max(0.15, ((Number(cfg.coneAngleDeg || cfg.angleDeg || 60) * 0.5) * Math.PI) / 180);
           sCtx.beginPath(); sCtx.moveTo(lc, lc);
           sCtx.arc(lc, lc, radius, dirRad - coneRad, dirRad + coneRad);
           sCtx.closePath(); sCtx.clip();
@@ -1349,9 +1594,10 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
           sCtx.globalCompositeOperation = 'destination-out';
           sCtx.fillStyle = 'rgba(0,0,0,0.92)';
           occluders.forEach(function (occ) {
-            var ow = Math.abs(occ.transform.width * occ.transform.scaleX), oh = Math.abs(occ.transform.height * occ.transform.scaleY);
-            var ox = occ.transform.x - ow * (occ.transform.anchorX || 0.5) - sim.cameraPos.x;
-            var oy = occ.transform.y - oh * (occ.transform.anchorY || 0.5) - sim.cameraPos.y;
+            var owt = occ.parentId ? getWorldTransform2D(occ, objMap2) : occ.transform;
+            var ow = Math.abs(owt.width * owt.scaleX), oh = Math.abs(owt.height * owt.scaleY);
+            var ox = owt.x - ow * (owt.anchorX || 0.5) - sim.cameraPos.x;
+            var oy = owt.y - oh * (owt.anchorY || 0.5) - sim.cameraPos.y;
             var corners = [[ox, oy], [ox + ow, oy], [ox + ow, oy + oh], [ox, oy + oh]];
             var minA = Infinity, maxA = -Infinity, cP1 = corners[0], cP2 = corners[0];
             var refA = Math.atan2(oy + oh * 0.5 - cy, ox + ow * 0.5 - cx);
@@ -1744,12 +1990,39 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       return node;
     }
 
+    function resolveWorldBounds2DExport(camCfg) {
+      var minX = camCfg && Number.isFinite(Number(camCfg.worldMinX)) ? Math.min(0, Number(camCfg.worldMinX)) : 0;
+      var minY = camCfg && Number.isFinite(Number(camCfg.worldMinY)) ? Math.min(0, Number(camCfg.worldMinY)) : 0;
+      var minReqW = stageW + Math.abs(minX);
+      var minReqH = stageH + Math.abs(minY);
+      var rawW = camCfg ? Number(camCfg.worldWidth) : 0;
+      var rawH = camCfg ? Number(camCfg.worldHeight) : 0;
+      var width = Number.isFinite(rawW) && rawW > 0 ? Math.max(minReqW, rawW) : minReqW;
+      var height = Number.isFinite(rawH) && rawH > 0 ? Math.max(minReqH, rawH) : minReqH;
+      return { minX: minX, minY: minY, maxX: minX + width, maxY: minY + height, width: width, height: height };
+    }
+
+    function resolveZoom2DExport(camCfg) {
+      var z = camCfg ? Number(camCfg.zoom2d !== undefined ? camCfg.zoom2d : (camCfg.zoom !== undefined ? camCfg.zoom : 1)) : 1;
+      if (!Number.isFinite(z) || z <= 0) return 1;
+      return Math.max(0.25, Math.min(4, z));
+    }
+
     function mountActiveScene(sim) {
       var removed = sceneRoot.removeChildren();
       removed.forEach(function (ch) { ch.destroy({ children: true, texture: false, textureSource: false }); });
+      var bgStr = sim.scene.backgroundColor || gameData.settings.backgroundColor || '#131b2e';
+      var bgCol = parseColor(bgStr, 0x131b2e);
+      if (app && app.renderer && app.renderer.background) {
+        app.renderer.background.color = bgCol;
+      }
+      if (typeof document !== 'undefined' && document.body) {
+        document.body.style.backgroundColor = bgStr;
+      }
+      var wb = resolveWorldBounds2DExport(sim.scene.cameraConfig);
       bgRect.clear();
-      bgRect.rect(0, 0, stageW, stageH);
-      bgRect.fill({ color: parseColor(sim.scene.backgroundColor || gameData.settings.backgroundColor, 0x131b2e), alpha: 1 });
+      bgRect.rect(wb.minX - 4000, wb.minY - 4000, wb.width + 8000, wb.height + 8000);
+      bgRect.fill({ color: bgCol, alpha: 1 });
 
       sim.nodeMap.clear();
       sim.animatedSprites = [];
@@ -2274,8 +2547,9 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
             var tgt = typeof opts.target === 'string'
               ? sim.scene.objects.find(function (o) { return o.id === opts.target || o.name === opts.target; })
               : (opts.target && opts.target.id ? objMap.get(opts.target.id) : null);
-            var x = opts.x !== undefined ? Number(opts.x) : (tgt ? tgt.transform.x : stageW * 0.5);
-            var y = opts.y !== undefined ? Number(opts.y) : (tgt ? tgt.transform.y : stageH * 0.5);
+            var tgtW = tgt ? (tgt.parentId ? getWorldTransform2D(tgt, objMap) : tgt.transform) : null;
+            var x = opts.x !== undefined ? Number(opts.x) : (tgtW ? tgtW.x : stageW * 0.5);
+            var y = opts.y !== undefined ? Number(opts.y) : (tgtW ? tgtW.y : stageH * 0.5);
             var presetId = opts.preset || 'sparks';
             var defs = getParticleDefaults(presetId);
             emitBurstFromConfig(sim, x, y, Object.assign({}, defs, { preset: presetId, colorStart: opts.color || defs.colorStart }), Math.max(4, Math.min(60, Number(opts.count !== undefined ? opts.count : 20))));
@@ -2605,6 +2879,10 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
           var prm = tgt.getAttribute('data-nexus-param') || '';
           var val = tgt.getAttribute('data-nexus-value') || '';
           if (act === 'pause.toggle') setPaused(!paused);
+          else if (act === 'fullscreen.toggle') {
+            if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(function () {});
+            else document.exitFullscreen().catch(function () {});
+          }
           else if (act === 'ui.closeSelf') el.style.display = 'none';
           else if (act === 'scene.restart') loadSceneById(sim.scene.id, 'none');
           else if (act === 'scene.load') loadSceneById(prm, 'fadeBlack');
@@ -2742,10 +3020,43 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     var swipeStart = null;
     var touchCfg = gameData.settings && gameData.settings.touchControls ? gameData.settings.touchControls : {};
     var touchOverlayEl = document.getElementById('nx-touch-controls');
-    if (touchOverlayEl && (touchCfg.enabledByDefault || ${JSON.stringify(Boolean(options.touchControls))})) {
-      touchOverlayEl.classList.remove('hidden');
-      touchOverlayEl.style.opacity = String(Math.max(0.25, Math.min(1, touchCfg.opacity || 0.85)));
+    var hasSeenTouch2d = false;
+    function shouldAutoShowTouch2D() {
+      var enabledByCfg = Boolean(touchCfg.enabledByDefault || ${JSON.stringify(Boolean(options.touchControls))});
+      if (!enabledByCfg) return false;
+      if (hasSeenTouch2d) return true;
+      var ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+      var maxTp = typeof navigator !== 'undefined' ? Number(navigator.maxTouchPoints || 0) : 0;
+      if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Tablet|Mobile|Silk|Kindle/i.test(ua)) return true;
+      if (/Macintosh/i.test(ua) && maxTp > 1) return true;
+      var coarse = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(pointer: coarse)').matches : false;
+      var hoverNone = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(hover: none)').matches : false;
+      var minDim = typeof window !== 'undefined' ? Math.min(window.innerWidth || 9999, window.innerHeight || 9999) : 9999;
+      if (coarse && (maxTp > 0 || hoverNone || minDim <= 1366)) return true;
+      if (maxTp > 0 && minDim <= 1366) return true;
+      return false;
     }
+    function syncTouchOverlayVisibility2D() {
+      if (!touchOverlayEl) return;
+      var showTouch = shouldAutoShowTouch2D();
+      touchOverlayEl.classList.toggle('hidden', !showTouch);
+      if (showTouch) {
+        touchOverlayEl.style.opacity = String(Math.max(0.25, Math.min(1, touchCfg.opacity || 0.85)));
+      }
+    }
+    syncTouchOverlayVisibility2D();
+    window.addEventListener('pointerdown', function (ev) {
+      if (ev && ev.pointerType === 'touch') {
+        hasSeenTouch2d = true;
+        syncTouchOverlayVisibility2D();
+      }
+    }, { passive: true });
+    window.addEventListener('touchstart', function () {
+      hasSeenTouch2d = true;
+      syncTouchOverlayVisibility2D();
+    }, { passive: true });
+    window.addEventListener('resize', syncTouchOverlayVisibility2D);
+    window.addEventListener('orientationchange', syncTouchOverlayVisibility2D);
     var touchAxis = { x: 0, y: 0 };
     var touchBtns = { jump: false, action: false, dash: false };
     var input = {
@@ -2828,9 +3139,10 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       var rect = app.canvas.getBoundingClientRect();
       var camX = activeSim ? activeSim.cameraPos.x : 0;
       var camY = activeSim ? activeSim.cameraPos.y : 0;
+      var camZoom = activeSim ? resolveZoom2DExport(activeSim.scene.cameraConfig) : 1;
       return {
-        x: (clientX - rect.left - baseWorldPos.x) / currentScale + camX,
-        y: (clientY - rect.top - baseWorldPos.y) / currentScale + camY
+        x: (clientX - rect.left - baseWorldPos.x) / (currentScale * camZoom) + camX,
+        y: (clientY - rect.top - baseWorldPos.y) / (currentScale * camZoom) + camY
       };
     }
 
@@ -3441,11 +3753,13 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
           sim.shakeRemaining = Math.max(sim.shakeRemaining, Number(p.duration || 0.25));
         } else if (act.type === 'particles.burst') {
           var ptObj = resolveActionTarget2D(p.target, objMap, ctx);
-          sim.particles.push({ x: ptObj ? ptObj.transform.x : stageW / 2, y: ptObj ? ptObj.transform.y : stageH / 2, color: parseColor(p.color, 0x34d399), count: Math.min(24, Number(p.count || 12)), age: 0, duration: 0.45 });
+          var ptW = ptObj ? (ptObj.parentId ? getWorldTransform2D(ptObj, objMap) : ptObj.transform) : null;
+          sim.particles.push({ x: ptW ? ptW.x : stageW / 2, y: ptW ? ptW.y : stageH / 2, color: parseColor(p.color, 0x34d399), count: Math.min(24, Number(p.count || 12)), age: 0, duration: 0.45 });
         } else if (act.type === 'particles.emit') {
           var peObj = resolveActionTarget2D(p.target, objMap, ctx);
+          var peW = peObj ? (peObj.parentId ? getWorldTransform2D(peObj, objMap) : peObj.transform) : null;
           var defs = getParticleDefaults(p.preset || 'explosion');
-          emitBurstFromConfig(sim, peObj ? peObj.transform.x : Number(p.x || stageW / 2), peObj ? peObj.transform.y : Number(p.y || stageH / 2), Object.assign({}, defs, { colorStart: p.color || defs.colorStart }), Math.max(4, Math.min(48, Number(p.count || 18))));
+          emitBurstFromConfig(sim, peW ? peW.x : Number(p.x || stageW / 2), peW ? peW.y : Number(p.y || stageH / 2), Object.assign({}, defs, { colorStart: p.color || defs.colorStart }), Math.max(4, Math.min(48, Number(p.count || 18))));
         } else if (act.type === 'storage.save') {
           var svn = String(p.variable || 'puntos');
           if (sim.variables.has(svn)) { sim.persistentVarNames.add(svn); writeStoredVar(svn, sim.variables.get(svn)); }
@@ -4705,10 +5019,14 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
           }
         });
         emList.forEach(function (em, idx) {
+          if (!isWorldVisible2D(obj, objMap)) return;
           var ek = 'em:' + obj.id + ':' + idx;
           var eAcc = (sim.runtimeTimers.get(ek) || 0) + dt * Math.max(0.5, em.rate || 20);
           var eCnt = Math.floor(eAcc); sim.runtimeTimers.set(ek, eAcc - eCnt);
-          if (eCnt > 0) emitBurstFromConfig(sim, obj.transform.x, obj.transform.y, em, Math.min(12, eCnt));
+          if (eCnt > 0) {
+            var wtEm = obj.parentId ? getWorldTransform2D(obj, objMap) : obj.transform;
+            emitBurstFromConfig(sim, wtEm.x, wtEm.y, em, Math.min(12, eCnt));
+          }
         });
       });
       justPressedKeys2d.clear();
@@ -4731,28 +5049,68 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       }
 
       var camCfg = sim.scene.cameraConfig;
+      var camZoom = resolveZoom2DExport(camCfg);
+      var viewW = stageW / camZoom;
+      var viewH = stageH / camZoom;
+      var bounds = resolveWorldBounds2DExport(camCfg);
       var cTgt = (sim.cameraFollowOverrideId ? objMap.get(sim.cameraFollowOverrideId) : null) || (camCfg && camCfg.followObjectId ? objMap.get(camCfg.followObjectId) : sim.scene.objects.find(function (o) { return o.visible && o.components && o.components.some(function (c) { return c.enabled && c.type === 'juice.camera_follow'; }); }));
-      if (cTgt) {
-        var fc = (cTgt.components || []).find(function (c) { return c.enabled && c.type === 'juice.camera_follow'; });
-        var dX = cTgt.transform.x - stageW * 0.5; var dY = cTgt.transform.y - stageH * 0.5;
-        var dzW = ((camCfg && camCfg.deadzoneW) || 0) * 0.5; var dzH = ((camCfg && camCfg.deadzoneH) || 0) * 0.5;
+      var fc = cTgt && cTgt.components ? cTgt.components.find(function (c) { return c.enabled && c.type === 'juice.camera_follow'; }) : null;
+      var camMode = (camCfg && camCfg.mode2d) || (cTgt ? 'follow_smooth' : 'fixed');
+      var offX = (camCfg && Number(camCfg.offsetX)) || 0;
+      var offY = (camCfg && Number(camCfg.offsetY)) || 0;
+      var lerp = Math.max(0.02, Math.min(1, Number((fc && fc.config.lerp) || (camCfg && camCfg.lerp) || 0.14)));
+      var prevCX = sim.cameraPos.x; var prevCY = sim.cameraPos.y;
+      if (!cTgt || camMode === 'fixed') {
+        sim.cameraPos.x += (offX - sim.cameraPos.x) * Math.min(1, Math.max(0.18, lerp));
+        sim.cameraPos.y += (offY - sim.cameraPos.y) * Math.min(1, Math.max(0.18, lerp));
+      } else {
+        var cTgtW = cTgt.parentId ? getWorldTransform2D(cTgt, objMap) : cTgt.transform;
+        var cBody = sim.bodies.get(cTgt.id);
+        var vx = cBody ? cBody.vx : 0;
+        var vy = cBody ? cBody.vy : 0;
+        var leadX = 0; var leadY = 0;
+        if (camMode === 'follow_side') {
+          var lAx = camCfg && camCfg.lookAheadX !== undefined ? Number(camCfg.lookAheadX) : 110;
+          var lAy = camCfg && camCfg.lookAheadY !== undefined ? Number(camCfg.lookAheadY) : 24;
+          var dirX = Math.abs(vx) > 12 ? Math.sign(vx) : (cTgt.sprite && cTgt.sprite.flipX ? -1 : 1);
+          var dirY = Math.abs(vy) > 35 ? Math.sign(vy) : 0;
+          leadX = dirX * lAx * Math.min(1, Math.max(0.35, Math.abs(vx) / 220));
+          leadY = dirY * lAy;
+        } else if (camMode === 'follow_isometric') {
+          var isoAx = camCfg && camCfg.lookAheadX !== undefined ? Number(camCfg.lookAheadX) : 45;
+          var isoAy = camCfg && camCfg.lookAheadY !== undefined ? Number(camCfg.lookAheadY) : 30;
+          leadX = Math.abs(vx) > 8 ? Math.sign(vx) * isoAx * Math.min(1, Math.abs(vx) / 220) : 0;
+          leadY = Math.abs(vy) > 8 ? Math.sign(vy) * isoAy * Math.min(1, Math.abs(vy) / 220) : 0;
+        }
         var tX = sim.cameraPos.x; var tY = sim.cameraPos.y;
-        if (Math.abs(dX - tX) > dzW) tX = dX - Math.sign(dX - tX) * dzW;
-        if (Math.abs(dY - tY) > dzH) tY = dY - Math.sign(dY - tY) * dzH;
-        var lerp = Math.max(0.02, Math.min(1, Number((fc && fc.config.lerp) || (camCfg && camCfg.lerp) || 0.14)));
-        var prevCX = sim.cameraPos.x; var prevCY = sim.cameraPos.y;
-        sim.cameraPos.x += (tX - sim.cameraPos.x) * lerp; sim.cameraPos.y += (tY - sim.cameraPos.y) * lerp;
-        if ((fc && fc.config.clampToBounds) || (camCfg && camCfg.clampToBounds)) {
-          sim.cameraPos.x = Math.max(0, Math.min(Math.max(stageW, (camCfg && camCfg.worldWidth) || stageW) - stageW, sim.cameraPos.x));
-          sim.cameraPos.y = Math.max(0, Math.min(Math.max(stageH, (camCfg && camCfg.worldHeight) || stageH) - stageH, sim.cameraPos.y));
+        if (camMode === 'room_snap') {
+          tX = bounds.minX + Math.floor((cTgtW.x - bounds.minX) / viewW) * viewW + offX;
+          tY = bounds.minY + Math.floor((cTgtW.y - bounds.minY) / viewH) * viewH + offY;
+        } else {
+          var dX = cTgtW.x + leadX + offX - viewW * 0.5;
+          var dY = cTgtW.y + leadY + offY - viewH * 0.5;
+          var useDz = camMode === 'deadzone' || camMode === 'follow_side' || Boolean(camCfg && (Number(camCfg.deadzoneW || 0) > 0 || Number(camCfg.deadzoneH || 0) > 0));
+          var dzW = useDz ? Math.max(0, Number((camCfg && camCfg.deadzoneW !== undefined ? camCfg.deadzoneW : (camMode === 'deadzone' ? 90 : 0)))) * 0.5 : 0;
+          var dzH = useDz ? Math.max(0, Number((camCfg && camCfg.deadzoneH !== undefined ? camCfg.deadzoneH : (camMode === 'deadzone' ? 60 : 0)))) * 0.5 : 0;
+          if (Math.abs(dX - tX) > dzW) tX = dX - Math.sign(dX - tX) * dzW;
+          if (Math.abs(dY - tY) > dzH) tY = dY - Math.sign(dY - tY) * dzH;
         }
-        var dCX = sim.cameraPos.x - prevCX; var dCY = sim.cameraPos.y - prevCY;
-        if (dCX !== 0 || dCY !== 0) {
-          sim.scene.objects.forEach(function (o) {
-            var px = (o.components || []).find(function (c) { return c.enabled && c.type === 'juice.parallax_layer'; });
-            if (px) { o.transform.x += dCX * (1 - Number(px.config.factorX !== undefined ? px.config.factorX : 0.4)); o.transform.y += dCY * (1 - Number(px.config.factorY !== undefined ? px.config.factorY : 0.15)); }
-          });
-        }
+        var lerpY = camMode === 'follow_side' ? Math.max(0.03, lerp * 0.72) : lerp;
+        sim.cameraPos.x += (tX - sim.cameraPos.x) * lerp;
+        sim.cameraPos.y += (tY - sim.cameraPos.y) * lerpY;
+      }
+      if ((fc && fc.config.clampToBounds) || (camCfg && camCfg.clampToBounds)) {
+        var maxCamX = Math.max(bounds.minX, bounds.maxX - viewW);
+        var maxCamY = Math.max(bounds.minY, bounds.maxY - viewH);
+        sim.cameraPos.x = Math.max(bounds.minX, Math.min(maxCamX, sim.cameraPos.x));
+        sim.cameraPos.y = Math.max(bounds.minY, Math.min(maxCamY, sim.cameraPos.y));
+      }
+      var dCX = sim.cameraPos.x - prevCX; var dCY = sim.cameraPos.y - prevCY;
+      if (dCX !== 0 || dCY !== 0) {
+        sim.scene.objects.forEach(function (o) {
+          var px = (o.components || []).find(function (c) { return c.enabled && c.type === 'juice.parallax_layer'; });
+          if (px) { o.transform.x += dCX * (1 - Number(px.config.factorX !== undefined ? px.config.factorX : 0.4)); o.transform.y += dCY * (1 - Number(px.config.factorY !== undefined ? px.config.factorY : 0.15)); }
+        });
       }
     }
 
@@ -4794,7 +5152,11 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
 
       syncLegacyKeys();
       var sim = activeSim;
-      sceneRoot.position.set(-sim.cameraPos.x, -sim.cameraPos.y);
+      var renderZoom2d = resolveZoom2DExport(sim.scene.cameraConfig);
+      sceneRoot.scale.set(renderZoom2d, renderZoom2d);
+      sceneRoot.position.set(-sim.cameraPos.x * renderZoom2d, -sim.cameraPos.y * renderZoom2d);
+      lightSprite.scale.set(renderZoom2d, renderZoom2d);
+      fxGraphics.scale.set(renderZoom2d, renderZoom2d);
 
       sim.scene.objects.forEach(function (obj) {
         var node = sim.nodeMap.get(obj.id);

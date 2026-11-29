@@ -585,7 +585,7 @@ export function runEditorPluginAction(
           sz: Number(opts.sz ?? 1),
         };
         obj.mesh3d = {
-          shape,
+          shape: shape === 'cone' ? 'cylinder' : shape,
           color: opts.color || '#38bdf8',
           metalness: 0.25,
           roughness: 0.5,
@@ -722,3 +722,86 @@ export function compileRuntimePlugins(plugins: NexusPluginPackage[] = []): Compi
   }
   return out;
 }
+
+export function createPluginFromCommandCode(params: {
+  name: string;
+  description?: string;
+  author?: string;
+  commandText: string;
+  mode: 'dsl' | 'json';
+}): NexusPluginPackage {
+  const safeName = params.name.trim() || 'Herramienta Personalizada';
+  const safeDesc =
+    params.description?.trim() ||
+    `Herramienta generada desde Comandos 2.0 (${params.mode.toUpperCase()}).`;
+  const slug =
+    safeName
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'custom_tool';
+  const normalizedCommands = params.commandText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const codePayload =
+    params.mode === 'json'
+      ? params.commandText.trim()
+      : normalizedCommands.join('\n');
+
+  const code = `const COMMAND_PAYLOAD = ${JSON.stringify(codePayload)};
+
+nexusPlugin.register({
+  name: ${JSON.stringify(safeName)},
+  description: ${JSON.stringify(safeDesc)},
+  editorTools: [
+    {
+      id: ${JSON.stringify(`tool_${slug}`)},
+      label: ${JSON.stringify(`Ejecutar: ${safeName}`)},
+      description: ${JSON.stringify(safeDesc)},
+      run: function (editor) {
+        const res = editor.runCommand(COMMAND_PAYLOAD);
+        if (!res.ok) {
+          editor.notify('error', (res.errors && res.errors[0]) || 'Error al ejecutar herramienta.');
+          return;
+        }
+        editor.notify('success', res.summary || 'Herramienta aplicada correctamente.');
+      }
+    }
+  ],
+  commands: [
+    {
+      name: ${JSON.stringify(slug)},
+      description: ${JSON.stringify(safeDesc)},
+      run: function (editor) {
+        const res = editor.runCommand(COMMAND_PAYLOAD);
+        if (!res.ok) {
+          editor.notify('error', (res.errors && res.errors[0]) || 'Error en comando.');
+          return;
+        }
+        editor.notify('success', res.summary || 'Comando ejecutado.');
+      }
+    }
+  ]
+});
+`;
+
+  const now = Date.now();
+  return {
+    id: createId('plg'),
+    name: safeName,
+    version: '1.0.0',
+    author: params.author?.trim() || 'NEXUS Creator',
+    description: safeDesc,
+    entry: 'index.js',
+    code,
+    enabled: true,
+    scope: 'editor',
+    permissions: ['scene:read', 'scene:write', 'commands', 'ui:toolbar'],
+    source: 'editor',
+    installedAt: now,
+    updatedAt: now,
+  };
+}
+
