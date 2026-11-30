@@ -231,7 +231,10 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
   const commitProjectChange = useCallback((nextProject: NexusProject) => {
     setTransientProject(null);
-    setHistory((prev) => pushHistory(prev, nextProject));
+    const nextHist = pushHistory(actionsRef.current.history, nextProject);
+    actionsRef.current.history = nextHist;
+    actionsRef.current.project = nextProject;
+    setHistory(nextHist);
     setIsDirty(true);
     setSaveStatus('dirty');
   }, []);
@@ -1668,7 +1671,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             i18n={project.i18n ?? { defaultLocale: 'es', autoDetectBrowser: true, entries: {} }}
             activeScene={activeScene}
             onUpdateScene={updateActiveSceneCommitted}
-            onImportFiles={(files) => void handleImportFiles(files)}
+            onImportFiles={handleImportFiles}
             onCreateAsset={(meta, blob) => handleCreateGeneratedAsset(meta, blob)}
             onChangeMechanics={(mechanics: GameMechanic[]) =>
               updateActiveSceneCommitted((s) => ({ ...s, mechanics }))

@@ -66,7 +66,14 @@ import {
   type NexusScriptAPI,
 } from '../scripting/scriptRuntime';
 import { stepAnimationFSM } from '../runtime/animFsmEvaluator';
-import { evaluateEasing, getParticlePresetDefaults } from '../runtime/behaviorRuntime';
+import { getParticlePresetDefaults } from '../runtime/behaviorRuntime';
+import {
+  evaluateSequenceAtTime,
+  evaluateTweenTrackValue,
+  normalizeSequenceTime,
+  type SequencePlaybackState,
+  type SequencerCameraPose,
+} from '../animation/sequencer';
 import { getBehaviorEntry } from '../components/behaviorRegistry';
 import { PersistenceStore } from '../wiring/persistenceStore';
 import { EngineWiringSystem } from '../wiring/wiringEngine';
@@ -419,6 +426,9 @@ export function createSimulation3DState(
   const loggedScriptErrors = new Set<string>();
   const sceneScriptData = new Map<string, Record<string, unknown>>();
   const tweenStates3D = new Map<string, { elapsed: number; playing: boolean }>();
+  const sequenceStates3D = new Map<string, SequencePlaybackState>();
+  let activeSeqCameraPose3D: SequencerCameraPose | null = null;
+  let activeSeqShake3D = { x: 0, y: 0, z: 0 };
   const scriptTweens: Array<{
     targetId: string;
     elapsed: number;
@@ -1919,24 +1929,21 @@ export function createSimulation3DState(
         ts.elapsed += dt;
         const delay = Math.max(0, track.delay || 0);
         if (ts.elapsed < delay) continue;
-        const dur = Math.max(0.05, track.duration || 0.5);
-        let prog = (ts.elapsed - delay) / dur;
+        const dur = Math.max(
+          0.05,
+          track.duration ||
+            (track.keyframes && track.keyframes.length > 0
+              ? track.keyframes[track.keyframes.length - 1].time
+              : 0.5)
+        );
+        const prog = (ts.elapsed - delay) / dur;
         if (track.pingPong) {
           const cycle = Math.floor(prog);
-          const frac = prog - cycle;
-          if (!track.loop && cycle >= 2) {
-            prog = 0;
-            ts.playing = false;
-          } else {
-            prog = cycle % 2 === 1 ? 1 - frac : frac;
-          }
-        } else if (track.loop) {
-          prog = prog % 1;
-        } else if (prog >= 1) {
-          prog = 1;
+          if (!track.loop && cycle >= 2) ts.playing = false;
+        } else if (!track.loop && prog >= 1) {
           ts.playing = false;
         }
-        const val = track.from + (track.to - track.from) * evaluateEasing(track.easing, prog);
+        const val = evaluateTweenTrackValue(track, ts.elapsed);
         if (track.property === 'x') obj.t3.x = val;
         else if (track.property === 'y') obj.t3.y = val;
         else if (track.property === 'z') obj.t3.z = val;
@@ -1949,6 +1956,64 @@ export function createSimulation3DState(
         else if (track.property === 'opacity') obj.source.opacity = Math.max(0, Math.min(1, val));
         else if (track.property === 'fov' && obj.source.camera3d) obj.source.camera3d.fov = Math.max(20, Math.min(120, val));
         trimeshCache.delete(obj.id);
+      }
+    }
+
+    // Evaluar Secuenciador 3D estilo Unreal (Carrusel orbital, Riel Spline, Cortes de cámara, Curvas multi-keyframe, Sacudida, VFX)
+    activeSeqCameraPose3D = null;
+    activeSeqShake3D = { x: 0, y: 0, z: 0 };
+    if (scene.sequences && scene.sequences.length > 0) {
+      const resolvePos3D = (id: string) => {
+        const tgt = objById.get(id);
+        if (!tgt) return null;
+        const wt = getWorldT3(tgt);
+        return { x: wt.x, y: wt.y, z: wt.z };
+      };
+      for (const seq of scene.sequences) {
+        let ps = sequenceStates3D.get(seq.id);
+        if (!ps) {
+          ps = { sequenceId: seq.id, elapsed: 0, playing: Boolean(seq.autoPlay), lastEvalTime: 0 };
+          sequenceStates3D.set(seq.id, ps);
+        }
+        if (!ps.playing) continue;
+        ps.elapsed += dt;
+        const norm = normalizeSequenceTime(seq, ps.elapsed);
+        if (norm.finished) ps.playing = false;
+        const out = evaluateSequenceAtTime(seq, scene, norm.timeSec, resolvePos3D, ps.lastEvalTime);
+        ps.lastEvalTime = norm.timeSec;
+        for (const [objId, patch] of out.objectOverrides.entries()) {
+          const tgt = objById.get(objId);
+          if (!tgt) continue;
+          if (patch.x !== undefined) tgt.t3.x = patch.x;
+          if (patch.y !== undefined) tgt.t3.y = patch.y;
+          if (patch.z !== undefined) tgt.t3.z = patch.z;
+          if (patch.rx !== undefined) tgt.t3.rx = patch.rx;
+          if (patch.ry !== undefined) tgt.t3.ry = patch.ry;
+          else if (patch.rotation !== undefined) tgt.t3.ry = patch.rotation;
+          if (patch.rz !== undefined) tgt.t3.rz = patch.rz;
+          if (patch.scaleX !== undefined) tgt.t3.sx = patch.scaleX;
+          if (patch.scaleY !== undefined) tgt.t3.sy = patch.scaleY;
+          if (patch.scaleZ !== undefined) tgt.t3.sz = patch.scaleZ;
+          if (patch.opacity !== undefined) tgt.source.opacity = Math.max(0, Math.min(1, patch.opacity));
+          if (patch.fov !== undefined && tgt.source.camera3d) tgt.source.camera3d.fov = Math.max(20, Math.min(120, patch.fov));
+          trimeshCache.delete(tgt.id);
+        }
+        for (const vfx of out.triggeredVfxObjectIds) {
+          const tgt = objById.get(vfx.objectId);
+          if (tgt?.source.particleEmitter) {
+            const wt = getWorldT3(tgt);
+            particlePool.burst(tgt.id, wt.x, wt.y, wt.z, vfx.count, tgt.source.particleEmitter, true);
+          }
+        }
+        if (out.activeCameraCutId !== null && out.activeCameraCutId !== cameraState.activeCameraId) {
+          cameraState.activeCameraId = out.activeCameraCutId;
+        }
+        if (out.cameraPose) {
+          activeSeqCameraPose3D = out.cameraPose;
+        }
+        activeSeqShake3D.x += out.shakeOffset.x;
+        activeSeqShake3D.y += out.shakeOffset.y;
+        activeSeqShake3D.z += out.shakeOffset.z;
       }
     }
 
@@ -3910,32 +3975,51 @@ export function createSimulation3DState(
         evaluateAnimFSM(obj, dt);
       }
 
-      // Emisor continuo 3D (soporta emisor base + capas múltiples VFX)
+      // Emisor continuo 3D (capa base + capas múltiples VFX simultáneas sin límite artificial)
       const em = obj.source.particleEmitter;
       if (em?.enabled) {
-        const activeLayers =
-          em.layers && em.layers.length > 0
-            ? em.layers.filter((l) => l.enabled)
-            : [em];
+        const activeLayers = [
+          em,
+          ...(em.layers ?? []).filter((l) => l.enabled),
+        ];
         for (let lIdx = 0; lIdx < activeLayers.length; lIdx++) {
           const layerCfg = activeLayers[lIdx];
-          const timerKey = `em_${obj.id}_${lIdx}`;
-          const acc = (mechanicTimers.get(timerKey) ?? 0) + dt * (layerCfg.rate || 15);
-          const emitCount = Math.floor(acc);
-          mechanicTimers.set(timerKey, acc - emitCount);
+          const delayK = `em3_age_${obj.id}_${lIdx}`;
+          const layerAge = (mechanicTimers.get(delayK) ?? 0) + dt;
+          mechanicTimers.set(delayK, layerAge);
+          const emitDelay = 'emitDelay' in layerCfg ? Number(layerCfg.emitDelay ?? 0) : 0;
+          if (emitDelay > 0 && layerAge < emitDelay) continue;
+
           const offX = 'offsetX' in layerCfg ? Number(layerCfg.offsetX ?? 0) * 0.02 : 0;
           const offY = 'offsetY' in layerCfg ? Number(layerCfg.offsetY ?? 0) * -0.02 : 0;
-          for (let k = 0; k < Math.min(8, emitCount); k++) {
+          const mergedCfg = { ...em, ...layerCfg, enabled: true };
+
+          const burstK = `em3_burst_${obj.id}_${lIdx}`;
+          const bCnt = 'burstCount' in layerCfg ? Number(layerCfg.burstCount ?? 0) : 0;
+          if (bCnt > 0 && !mechanicTimers.has(burstK)) {
+            mechanicTimers.set(burstK, 1);
+            particlePool.burst(
+              obj.id,
+              obj.t3.x + offX,
+              obj.t3.y + offY,
+              obj.t3.z,
+              Math.min(300, Math.round(bCnt)),
+              mergedCfg,
+              true
+            );
+          }
+
+          const timerKey = `em_${obj.id}_${lIdx}`;
+          const acc = (mechanicTimers.get(timerKey) ?? 0) + dt * Math.max(0.5, layerCfg.rate || 15);
+          const emitCount = Math.floor(acc);
+          mechanicTimers.set(timerKey, acc - emitCount);
+          for (let k = 0; k < Math.min(64, emitCount); k++) {
             particlePool.spawnOne(
               obj.id,
               obj.t3.x + offX,
               obj.t3.y + offY,
               obj.t3.z,
-              {
-                ...em,
-                ...layerCfg,
-                enabled: true,
-              },
+              mergedCfg,
               true
             );
           }
@@ -4277,7 +4361,17 @@ export function createSimulation3DState(
         (cameraState.shoulderSide ?? effectiveCamCfg.shoulderSide ?? 1) === 1 ? -1 : 1;
     }
 
-    if (cameraBlend?.active) {
+    if (activeSeqCameraPose3D && !activeSeqCameraPose3D.activeCameraId) {
+      cameraState.posX = activeSeqCameraPose3D.posX;
+      cameraState.posY = activeSeqCameraPose3D.posY;
+      cameraState.posZ = activeSeqCameraPose3D.posZ;
+      cameraState.lookAtX = activeSeqCameraPose3D.lookAtX;
+      cameraState.lookAtY = activeSeqCameraPose3D.lookAtY;
+      cameraState.lookAtZ = activeSeqCameraPose3D.lookAtZ;
+      if (activeSeqCameraPose3D.fov !== undefined) {
+        cameraState.fov = Math.max(20, Math.min(120, activeSeqCameraPose3D.fov));
+      }
+    } else if (cameraBlend?.active) {
       cameraBlend.elapsed += dt;
       const ratio = Math.min(1, cameraBlend.elapsed / cameraBlend.duration);
       const sm = ratio * ratio * (3 - 2 * ratio);
@@ -4311,12 +4405,18 @@ export function createSimulation3DState(
         dt,
         (wx, wz) => groundHeightAt(scene, wx, wz)
       );
+      if (activeSeqCameraPose3D?.fov !== undefined) {
+        cameraState.fov = Math.max(20, Math.min(120, activeSeqCameraPose3D.fov));
+      }
     }
 
     if (cameraShakeTimer > 0) {
       cameraState.posX += (Math.random() - 0.5) * cameraShakeIntensity;
       cameraState.posY += (Math.random() - 0.5) * cameraShakeIntensity;
     }
+    cameraState.posX += activeSeqShake3D.x;
+    cameraState.posY += activeSeqShake3D.y;
+    cameraState.posZ += activeSeqShake3D.z;
   };
 
   return {

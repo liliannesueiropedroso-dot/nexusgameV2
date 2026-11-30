@@ -33,7 +33,7 @@ import type {
   ScreenFlashEffect,
 } from '../runtime/stepGameSimulation';
 import type { RuntimeParticle } from '../runtime/behaviorRuntime';
-import { sampleVfxCurve } from '../vfx/particlePool';
+import { interpolateHexColor, sampleVfxCurve } from '../vfx/particlePool';
 import { computeSpriteRenderLayout } from '../sprites/spriteFit';
 import { computeColliderHandles, computeGizmoHandles } from './hitTest';
 import {
@@ -874,7 +874,8 @@ export class PixiStageRenderer {
       const a1 = pt.alphaEnd ?? 0;
       const alpha = Math.max(0, Math.min(1, sampleVfxCurve(pt.alphaCurve, t, a0, a1)));
       const radius = Math.max(1, sampleVfxCurve(pt.sizeCurve, t, pt.sizeStart, pt.sizeEnd));
-      const color = parseHexColor(t < 0.5 ? pt.colorStart : pt.colorEnd, 0xf97316);
+      const colorHex = interpolateHexColor(pt.colorStart, pt.colorMid, pt.colorEnd, t);
+      const color = parseHexColor(colorHex, 0xf97316);
       const texEntry = pt.textureAssetId ? this.textureCache.get(pt.textureAssetId) : undefined;
       if (texEntry) {
         const cols = Math.max(1, pt.cols ?? 1);

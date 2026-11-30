@@ -910,7 +910,8 @@ export function stepHelicopterVehicle(
   collectiveIn: number, // Space (+1 subir), Shift (-1 bajar)
   yawIn: number, // Q (-1) o guiñada extra
   dt: number,
-  sampleGroundY: (x: number, z: number) => number
+  sampleGroundY: (x: number, z: number) => number,
+  engineActive = true
 ): void {
   const safeDt = Math.min(0.033, Math.max(0.001, dt));
   st.prevX = st.x;
@@ -924,11 +925,20 @@ export function stepHelicopterVehicle(
   // Spool-up del rotor: acelera rápido al pedir colectivo o movimiento; desacelera suave en tierra
   let rpm = st.rotorRpm ?? 0;
   const wantsPower =
-    collectiveIn > 0.05 ||
-    airborne ||
-    Math.abs(pitchThrottleIn) > 0.05 ||
-    Math.abs(rollTurnIn) > 0.05;
-  const targetRpm = collectiveIn > 0.05 ? 1.0 : airborne ? 0.88 : wantsPower ? 0.72 : 0.15;
+    engineActive &&
+    (collectiveIn > 0.05 ||
+      airborne ||
+      Math.abs(pitchThrottleIn) > 0.05 ||
+      Math.abs(rollTurnIn) > 0.05);
+  const targetRpm = !engineActive
+    ? 0
+    : collectiveIn > 0.05
+      ? 1.0
+      : airborne
+        ? 0.88
+        : wantsPower
+          ? 0.72
+          : 0.15;
   const spoolRate = targetRpm > rpm ? 1.35 : 0.45;
   rpm += (targetRpm - rpm) * Math.min(1, safeDt * spoolRate);
   rpm = Math.max(0, Math.min(1.05, rpm));

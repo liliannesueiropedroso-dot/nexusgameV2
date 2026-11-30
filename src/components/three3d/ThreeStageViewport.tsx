@@ -63,6 +63,10 @@ import {
   sculptRoadAlongSpline,
 } from '../../engine/three3d/splineTerrain';
 import {
+  evaluateCameraCarouselPose,
+  evaluateCameraRailPose,
+} from '../../engine/animation/sequencer';
+import {
   detectSoftwareWebGL,
   ResourceDisposer,
 } from '../../engine/three3d/resourceDisposer';
@@ -1960,6 +1964,68 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
             })
           );
           collidersRoot.add(new THREE.Line(curveGeo, curveMat));
+        }
+      }
+    }
+
+    // Visualización de Pistas del Secuenciador (Carruseles orbitales + Rieles de cámara 3D)
+    const seqs = scene.sequences ?? [];
+    if (seqs.length > 0) {
+      const resolveObjWorld3D = (id: string) => {
+        const found = scene.objects.find((o) => o.id === id);
+        if (!found) return null;
+        return found.transform3d
+          ? { x: found.transform3d.x, y: found.transform3d.y, z: found.transform3d.z }
+          : { x: 0, y: 0, z: 0 };
+      };
+      const nodeGeo = disposer.trackGeometry(new THREE.SphereGeometry(0.24, 10, 8));
+      for (const seq of seqs) {
+        for (const tr of seq.tracks) {
+          if (!tr.enabled || tr.muted) continue;
+          if (tr.kind === 'camera_carousel' && tr.carousel) {
+            const pts: THREE.Vector3[] = [];
+            const steps = 40;
+            for (let si = 0; si <= steps; si++) {
+              const p = evaluateCameraCarouselPose(tr.carousel, si / steps, resolveObjWorld3D);
+              pts.push(new THREE.Vector3(p.posX, p.posY, p.posZ));
+            }
+            const cGeo = disposer.trackGeometry(new THREE.BufferGeometry().setFromPoints(pts));
+            const cMat = disposer.trackMaterial(
+              new THREE.LineBasicMaterial({ color: '#22d3ee', transparent: true, opacity: 0.85 })
+            );
+            collidersRoot.add(new THREE.Line(cGeo, cMat));
+            const startP = pts[0];
+            if (startP) {
+              const marker = new THREE.Mesh(
+                nodeGeo,
+                disposer.trackMaterial(new THREE.MeshBasicMaterial({ color: '#06b6d4' }))
+              );
+              marker.position.copy(startP);
+              collidersRoot.add(marker);
+            }
+          } else if (tr.kind === 'camera_rail' && tr.rail) {
+            const pts: THREE.Vector3[] = [];
+            const steps = 36;
+            for (let si = 0; si <= steps; si++) {
+              const p = evaluateCameraRailPose(tr.rail, scene.splines3d, si / steps, resolveObjWorld3D);
+              pts.push(new THREE.Vector3(p.posX, p.posY, p.posZ));
+            }
+            if (pts.length >= 2) {
+              const rGeo = disposer.trackGeometry(new THREE.BufferGeometry().setFromPoints(pts));
+              const rMat = disposer.trackMaterial(
+                new THREE.LineBasicMaterial({ color: '#e879f9', transparent: true, opacity: 0.9 })
+              );
+              collidersRoot.add(new THREE.Line(rGeo, rMat));
+            }
+            for (const rp of tr.rail.points ?? []) {
+              const node = new THREE.Mesh(
+                nodeGeo,
+                disposer.trackMaterial(new THREE.MeshBasicMaterial({ color: '#f472b6' }))
+              );
+              node.position.set(rp.x, rp.y, rp.z);
+              collidersRoot.add(node);
+            }
+          }
         }
       }
     }

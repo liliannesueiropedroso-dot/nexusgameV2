@@ -12,6 +12,7 @@ import { buildObjectMap } from '../core/sceneGraph';
 import { canLayersCollide, getWorldColliders } from '../physics/collision2d';
 import { moveTowards } from '../physics/characterController2d';
 import { buildGridNav2D, findPath2D, hasLineOfSight2D } from '../ai2d/gridPathfinding2d';
+import { evaluateTweenTrackValue } from '../animation/sequencer';
 import type { InputState, SimulationState } from './stepGameSimulation';
 
 export interface RuntimeParticle {
@@ -20,9 +21,11 @@ export interface RuntimeParticle {
   vx: number;
   vy: number;
   gravity: number;
+  gravityX?: number;
   sizeStart: number;
   sizeEnd: number;
   colorStart: string;
+  colorMid?: string;
   colorEnd: string;
   alpha: number;
   alphaStart?: number;
@@ -287,28 +290,26 @@ export function applyObjectTweens(
     const delay = Math.max(0, track.delay || 0);
     if (ts.elapsed < delay) continue;
 
-    const dur = Math.max(0.05, track.duration || 0.5);
+    const dur = Math.max(
+      0.05,
+      track.duration ||
+        (track.keyframes && track.keyframes.length > 0
+          ? track.keyframes[track.keyframes.length - 1].time
+          : 0.5)
+    );
     const activeTime = ts.elapsed - delay;
-    let progress = activeTime / dur;
+    const progress = activeTime / dur;
 
     if (track.pingPong) {
       const cycle = Math.floor(progress);
-      const frac = progress - cycle;
       if (!track.loop && cycle >= 2) {
-        progress = 0;
         ts.playing = false;
-      } else {
-        progress = cycle % 2 === 1 ? 1 - frac : frac;
       }
-    } else if (track.loop) {
-      progress = progress % 1;
-    } else if (progress >= 1) {
-      progress = 1;
+    } else if (!track.loop && progress >= 1) {
       ts.playing = false;
     }
 
-    const eased = evaluateEasing(track.easing, progress);
-    const value = track.from + (track.to - track.from) * eased;
+    const value = evaluateTweenTrackValue(track, ts.elapsed);
     applyTweenPropertyValue(obj, track, value);
   }
 }
@@ -347,15 +348,18 @@ export function emitParticlesFromConfig(
   cfg: ParticleEmitterConfig,
   count: number
 ): void {
-  if (state.emitterParticles.length >= 420) return;
+  if (state.emitterParticles.length >= 2400) return;
   const angleBase = (cfg.angleDeg * Math.PI) / 180;
   const spreadRad = (cfg.spreadDeg * Math.PI) / 180;
   const speedMin = Math.min(cfg.speedMin, cfg.speedMax);
   const speedMax = Math.max(cfg.speedMin, cfg.speedMax);
   const rad = Math.max(0, cfg.emitterRadius ?? 18);
+  const poolLimit = Math.min(2400, Math.max(120, (cfg.maxParticles || 120) * 4));
+  const rMin = cfg.rotInitialMin ?? 0;
+  const rMax = cfg.rotInitialMax ?? 360;
 
   for (let i = 0; i < count; i++) {
-    if (state.emitterParticles.length >= Math.max(40, cfg.maxParticles + 180)) break;
+    if (state.emitterParticles.length >= poolLimit) break;
     let ox = 0;
     let oy = 0;
     if (cfg.emitterShape === 'ring') {
@@ -370,6 +374,8 @@ export function emitParticlesFromConfig(
     } else if (cfg.emitterShape === 'box') {
       ox = (Math.random() - 0.5) * rad * 2;
       oy = (Math.random() - 0.5) * rad * 2;
+    } else if (cfg.emitterShape === 'line') {
+      ox = (Math.random() - 0.5) * rad * 2;
     }
     const angle = angleBase + (Math.random() - 0.5) * spreadRad;
     const speed = speedMin + Math.random() * (speedMax - speedMin);
@@ -379,14 +385,16 @@ export function emitParticlesFromConfig(
       vx: Math.cos(angle) * speed,
       vy: Math.sin(angle) * speed,
       gravity: cfg.gravity,
+      gravityX: cfg.gravityX ?? 0,
       sizeStart: cfg.sizeStart,
       sizeEnd: cfg.sizeEnd,
       colorStart: cfg.colorStart,
+      colorMid: cfg.colorMid,
       colorEnd: cfg.colorEnd,
       alpha: cfg.alphaStart ?? cfg.blendAlpha,
       alphaStart: cfg.alphaStart ?? cfg.blendAlpha,
       alphaEnd: cfg.alphaEnd ?? 0,
-      rotationDeg: Math.random() * 360,
+      rotationDeg: rMin + Math.random() * (rMax - rMin),
       rotationSpeed: cfg.rotationSpeed ?? 0,
       textureAssetId: cfg.textureAssetId ?? null,
       cols: cfg.cols ?? 1,
@@ -400,7 +408,7 @@ export function emitParticlesFromConfig(
       alphaCurve: cfg.alphaCurve,
       speedCurve: cfg.speedCurve,
       age: 0,
-      maxAge: Math.max(0.08, cfg.lifetime * (0.85 + Math.random() * 0.3)),
+      maxAge: Math.max(0.05, cfg.lifetime * (0.85 + Math.random() * 0.3)),
     });
   }
 }
@@ -422,6 +430,7 @@ export function stepEmitterParticles(state: SimulationState, dt: number): void {
     const emitters: Array<ParticleEmitterConfig & { offsetX?: number; offsetY?: number }> = [];
     if (obj.particleEmitter?.enabled) {
       const pe = obj.particleEmitter;
+      emitters.push(pe);
       if (pe.layers && pe.layers.length > 0) {
         for (const layer of pe.layers) {
           if (!layer.enabled) continue;
@@ -431,8 +440,6 @@ export function stepEmitterParticles(state: SimulationState, dt: number): void {
             enabled: true,
           });
         }
-      } else {
-        emitters.push(pe);
       }
     }
     for (const comp of obj.components) {
@@ -443,7 +450,7 @@ export function stepEmitterParticles(state: SimulationState, dt: number): void {
           enabled: true,
           preset,
           rate: Number(comp.config.rate ?? base.rate ?? 20),
-          maxParticles: 100,
+          maxParticles: 240,
           speedMin: Number(comp.config.speed ?? base.speedMin ?? 50) * 0.7,
           speedMax: Number(comp.config.speed ?? base.speedMax ?? 100) * 1.2,
           angleDeg: base.angleDeg ?? -90,
@@ -465,21 +472,34 @@ export function stepEmitterParticles(state: SimulationState, dt: number): void {
     const sinW = Math.sin(wRad);
     for (let idx = 0; idx < emitters.length; idx++) {
       const em = emitters[idx];
+      const delayKey = `em_age:${obj.id}:${idx}`;
+      const emAge = (state.runtimeTimers.get(delayKey) ?? 0) + dt;
+      state.runtimeTimers.set(delayKey, emAge);
+      if ((em.emitDelay ?? 0) > 0 && emAge < (em.emitDelay ?? 0)) {
+        continue;
+      }
+      const ox = Number(em.offsetX ?? 0) * wt.scaleX;
+      const oy = Number(em.offsetY ?? 0) * wt.scaleY;
+      const emitX = wt.x + ox * cosW - oy * sinW;
+      const emitY = wt.y + ox * sinW + oy * cosW;
+
+      const burstKey = `em_burst:${obj.id}:${idx}`;
+      if ((em.burstCount ?? 0) > 0 && !state.runtimeTimers.has(burstKey)) {
+        state.runtimeTimers.set(burstKey, 1);
+        emitParticlesFromConfig(state, emitX, emitY, em, Math.min(300, Math.round(em.burstCount!)));
+      }
+
       const key = `em:${obj.id}:${idx}`;
       const acc = (state.runtimeTimers.get(key) ?? 0) + dt * Math.max(0.5, em.rate);
       const count = Math.floor(acc);
       state.runtimeTimers.set(key, acc - count);
       if (count > 0) {
-        const ox = Number(em.offsetX ?? 0) * wt.scaleX;
-        const oy = Number(em.offsetY ?? 0) * wt.scaleY;
-        const emitX = wt.x + ox * cosW - oy * sinW;
-        const emitY = wt.y + ox * sinW + oy * cosW;
         emitParticlesFromConfig(
           state,
           emitX,
           emitY,
           em,
-          Math.min(12, count)
+          Math.min(64, count)
         );
       }
     }
@@ -492,6 +512,9 @@ export function stepEmitterParticles(state: SimulationState, dt: number): void {
       pt.age += dt;
       if (pt.age >= pt.maxAge) continue;
       pt.vy += pt.gravity * dt;
+      if (pt.gravityX) {
+        pt.vx += pt.gravityX * dt;
+      }
       if (pt.drag && pt.drag > 0) {
         const d = Math.max(0, 1 - pt.drag * dt);
         pt.vx *= d;

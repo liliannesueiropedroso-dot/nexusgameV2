@@ -1,5 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, Flame, Layers, Plus, Sparkles, Trash2 } from 'lucide-react';
+import {
+  Copy,
+  Flame,
+  ImagePlus,
+  Layers,
+  Plus,
+  Sparkles,
+  Trash2,
+  X,
+  Zap,
+} from 'lucide-react';
 import type {
   GameObjectData,
   ParticleEmitterConfig,
@@ -9,9 +19,8 @@ import type {
   ParticleRenderShape,
 } from '../../engine/core/types';
 import { getParticlePresetDefaults } from '../../engine/runtime/behaviorRuntime';
-import { sampleVfxCurve } from '../../engine/vfx/particlePool';
+import { interpolateHexColor, sampleVfxCurve } from '../../engine/vfx/particlePool';
 import { createId } from '../../utils/id';
-
 import { NumericInput } from '../common/NumericInput';
 import type { ProjectAssetMeta } from '../../project/models/project';
 
@@ -61,8 +70,11 @@ interface ParticleStudioPanelProps {
   objects: GameObjectData[];
   selectedObjectId?: string | null;
   assets?: ProjectAssetMeta[];
+  assetBlobs?: Map<string, Blob>;
   onUpdateObject?: (id: string, updater: (obj: GameObjectData) => GameObjectData) => void;
   onSelectObjectById: (id: string) => void;
+  onImportFiles?: (files: File[]) => Promise<ProjectAssetMeta[] | void> | void;
+  onCreateAsset?: (meta: ProjectAssetMeta, blob: Blob) => Promise<void> | void;
 }
 
 const PRESET_LIST: Array<{ id: ParticlePresetId; label: string }> = [
@@ -92,23 +104,29 @@ const DEFAULT_EMITTER: ParticleEmitterConfig = {
   enabled: false,
   preset: 'fire',
   rate: 28,
-  maxParticles: 100,
+  maxParticles: 240,
   speedMin: 40,
   speedMax: 110,
   angleDeg: -90,
   spreadDeg: 36,
   gravity: -40,
+  gravityX: 0,
   sizeStart: 8,
   sizeEnd: 2,
   lifetime: 0.65,
   colorStart: '#facc15',
   colorEnd: '#ef4444',
   blendAlpha: 0.9,
+  alphaStart: 1,
+  alphaEnd: 0,
   emitterShape: 'point',
   particleShape: 'circle',
+  emitterRadius: 18,
   drag: 0,
   turbulence: 0,
   spritesheetFps: 12,
+  burstCount: 0,
+  emitDelay: 0,
   layers: [],
 };
 
@@ -118,15 +136,23 @@ interface StudioParticle {
   vx: number;
   vy: number;
   gravity: number;
+  gravityX: number;
   drag: number;
   turbulence: number;
   sizeStart: number;
   sizeEnd: number;
   colorStart: string;
+  colorMid?: string;
   colorEnd: string;
   blendAlpha: number;
+  alphaStart: number;
+  alphaEnd: number;
   additive: boolean;
   shape: ParticleRenderShape;
+  textureAssetId?: string | null;
+  cols: number;
+  rows: number;
+  spritesheetFps: number;
   sizeCurve?: number[];
   alphaCurve?: number[];
   speedCurve?: number[];
@@ -144,23 +170,33 @@ function buildLayerFromPreset(preset: ParticlePresetId, name: string): ParticleE
     enabled: true,
     preset,
     rate: defs.rate ?? 24,
-    maxParticles: defs.maxParticles ?? 90,
+    maxParticles: defs.maxParticles ?? 160,
     speedMin: defs.speedMin ?? 40,
     speedMax: defs.speedMax ?? 120,
     angleDeg: defs.angleDeg ?? -90,
     spreadDeg: defs.spreadDeg ?? 45,
     gravity: defs.gravity ?? 0,
+    gravityX: defs.gravityX ?? 0,
     sizeStart: defs.sizeStart ?? 6,
     sizeEnd: defs.sizeEnd ?? 1,
     lifetime: defs.lifetime ?? 0.65,
     colorStart: defs.colorStart ?? '#fef08a',
+    colorMid: defs.colorMid,
     colorEnd: defs.colorEnd ?? '#f97316',
     blendAlpha: defs.blendAlpha ?? 0.9,
+    alphaStart: defs.alphaStart ?? 1,
+    alphaEnd: defs.alphaEnd ?? 0,
     rotationSpeed: 0,
     textureAssetId: null,
     cols: 1,
     rows: 1,
+    spritesheetFps: 12,
     additive: preset === 'sparks' || preset === 'fire' || preset === 'magic',
+    emitterShape: defs.emitterShape ?? 'point',
+    particleShape: defs.particleShape ?? 'circle',
+    emitterRadius: defs.emitterRadius ?? 18,
+    burstCount: 0,
+    emitDelay: 0,
     offsetX: 0,
     offsetY: 0,
   };
@@ -170,15 +206,26 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
   objects,
   selectedObjectId,
   assets = [],
+  assetBlobs,
   onUpdateObject,
   onSelectObjectById,
+  onImportFiles,
+  onCreateAsset,
 }) => {
   const [targetId, setTargetId] = useState<string>(
     selectedObjectId ?? objects[0]?.id ?? ''
   );
   const [activeLayerId, setActiveLayerId] = useState<'base' | string>('base');
   const [activeCurveKind, setActiveCurveKind] = useState<'sizeCurve' | 'alphaCurve' | 'speedCurve'>('sizeCurve');
+  const [uploadingPng, setUploadingPng] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewBurstTriggerRef = useRef<number>(0);
+
+  // Cache de imágenes decodificadas desde assetBlobs para vista previa real con PNG/Spritesheets
+  const imgCacheRef = useRef<Map<string, { url: string; img: HTMLImageElement; ready: boolean }>>(
+    new Map()
+  );
 
   useEffect(() => {
     if (selectedObjectId && objects.some((o) => o.id === selectedObjectId)) {
@@ -215,6 +262,54 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
   const emitterRef = useRef(emitter);
   emitterRef.current = emitter;
 
+  // Sincroniza URLs de blobs de texturas usadas en partículas
+  const activeTexBlobUrl = useMemo(() => {
+    const texId = activeConfig.textureAssetId;
+    if (!texId || !assetBlobs) return null;
+    const blob = assetBlobs.get(texId);
+    if (!blob) return null;
+    return URL.createObjectURL(blob);
+  }, [activeConfig.textureAssetId, assetBlobs]);
+
+  useEffect(() => {
+    return () => {
+      if (activeTexBlobUrl) URL.revokeObjectURL(activeTexBlobUrl);
+    };
+  }, [activeTexBlobUrl]);
+
+  useEffect(() => {
+    if (!assetBlobs) return;
+    const neededIds = new Set<string>();
+    if (emitter.textureAssetId) neededIds.add(emitter.textureAssetId);
+    for (const l of extraLayers) {
+      if (l.textureAssetId) neededIds.add(l.textureAssetId);
+    }
+    const cache = imgCacheRef.current;
+    for (const id of neededIds) {
+      if (cache.has(id)) continue;
+      const blob = assetBlobs.get(id);
+      if (!blob) continue;
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      const entry = { url, img, ready: false };
+      img.onload = () => {
+        entry.ready = true;
+      };
+      img.src = url;
+      cache.set(id, entry);
+    }
+  }, [assetBlobs, emitter.textureAssetId, extraLayers]);
+
+  useEffect(() => {
+    const cache = imgCacheRef.current;
+    return () => {
+      for (const entry of cache.values()) {
+        URL.revokeObjectURL(entry.url);
+      }
+      cache.clear();
+    };
+  }, []);
+
   const updateEmitter = (patch: Partial<ParticleEmitterConfig>) => {
     if (!activeObj || !onUpdateObject) return;
     onUpdateObject(activeObj.id, (prev) => ({
@@ -236,6 +331,53 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
       layer.id === selectedExtraLayer.id ? { ...layer, ...patch } : layer
     );
     updateEmitter({ layers: nextLayers });
+  };
+
+  const handleUploadPngForLayer = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeObj) return;
+    setUploadingPng(true);
+    try {
+      if (onImportFiles) {
+        const result = await onImportFiles([file]);
+        if (Array.isArray(result) && result.length > 0) {
+          updateActiveTarget({
+            textureAssetId: result[0].id,
+            enabled: true,
+          });
+          return;
+        }
+      }
+      if (onCreateAsset) {
+        const ext = file.name.split('.').pop()?.toLowerCase() ?? 'png';
+        const fmt =
+          ext === 'webp' || ext === 'jpg' || ext === 'jpeg' || ext === 'gif' || ext === 'svg'
+            ? (ext === 'jpeg' ? 'jpg' : ext)
+            : 'png';
+        const meta: ProjectAssetMeta = {
+          id: createId('asset'),
+          name: file.name.replace(/\.[^.]+$/, '') || 'vfx_sprite',
+          filename: file.name,
+          kind: 'image',
+          format: fmt as ProjectAssetMeta['format'],
+          mimeType: file.type || 'image/png',
+          width: 128,
+          height: 128,
+          size: file.size,
+          thumbnailDataUrl: '',
+          createdAt: Date.now(),
+          folderId: null,
+        };
+        await onCreateAsset(meta, file);
+        updateActiveTarget({
+          textureAssetId: meta.id,
+          enabled: true,
+        });
+      }
+    } finally {
+      setUploadingPng(false);
+    }
   };
 
   const applyPreset = (preset: ParticlePresetId) => {
@@ -291,17 +433,29 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
           angleDeg: emitter.angleDeg,
           spreadDeg: emitter.spreadDeg,
           gravity: emitter.gravity,
+          gravityX: emitter.gravityX ?? 0,
           sizeStart: emitter.sizeStart,
           sizeEnd: emitter.sizeEnd,
           lifetime: emitter.lifetime,
           colorStart: emitter.colorStart,
+          colorMid: emitter.colorMid,
           colorEnd: emitter.colorEnd,
           blendAlpha: emitter.blendAlpha,
+          alphaStart: emitter.alphaStart ?? 1,
+          alphaEnd: emitter.alphaEnd ?? 0,
           rotationSpeed: emitter.rotationSpeed ?? 0,
+          rotInitialMin: emitter.rotInitialMin,
+          rotInitialMax: emitter.rotInitialMax,
           textureAssetId: emitter.textureAssetId ?? null,
           cols: emitter.cols ?? 1,
           rows: emitter.rows ?? 1,
+          spritesheetFps: emitter.spritesheetFps ?? 12,
           additive: emitter.additive ?? false,
+          emitterShape: emitter.emitterShape ?? 'point',
+          particleShape: emitter.particleShape ?? 'circle',
+          emitterRadius: emitter.emitterRadius ?? 18,
+          burstCount: emitter.burstCount ?? 0,
+          emitDelay: emitter.emitDelay ?? 0,
           offsetX: 0,
           offsetY: 0,
         };
@@ -320,7 +474,7 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
     }
   };
 
-  // Vista previa animada en tiempo real (capa base + todas las capas activas simultáneas)
+  // Vista previa animada en tiempo real (capa base + todas las capas activas + PNG reales)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -329,26 +483,24 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
 
     const particles: StudioParticle[] = [];
     const accumulators = new Map<string, number>();
+    const elapsedMap = new Map<string, number>();
     let lastTime = performance.now();
+    let lastBurstSeq = previewBurstTriggerRef.current;
     let rafId = 0;
 
-    const spawnFromSource = (
-      key: string,
+    const spawnParticlesFromSource = (
       src: ParticleEmitterConfig | ParticleEmitterLayer,
       ox: number,
       oy: number,
-      dt: number
+      toSpawn: number
     ) => {
-      const rate = Math.max(1, src.rate);
-      const acc = (accumulators.get(key) ?? 0) + dt * rate;
-      const toSpawn = Math.min(12, Math.floor(acc));
-      accumulators.set(key, acc - toSpawn);
-
+      if (toSpawn <= 0) return;
       const angleBase = (src.angleDeg * Math.PI) / 180;
       const spreadRad = (src.spreadDeg * Math.PI) / 180;
       const sMin = Math.min(src.speedMin, src.speedMax);
       const sMax = Math.max(src.speedMin, src.speedMax);
-      const cap = Math.max(40, (emitterRef.current.maxParticles || 100) * 2);
+      const cap = Math.min(2400, Math.max(80, (emitterRef.current.maxParticles || 200) * 2));
+      const rad = Math.max(1, src.emitterRadius ?? 18);
 
       for (let i = 0; i < toSpawn; i++) {
         if (particles.length >= cap) break;
@@ -359,36 +511,80 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
         let syOff = 0;
         if (eshape === 'ring') {
           const ra = Math.random() * Math.PI * 2;
-          sxOff = Math.cos(ra) * 18;
-          syOff = Math.sin(ra) * 18;
+          sxOff = Math.cos(ra) * rad;
+          syOff = Math.sin(ra) * rad;
         } else if (eshape === 'sphere' || eshape === 'box') {
-          sxOff = (Math.random() - 0.5) * 32;
-          syOff = (Math.random() - 0.5) * 24;
+          sxOff = (Math.random() - 0.5) * rad * 2;
+          syOff = (Math.random() - 0.5) * rad * 1.4;
+        } else if (eshape === 'line') {
+          const perp = angleBase + Math.PI / 2;
+          const d = (Math.random() - 0.5) * rad * 2;
+          sxOff = Math.cos(perp) * d;
+          syOff = Math.sin(perp) * d;
+        } else if (eshape === 'cone') {
+          sxOff = (Math.random() - 0.5) * Math.min(18, rad * 0.4);
         }
+
+        const initRot =
+          src.rotInitialMin !== undefined || src.rotInitialMax !== undefined
+            ? (((src.rotInitialMin ?? 0) +
+                Math.random() * ((src.rotInitialMax ?? src.rotInitialMin ?? 0) - (src.rotInitialMin ?? 0))) *
+                Math.PI) /
+              180
+            : ang;
+
         particles.push({
           x: canvas.width / 2 + ox * 0.55 + sxOff,
-          y: canvas.height * 0.65 + oy * 0.55 + syOff,
+          y: canvas.height * 0.68 + oy * 0.55 + syOff,
           vx: Math.cos(ang) * spd * 0.65,
           vy: Math.sin(ang) * spd * 0.65,
           gravity: src.gravity,
+          gravityX: src.gravityX ?? 0,
           drag: src.drag ?? 0,
           turbulence: src.turbulence ?? 0,
           sizeStart: src.sizeStart,
           sizeEnd: src.sizeEnd,
           colorStart: src.colorStart,
+          colorMid: src.colorMid,
           colorEnd: src.colorEnd,
           blendAlpha: src.blendAlpha,
+          alphaStart: src.alphaStart ?? 1,
+          alphaEnd: src.alphaEnd ?? 0,
           additive: Boolean(src.additive),
           shape: src.particleShape ?? 'circle',
+          textureAssetId: src.textureAssetId ?? null,
+          cols: Math.max(1, src.cols ?? 1),
+          rows: Math.max(1, src.rows ?? 1),
+          spritesheetFps: Math.max(1, src.spritesheetFps ?? 12),
           sizeCurve: src.sizeCurve,
           alphaCurve: src.alphaCurve,
           speedCurve: src.speedCurve,
-          rotation: ang,
-          rotationSpeed: src.rotationSpeed ?? 0,
+          rotation: initRot,
+          rotationSpeed: ((src.rotationSpeed ?? 0) * Math.PI) / 180,
           age: 0,
-          maxAge: Math.max(0.1, src.lifetime),
+          maxAge: Math.max(0.05, src.lifetime),
         });
       }
+    };
+
+    const tickSource = (
+      key: string,
+      src: ParticleEmitterConfig | ParticleEmitterLayer,
+      ox: number,
+      oy: number,
+      dt: number
+    ) => {
+      const prevEl = elapsedMap.get(key) ?? 0;
+      const nextEl = prevEl + dt;
+      elapsedMap.set(key, nextEl);
+      const delay = Math.max(0, src.emitDelay ?? 0);
+      if (nextEl < delay) return;
+
+      const rate = Math.max(0, src.rate);
+      const acc = (accumulators.get(key) ?? 0) + dt * rate;
+      const toSpawn = Math.min(48, Math.floor(acc));
+      accumulators.set(key, acc - toSpawn);
+      spawnParticlesFromSource(src, ox, oy, toSpawn);
     };
 
     const loop = (now: number) => {
@@ -396,25 +592,39 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
       lastTime = now;
 
       const cur = emitterRef.current;
-      spawnFromSource('base', cur, 0, 0, dt);
+      if (previewBurstTriggerRef.current !== lastBurstSeq) {
+        lastBurstSeq = previewBurstTriggerRef.current;
+        spawnParticlesFromSource(cur, 0, 0, Math.max(12, cur.burstCount || 28));
+        for (const layer of cur.layers ?? []) {
+          if (!layer.enabled) continue;
+          spawnParticlesFromSource(
+            layer,
+            layer.offsetX ?? 0,
+            layer.offsetY ?? 0,
+            Math.max(8, layer.burstCount || 20)
+          );
+        }
+      }
+
+      tickSource('base', cur, 0, 0, dt);
       for (const layer of cur.layers ?? []) {
         if (!layer.enabled) continue;
-        spawnFromSource(layer.id, layer, layer.offsetX ?? 0, layer.offsetY ?? 0, dt);
+        tickSource(layer.id, layer, layer.offsetX ?? 0, layer.offsetY ?? 0, dt);
       }
 
       ctx.globalCompositeOperation = 'source-over';
       ctx.globalAlpha = 1;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = '#0d0e12';
+      ctx.fillStyle = '#0c0d12';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
       // Cruz de origen
-      ctx.strokeStyle = '#272730';
+      ctx.strokeStyle = '#262734';
       ctx.beginPath();
-      ctx.moveTo(canvas.width / 2 - 8, canvas.height * 0.65);
-      ctx.lineTo(canvas.width / 2 + 8, canvas.height * 0.65);
-      ctx.moveTo(canvas.width / 2, canvas.height * 0.65 - 8);
-      ctx.lineTo(canvas.width / 2, canvas.height * 0.65 + 8);
+      ctx.moveTo(canvas.width / 2 - 8, canvas.height * 0.68);
+      ctx.lineTo(canvas.width / 2 + 8, canvas.height * 0.68);
+      ctx.moveTo(canvas.width / 2, canvas.height * 0.68 - 8);
+      ctx.lineTo(canvas.width / 2, canvas.height * 0.68 + 8);
       ctx.stroke();
 
       for (let i = particles.length - 1; i >= 0; i--) {
@@ -426,10 +636,11 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
         }
         const t = p.age / p.maxAge;
         const damp = Math.max(0, 1 - p.drag * dt);
-        p.vx *= damp;
+        p.vx = p.vx * damp + p.gravityX * 0.65 * dt;
         p.vy = p.vy * damp + p.gravity * 0.65 * dt;
         if (p.turbulence > 0) {
-          p.vx += (Math.sin(p.age * 11 + i) * p.turbulence) * dt;
+          p.vx += Math.sin(p.age * 11 + i) * p.turbulence * 0.6 * dt;
+          p.vy += Math.cos(p.age * 9 + i) * p.turbulence * 0.35 * dt;
         }
         const spdMul = p.speedCurve?.length ? sampleVfxCurve(p.speedCurve, t, 1, 1) : 1;
         p.x += p.vx * spdMul * dt;
@@ -437,12 +648,47 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
         p.rotation += p.rotationSpeed * dt;
 
         const size = Math.max(1, sampleVfxCurve(p.sizeCurve, t, p.sizeStart, p.sizeEnd));
-        const alphaMul = sampleVfxCurve(p.alphaCurve, t, 1, 0);
+        const alphaMul = sampleVfxCurve(p.alphaCurve, t, p.alphaStart, p.alphaEnd);
+        const alpha = Math.max(0, Math.min(1, p.blendAlpha * alphaMul));
 
         ctx.globalCompositeOperation = p.additive ? 'lighter' : 'source-over';
-        ctx.globalAlpha = Math.max(0, Math.min(1, p.blendAlpha * alphaMul));
-        ctx.fillStyle = t < 0.5 ? p.colorStart : p.colorEnd;
-        ctx.strokeStyle = ctx.fillStyle;
+        ctx.globalAlpha = alpha;
+
+        const cachedImg = p.textureAssetId
+          ? imgCacheRef.current.get(p.textureAssetId)
+          : undefined;
+        if (cachedImg && cachedImg.ready && cachedImg.img.naturalWidth > 0) {
+          const totalFrames = Math.max(1, p.cols * p.rows);
+          const frameIdx =
+            totalFrames > 1
+              ? Math.floor(p.age * p.spritesheetFps) % totalFrames
+              : 0;
+          const col = frameIdx % p.cols;
+          const row = Math.floor(frameIdx / p.cols);
+          const sw = cachedImg.img.naturalWidth / p.cols;
+          const sh = cachedImg.img.naturalHeight / p.rows;
+          const drawSize = Math.max(2, size * 2);
+          ctx.save();
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rotation);
+          ctx.drawImage(
+            cachedImg.img,
+            col * sw,
+            row * sh,
+            sw,
+            sh,
+            -drawSize / 2,
+            -drawSize / 2,
+            drawSize,
+            drawSize
+          );
+          ctx.restore();
+          continue;
+        }
+
+        const color = interpolateHexColor(p.colorStart, p.colorMid, p.colorEnd, t);
+        ctx.fillStyle = color;
+        ctx.strokeStyle = color;
 
         if (p.shape === 'ring') {
           ctx.lineWidth = Math.max(1.5, size * 0.22);
@@ -488,9 +734,19 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
   }
 
   return (
-    <div className="flex h-full min-h-0 gap-3 overflow-y-auto p-3">
-      {/* Barra lateral de capas multicapa */}
-      <div className="flex w-44 shrink-0 flex-col gap-1.5 rounded border border-[#2c2c34] bg-[#16161b] p-2">
+    <div className="flex h-full min-h-0 gap-3 overflow-y-auto p-2.5">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/png,image/webp,image/jpeg,image/gif,image/svg+xml"
+        aria-label="Archivo de imagen PNG para capa de partículas"
+        data-testid="vfx-png-file-input"
+        onChange={handleUploadPngForLayer}
+        className="hidden"
+      />
+
+      {/* Barra lateral de capas multicapa ilimitadas */}
+      <div className="flex w-48 shrink-0 flex-col gap-1.5 rounded border border-[#2c2c34] bg-[#16161b] p-2">
         <div className="flex items-center justify-between gap-1">
           <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-orange-300">
             <Layers className="h-3 w-3" />
@@ -508,10 +764,11 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
             </button>
             <button
               type="button"
+              data-testid="vfx-add-layer-btn"
               onClick={handleAddLayer}
               title="Añadir nueva capa simultánea"
               aria-label="Añadir capa de partículas"
-              className="inline-flex items-center gap-0.5 rounded bg-orange-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-orange-500"
+              className="inline-flex items-center gap-0.5 rounded bg-orange-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-orange-500 whitespace-nowrap"
             >
               <Plus className="h-2.5 w-2.5" />
               Capa
@@ -523,14 +780,21 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
           <button
             type="button"
             onClick={() => setActiveLayerId('base')}
-            className={`flex items-center justify-between rounded border px-2 py-1 text-left text-[11px] transition-colors ${
+            className={`flex items-center justify-between gap-1 rounded border px-2 py-1 text-left text-[11px] transition-colors ${
               activeLayerId === 'base'
                 ? 'border-orange-500/70 bg-orange-500/15 text-orange-200'
                 : 'border-[#2b2b34] bg-[#1b1b22] text-zinc-300 hover:bg-[#22222b]'
             }`}
           >
             <span className="truncate font-medium">1. Capa Base</span>
-            <span className="text-[9px] text-zinc-400">{emitter.preset}</span>
+            <div className="flex items-center gap-1 shrink-0">
+              {emitter.textureAssetId && (
+                <span className="rounded bg-emerald-500/20 px-1 text-[8px] font-bold text-emerald-300">
+                  PNG
+                </span>
+              )}
+              <span className="text-[9px] text-zinc-400">{emitter.preset}</span>
+            </div>
           </button>
 
           {extraLayers.map((layer, idx) => (
@@ -561,6 +825,11 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
               >
                 {idx + 2}. {layer.name}
               </button>
+              {layer.textureAssetId && (
+                <span className="rounded bg-emerald-500/20 px-1 text-[8px] font-bold text-emerald-300 shrink-0">
+                  PNG
+                </span>
+              )}
               <button
                 type="button"
                 aria-label={`Eliminar ${layer.name}`}
@@ -574,7 +843,7 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
         </div>
       </div>
 
-      {/* Configuración y presets */}
+      {/* Configuración, Textura PNG directa y Parámetros Avanzados */}
       <div className="flex-1 space-y-2 min-w-0">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-orange-300">
@@ -604,7 +873,7 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
               onChange={(e) => updateEmitter({ enabled: e.target.checked })}
               className="accent-orange-500"
             />
-            <span>Emisor activo en juego</span>
+            <span>Emisor activo</span>
           </label>
 
           {selectedExtraLayer && (
@@ -625,7 +894,7 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
               key={p.id}
               type="button"
               onClick={() => applyPreset(p.id)}
-              className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                 activeConfig.preset === p.id && emitter.enabled
                   ? 'border-orange-500/70 bg-orange-500/20 text-orange-200'
                   : 'border-[#30303a] bg-[#1c1c22] text-zinc-300 hover:bg-[#26262f]'
@@ -637,17 +906,162 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
           ))}
         </div>
 
-        {/* Parámetros numéricos y colores */}
+        {/* Bloque directo de Imagen PNG / Spritesheet por capa */}
+        <div className="flex flex-wrap items-center gap-2 rounded border border-[#2c2c38] bg-[#16161e] px-2.5 py-1.5 text-[11px]">
+          <div className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded border border-[#343442] bg-[#0e0f14]">
+            {activeTexBlobUrl ? (
+              <>
+                <img
+                  src={activeTexBlobUrl}
+                  alt="Textura PNG de capa VFX"
+                  className="h-full w-full object-contain"
+                />
+                {((activeConfig.cols ?? 1) > 1 || (activeConfig.rows ?? 1) > 1) && (
+                  <div
+                    className="pointer-events-none absolute inset-0 grid opacity-65"
+                    style={{
+                      gridTemplateColumns: `repeat(${activeConfig.cols ?? 1}, 1fr)`,
+                      gridTemplateRows: `repeat(${activeConfig.rows ?? 1}, 1fr)`,
+                    }}
+                  >
+                    {Array.from({
+                      length: (activeConfig.cols ?? 1) * (activeConfig.rows ?? 1),
+                    }).map((_, idx) => (
+                      <div key={idx} className="border border-orange-400/50" />
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : (
+              <Sparkles className="h-4 w-4 text-zinc-600" />
+            )}
+          </div>
+
+          <div className="flex flex-1 flex-wrap items-center gap-1.5 min-w-[210px]">
+            <select
+              aria-label="Textura de partícula"
+              value={activeConfig.textureAssetId ?? ''}
+              onChange={(e) => updateActiveTarget({ textureAssetId: e.target.value || null })}
+              className="min-w-[120px] flex-1 rounded border border-[#32323c] bg-[#121217] px-2 py-1 text-zinc-100"
+            >
+              <option value="">Vectorial GPU (sin imagen)</option>
+              {assets
+                .filter((a) => (a.kind ?? 'image') === 'image')
+                .map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}.{a.format}
+                  </option>
+                ))}
+            </select>
+
+            <button
+              type="button"
+              data-testid="vfx-upload-png-btn"
+              disabled={uploadingPng}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex shrink-0 items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50 whitespace-nowrap"
+            >
+              <ImagePlus className="h-3.5 w-3.5" />
+              <span>{uploadingPng ? 'Subiendo...' : 'Subir PNG'}</span>
+            </button>
+
+            {activeConfig.textureAssetId && (
+              <button
+                type="button"
+                data-testid="vfx-clear-png-btn"
+                onClick={() => updateActiveTarget({ textureAssetId: null })}
+                title="Quitar textura de esta capa"
+                aria-label="Quitar imagen PNG de esta capa"
+                className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[#3a2a2e] bg-[#24181c] px-2 py-1 text-[10px] font-semibold text-rose-300 hover:bg-rose-500/20 whitespace-nowrap"
+              >
+                <X className="h-3 w-3" />
+                <span>Quitar</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 text-[10px] text-zinc-400">
+            <span className="whitespace-nowrap">Cols</span>
+            <NumericInput
+              ariaLabel="Columnas de textura"
+              min={1}
+              max={32}
+              value={activeConfig.cols ?? 1}
+              onChange={(cols) => updateActiveTarget({ cols: Math.max(1, Math.round(cols)) })}
+              className="w-10 rounded border border-[#32323c] bg-[#121217] px-1.5 py-0.5 font-mono text-zinc-100"
+            />
+            <span className="whitespace-nowrap">Filas</span>
+            <NumericInput
+              ariaLabel="Filas de textura"
+              min={1}
+              max={32}
+              value={activeConfig.rows ?? 1}
+              onChange={(rows) => updateActiveTarget({ rows: Math.max(1, Math.round(rows)) })}
+              className="w-10 rounded border border-[#32323c] bg-[#121217] px-1.5 py-0.5 font-mono text-zinc-100"
+            />
+            <span className="whitespace-nowrap">FPS</span>
+            <NumericInput
+              ariaLabel="FPS spritesheet de partícula"
+              min={1}
+              max={120}
+              value={activeConfig.spritesheetFps ?? 12}
+              onChange={(spritesheetFps) =>
+                updateActiveTarget({ spritesheetFps: Math.max(1, Math.round(spritesheetFps)) })
+              }
+              className="w-10 rounded border border-[#32323c] bg-[#121217] px-1.5 py-0.5 font-mono text-zinc-100"
+            />
+          </div>
+        </div>
+
+        {/* Parámetros numéricos avanzados (sin topes artificiales bajos) */}
         <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-6 text-[11px]">
           <label className="flex flex-col gap-0.5 text-zinc-400">
             <span>Tasa (/seg)</span>
             <NumericInput
               ariaLabel="Tasa de partículas por segundo"
-              min={1}
-              max={150}
+              min={0}
+              max={2000}
               value={activeConfig.rate}
               onChange={(rate) => updateActiveTarget({ rate })}
-              className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 font-mono text-zinc-100"
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
+            />
+          </label>
+          <label className="flex flex-col gap-0.5 text-zinc-400">
+            <span>Máx. Partículas</span>
+            <NumericInput
+              ariaLabel="Máximo de partículas"
+              min={10}
+              max={5000}
+              value={activeConfig.maxParticles}
+              onChange={(maxParticles) =>
+                updateActiveTarget({ maxParticles: Math.max(10, Math.round(maxParticles)) })
+              }
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
+            />
+          </label>
+          <label className="flex flex-col gap-0.5 text-zinc-400">
+            <span>Burst Inicial</span>
+            <NumericInput
+              ariaLabel="Ráfaga inicial burst"
+              min={0}
+              max={1000}
+              value={activeConfig.burstCount ?? 0}
+              onChange={(burstCount) =>
+                updateActiveTarget({ burstCount: Math.max(0, Math.round(burstCount)) })
+              }
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
+            />
+          </label>
+          <label className="flex flex-col gap-0.5 text-zinc-400">
+            <span>Retardo (s)</span>
+            <NumericInput
+              ariaLabel="Retardo de emisión"
+              min={0}
+              max={10}
+              step={0.05}
+              value={activeConfig.emitDelay ?? 0}
+              onChange={(emitDelay) => updateActiveTarget({ emitDelay })}
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
             />
           </label>
           <label className="flex flex-col gap-0.5 text-zinc-400">
@@ -656,7 +1070,7 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
               ariaLabel="Velocidad mínima"
               value={activeConfig.speedMin}
               onChange={(speedMin) => updateActiveTarget({ speedMin })}
-              className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 font-mono text-zinc-100"
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
             />
           </label>
           <label className="flex flex-col gap-0.5 text-zinc-400">
@@ -665,7 +1079,7 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
               ariaLabel="Velocidad máxima"
               value={activeConfig.speedMax}
               onChange={(speedMax) => updateActiveTarget({ speedMax })}
-              className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 font-mono text-zinc-100"
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
             />
           </label>
           <label className="flex flex-col gap-0.5 text-zinc-400">
@@ -674,7 +1088,7 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
               ariaLabel="Ángulo de emisión"
               value={activeConfig.angleDeg}
               onChange={(angleDeg) => updateActiveTarget({ angleDeg })}
-              className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 font-mono text-zinc-100"
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
             />
           </label>
           <label className="flex flex-col gap-0.5 text-zinc-400">
@@ -685,27 +1099,36 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
               max={360}
               value={activeConfig.spreadDeg}
               onChange={(spreadDeg) => updateActiveTarget({ spreadDeg })}
-              className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 font-mono text-zinc-100"
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
             />
           </label>
           <label className="flex flex-col gap-0.5 text-zinc-400">
-            <span>Gravedad</span>
+            <span>Gravedad Y</span>
             <NumericInput
               ariaLabel="Gravedad de partículas"
               value={activeConfig.gravity}
               onChange={(gravity) => updateActiveTarget({ gravity })}
-              className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 font-mono text-zinc-100"
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
+            />
+          </label>
+          <label className="flex flex-col gap-0.5 text-zinc-400">
+            <span>Viento X</span>
+            <NumericInput
+              ariaLabel="Viento horizontal gravedad X"
+              value={activeConfig.gravityX ?? 0}
+              onChange={(gravityX) => updateActiveTarget({ gravityX })}
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
             />
           </label>
           <label className="flex flex-col gap-0.5 text-zinc-400">
             <span>Tam. inicio</span>
             <NumericInput
               ariaLabel="Tamaño inicial"
-              min={1}
-              max={48}
+              min={0.5}
+              max={512}
               value={activeConfig.sizeStart}
               onChange={(sizeStart) => updateActiveTarget({ sizeStart })}
-              className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 font-mono text-zinc-100"
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
             />
           </label>
           <label className="flex flex-col gap-0.5 text-zinc-400">
@@ -713,34 +1136,54 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
             <NumericInput
               ariaLabel="Tamaño final"
               min={0}
-              max={48}
+              max={512}
               value={activeConfig.sizeEnd}
               onChange={(sizeEnd) => updateActiveTarget({ sizeEnd })}
-              className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 font-mono text-zinc-100"
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
             />
           </label>
           <label className="flex flex-col gap-0.5 text-zinc-400">
             <span>Vida (s)</span>
             <NumericInput
               ariaLabel="Duración de vida"
-              min={0.1}
-              max={6}
+              min={0.05}
+              max={30}
               step={0.05}
               value={activeConfig.lifetime}
               onChange={(lifetime) => updateActiveTarget({ lifetime })}
-              className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 font-mono text-zinc-100"
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
+            />
+          </label>
+          <label className="flex flex-col gap-0.5 text-zinc-400">
+            <span>Radio Emisor</span>
+            <NumericInput
+              ariaLabel="Radio de emisión"
+              min={0}
+              max={500}
+              value={activeConfig.emitterRadius ?? 18}
+              onChange={(emitterRadius) => updateActiveTarget({ emitterRadius })}
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
             />
           </label>
           <label className="flex flex-col gap-0.5 text-zinc-400">
             <span>Opacidad</span>
             <NumericInput
-              ariaLabel="Opacidad inicial"
+              ariaLabel="Opacidad mezcla"
               min={0}
               max={1}
               step={0.05}
               value={activeConfig.blendAlpha}
               onChange={(blendAlpha) => updateActiveTarget({ blendAlpha })}
-              className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 font-mono text-zinc-100"
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
+            />
+          </label>
+          <label className="flex flex-col gap-0.5 text-zinc-400">
+            <span>Rot. (°/s)</span>
+            <NumericInput
+              ariaLabel="Rotación grados por segundo"
+              value={activeConfig.rotationSpeed ?? 0}
+              onChange={(rotationSpeed) => updateActiveTarget({ rotationSpeed })}
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
             />
           </label>
           <label className="flex flex-col gap-0.5 text-zinc-400">
@@ -753,6 +1196,30 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
               className="h-7 w-full cursor-pointer rounded border border-[#32323c] bg-[#141416] p-0.5"
             />
           </label>
+          <div className="flex flex-col gap-0.5 text-zinc-400">
+            <label className="flex items-center justify-between cursor-pointer">
+              <span>Color medio</span>
+              <input
+                type="checkbox"
+                aria-label="Usar color intermedio"
+                checked={Boolean(activeConfig.colorMid)}
+                onChange={(e) =>
+                  updateActiveTarget({
+                    colorMid: e.target.checked ? activeConfig.colorMid ?? '#ffffff' : undefined,
+                  })
+                }
+                className="accent-orange-500"
+              />
+            </label>
+            <input
+              type="color"
+              aria-label="Color medio partículas"
+              disabled={!activeConfig.colorMid}
+              value={activeConfig.colorMid ?? '#ffffff'}
+              onChange={(e) => updateActiveTarget({ colorMid: e.target.value })}
+              className="h-7 w-full cursor-pointer rounded border border-[#32323c] bg-[#141416] p-0.5 disabled:opacity-35"
+            />
+          </div>
           <label className="flex flex-col gap-0.5 text-zinc-400">
             <span>Color fin</span>
             <input
@@ -762,82 +1229,6 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
               onChange={(e) => updateActiveTarget({ colorEnd: e.target.value })}
               className="h-7 w-full cursor-pointer rounded border border-[#32323c] bg-[#141416] p-0.5"
             />
-          </label>
-          <label className="flex flex-col gap-0.5 text-zinc-400">
-            <span>Rotación (°/s)</span>
-            <NumericInput
-              ariaLabel="Rotación grados por segundo"
-              value={activeConfig.rotationSpeed ?? 0}
-              onChange={(rotationSpeed) => updateActiveTarget({ rotationSpeed })}
-              className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 font-mono text-zinc-100"
-            />
-          </label>
-          <label className="col-span-2 flex flex-col gap-0.5 text-zinc-400">
-            <span>Textura PNG / Spritesheet</span>
-            <select
-              aria-label="Textura de partícula"
-              value={activeConfig.textureAssetId ?? ''}
-              onChange={(e) => updateActiveTarget({ textureAssetId: e.target.value || null })}
-              className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-zinc-100"
-            >
-              <option value="">Círculo GPU vectorial</option>
-              {assets
-                .filter((a) => (a.kind ?? 'image') === 'image')
-                .map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}.{a.format}
-                  </option>
-                ))}
-            </select>
-          </label>
-          <label className="flex flex-col gap-0.5 text-zinc-400">
-            <span>Cols / Filas</span>
-            <div className="flex gap-1">
-              <NumericInput
-                ariaLabel="Columnas de textura"
-                min={1}
-                max={16}
-                value={activeConfig.cols ?? 1}
-                onChange={(cols) => updateActiveTarget({ cols: Math.max(1, Math.round(cols)) })}
-                className="w-1/2 rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 font-mono text-zinc-100"
-              />
-              <NumericInput
-                ariaLabel="Filas de textura"
-                min={1}
-                max={16}
-                value={activeConfig.rows ?? 1}
-                onChange={(rows) => updateActiveTarget({ rows: Math.max(1, Math.round(rows)) })}
-                className="w-1/2 rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 font-mono text-zinc-100"
-              />
-            </div>
-          </label>
-          {selectedExtraLayer && (
-            <label className="flex flex-col gap-0.5 text-zinc-400">
-              <span>Desfase X / Y</span>
-              <div className="flex gap-1">
-                <NumericInput
-                  ariaLabel="Desfase horizontal de capa"
-                  value={selectedExtraLayer.offsetX ?? 0}
-                  onChange={(offsetX) => updateActiveTarget({ offsetX })}
-                  className="w-1/2 rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 font-mono text-zinc-100"
-                />
-                <NumericInput
-                  ariaLabel="Desfase vertical de capa"
-                  value={selectedExtraLayer.offsetY ?? 0}
-                  onChange={(offsetY) => updateActiveTarget({ offsetY })}
-                  className="w-1/2 rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 font-mono text-zinc-100"
-                />
-              </div>
-            </label>
-          )}
-          <label className="flex items-center gap-1.5 pt-4 text-zinc-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={Boolean(activeConfig.additive)}
-              onChange={(e) => updateActiveTarget({ additive: e.target.checked })}
-              className="accent-orange-500"
-            />
-            <span>Brillo Aditivo</span>
           </label>
           <label className="flex flex-col gap-0.5 text-zinc-400">
             <span>Forma Emisor</span>
@@ -854,10 +1245,11 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
               <option value="ring">Anillo</option>
               <option value="cone">Cono</option>
               <option value="box">Caja</option>
+              <option value="line">Línea / Cortina</option>
             </select>
           </label>
           <label className="flex flex-col gap-0.5 text-zinc-400">
-            <span>Forma Partícula</span>
+            <span>Forma Vectorial</span>
             <select
               aria-label="Forma de partícula"
               value={activeConfig.particleShape ?? 'circle'}
@@ -878,11 +1270,11 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
             <NumericInput
               ariaLabel="Fricción o drag"
               min={0}
-              max={10}
+              max={20}
               step={0.1}
               value={activeConfig.drag ?? 0}
               onChange={(drag) => updateActiveTarget({ drag })}
-              className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 font-mono text-zinc-100"
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
             />
           </label>
           <label className="flex flex-col gap-0.5 text-zinc-400">
@@ -890,24 +1282,39 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
             <NumericInput
               ariaLabel="Turbulencia"
               min={0}
-              max={400}
+              max={1000}
               value={activeConfig.turbulence ?? 0}
               onChange={(turbulence) => updateActiveTarget({ turbulence })}
-              className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 font-mono text-zinc-100"
+              className="rounded border border-[#32323c] bg-[#141416] px-2 py-0.5 font-mono text-zinc-100"
             />
           </label>
-          <label className="flex flex-col gap-0.5 text-zinc-400">
-            <span>FPS Sprite</span>
-            <NumericInput
-              ariaLabel="FPS spritesheet de partícula"
-              min={1}
-              max={60}
-              value={activeConfig.spritesheetFps ?? 12}
-              onChange={(spritesheetFps) =>
-                updateActiveTarget({ spritesheetFps: Math.max(1, Math.round(spritesheetFps)) })
-              }
-              className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 font-mono text-zinc-100"
+          {selectedExtraLayer && (
+            <label className="flex flex-col gap-0.5 text-zinc-400">
+              <span>Desfase X / Y</span>
+              <div className="flex gap-1">
+                <NumericInput
+                  ariaLabel="Desfase horizontal de capa"
+                  value={selectedExtraLayer.offsetX ?? 0}
+                  onChange={(offsetX) => updateActiveTarget({ offsetX })}
+                  className="w-1/2 rounded border border-[#32323c] bg-[#141416] px-1.5 py-0.5 font-mono text-zinc-100"
+                />
+                <NumericInput
+                  ariaLabel="Desfase vertical de capa"
+                  value={selectedExtraLayer.offsetY ?? 0}
+                  onChange={(offsetY) => updateActiveTarget({ offsetY })}
+                  className="w-1/2 rounded border border-[#32323c] bg-[#141416] px-1.5 py-0.5 font-mono text-zinc-100"
+                />
+              </div>
+            </label>
+          )}
+          <label className="flex items-center gap-1.5 pt-4 text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(activeConfig.additive)}
+              onChange={(e) => updateActiveTarget({ additive: e.target.checked })}
+              className="accent-orange-500"
             />
+            <span>Brillo Aditivo</span>
           </label>
         </div>
 
@@ -1003,16 +1410,29 @@ export const ParticleStudioPanel: React.FC<ParticleStudioPanelProps> = ({
       </div>
 
       {/* Vista previa en vivo */}
-      <div className="hidden sm:flex w-52 shrink-0 flex-col items-center justify-center rounded border border-[#2c2c34] bg-[#0d0e12] p-1.5">
+      <div className="hidden sm:flex w-52 shrink-0 flex-col items-center justify-between rounded border border-[#2c2c34] bg-[#0d0e12] p-1.5">
         <canvas
           ref={canvasRef}
-          width={200}
-          height={170}
+          width={196}
+          height={186}
           className="rounded"
         />
-        <span className="mt-1 text-[10px] text-zinc-500">
-          Vista previa ({1 + extraLayers.filter((l) => l.enabled).length} capas)
-        </span>
+        <div className="mt-1 flex w-full items-center justify-between gap-1 px-1">
+          <span className="text-[10px] text-zinc-500">
+            {1 + extraLayers.filter((l) => l.enabled).length} capas activas
+          </span>
+          <button
+            type="button"
+            data-testid="vfx-burst-preview-btn"
+            onClick={() => {
+              previewBurstTriggerRef.current += 1;
+            }}
+            className="inline-flex items-center gap-0.5 rounded border border-orange-500/40 bg-orange-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-orange-200 hover:bg-orange-500/30 whitespace-nowrap"
+          >
+            <Zap className="h-2.5 w-2.5" />
+            Burst
+          </button>
+        </div>
       </div>
     </div>
   );

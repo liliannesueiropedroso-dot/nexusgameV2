@@ -1,7 +1,7 @@
 /**
  * Sistema de Partículas con Object Pooling pre-asignado (cero asignación de memoria por fotograma).
- * Soporta texturas PNG transparentes, spritesheets (cols/rows), curvas de color/escala/opacidad,
- * velocidad de rotación y emisión tanto 2D como 3D.
+ * Soporta texturas PNG transparentes, spritesheets (cols/rows), gradiente de 3 colores (Start -> Mid -> End),
+ * curvas de color/escala/opacidad, viento horizontal (gravityX), velocidad de rotación y emisión 2D/3D.
  */
 
 import type { ParticleEmitterConfig } from '../core/types';
@@ -25,6 +25,46 @@ export function sampleVfxCurve(
   return fallbackStart + (fallbackEnd - fallbackStart) * clamped;
 }
 
+function parseRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '').trim();
+  const full =
+    clean.length === 3
+      ? `${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`
+      : clean.padEnd(6, 'f').slice(0, 6);
+  const n = parseInt(full, 16);
+  if (!Number.isFinite(n)) return [255, 255, 255];
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+export function interpolateHexColor(
+  cStart: string,
+  cMid: string | undefined,
+  cEnd: string,
+  t: number
+): string {
+  const clamped = Math.max(0, Math.min(1, t));
+  let aStr = cStart;
+  let bStr = cEnd;
+  let u = clamped;
+  if (cMid) {
+    if (clamped < 0.5) {
+      aStr = cStart;
+      bStr = cMid;
+      u = clamped * 2;
+    } else {
+      aStr = cMid;
+      bStr = cEnd;
+      u = (clamped - 0.5) * 2;
+    }
+  }
+  const [r1, g1, b1] = parseRgb(aStr);
+  const [r2, g2, b2] = parseRgb(bStr);
+  const r = Math.round(r1 + (r2 - r1) * u);
+  const g = Math.round(g1 + (g2 - g1) * u);
+  const b = Math.round(b1 + (b2 - b1) * u);
+  return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
+}
+
 export interface PooledParticle {
   active: boolean;
   emitterId: string;
@@ -34,13 +74,16 @@ export interface PooledParticle {
   vx: number;
   vy: number;
   vz: number;
+  gravityX: number;
   age: number;
   lifetime: number;
   sizeStart: number;
   sizeEnd: number;
   size: number;
   colorStart: string;
+  colorMid?: string;
   colorEnd: string;
+  color: string;
   alphaStart: number;
   alphaEnd: number;
   alpha: number;
@@ -64,8 +107,8 @@ export class ParticlePool {
   readonly items: PooledParticle[];
   private cursor = 0;
 
-  constructor(capacity = 800) {
-    this.capacity = Math.max(32, capacity);
+  constructor(capacity = 2400) {
+    this.capacity = Math.max(64, capacity);
     this.items = Array.from({ length: this.capacity }, () => ({
       active: false,
       emitterId: '',
@@ -75,13 +118,16 @@ export class ParticlePool {
       vx: 0,
       vy: 0,
       vz: 0,
+      gravityX: 0,
       age: 0,
       lifetime: 1,
       sizeStart: 10,
       sizeEnd: 2,
       size: 10,
       colorStart: '#fbbf24',
+      colorMid: undefined,
       colorEnd: '#ef4444',
+      color: '#fbbf24',
       alphaStart: 1,
       alphaEnd: 0,
       alpha: 1,
@@ -146,6 +192,8 @@ export class ParticlePool {
       ox = (Math.random() - 0.5) * rad * 2;
       oy = (Math.random() - 0.5) * rad * 2;
       if (is3D) oz = (Math.random() - 0.5) * rad * 2;
+    } else if (cfg.emitterShape === 'line') {
+      ox = (Math.random() - 0.5) * rad * 2;
     }
 
     if (is3D) {
@@ -162,22 +210,28 @@ export class ParticlePool {
       slot.vz = 0;
     }
 
+    const rMin = cfg.rotInitialMin ?? 0;
+    const rMax = cfg.rotInitialMax ?? 360;
+
     slot.active = true;
     slot.emitterId = emitterId;
     slot.x = x + ox;
     slot.y = y + oy;
     slot.z = z + oz;
+    slot.gravityX = cfg.gravityX ?? 0;
     slot.age = 0;
-    slot.lifetime = Math.max(0.08, cfg.lifetime || 0.8);
+    slot.lifetime = Math.max(0.05, cfg.lifetime || 0.8);
     slot.sizeStart = cfg.sizeStart ?? 10;
     slot.sizeEnd = cfg.sizeEnd ?? 2;
     slot.size = slot.sizeStart;
     slot.colorStart = cfg.colorStart || '#fbbf24';
+    slot.colorMid = cfg.colorMid;
     slot.colorEnd = cfg.colorEnd || '#ef4444';
+    slot.color = slot.colorStart;
     slot.alphaStart = cfg.alphaStart ?? cfg.blendAlpha ?? 0.9;
     slot.alphaEnd = cfg.alphaEnd ?? 0;
     slot.alpha = slot.alphaStart;
-    slot.rotationDeg = Math.random() * 360;
+    slot.rotationDeg = rMin + Math.random() * (rMax - rMin);
     slot.rotationSpeed = cfg.rotationSpeed ?? 0;
     slot.textureAssetId = cfg.textureAssetId ?? null;
     slot.cols = Math.max(1, cfg.cols ?? 1);
@@ -186,7 +240,9 @@ export class ParticlePool {
     slot.additive = Boolean(cfg.additive);
     slot.drag = Math.max(0, cfg.drag ?? 0);
     slot.turbulence = Math.max(0, cfg.turbulence ?? 0);
-    slot.particleShape = cfg.particleShape ?? (cfg.preset === 'liquid' || cfg.preset === 'waterfall' ? 'liquid' : 'circle');
+    slot.particleShape =
+      cfg.particleShape ??
+      (cfg.preset === 'liquid' || cfg.preset === 'waterfall' ? 'liquid' : 'circle');
     slot.sizeCurve = cfg.sizeCurve;
     slot.alphaCurve = cfg.alphaCurve;
     slot.speedCurve = cfg.speedCurve;
@@ -201,7 +257,7 @@ export class ParticlePool {
     cfg: ParticleEmitterConfig,
     is3D = false
   ): void {
-    const n = Math.min(200, Math.max(1, Math.round(count)));
+    const n = Math.min(1000, Math.max(1, Math.round(count)));
     for (let i = 0; i < n; i++) {
       this.spawnOne(emitterId, x, y, z, cfg, is3D);
     }
@@ -210,6 +266,7 @@ export class ParticlePool {
   step(dt: number, gravityY = 0, is3D = false): number {
     let activeCount = 0;
     const gFactor = is3D ? -gravityY * 0.025 : gravityY;
+    const gxScale = is3D ? 0.025 : 1;
     for (let i = 0; i < this.capacity; i++) {
       const p = this.items[i];
       if (!p.active) continue;
@@ -220,6 +277,9 @@ export class ParticlePool {
       }
       const t = p.age / p.lifetime;
       p.vy += gFactor * dt;
+      if (p.gravityX !== 0) {
+        p.vx += p.gravityX * gxScale * dt;
+      }
       if (p.drag > 0) {
         const damp = Math.max(0, 1 - p.drag * dt);
         p.vx *= damp;
@@ -231,14 +291,19 @@ export class ParticlePool {
         p.vx += Math.sin(p.age * 7.3 + i) * turb * dt;
         if (is3D) p.vz += Math.cos(p.age * 6.1 + i * 2) * turb * dt;
       }
-      const spdScale = p.speedCurve && p.speedCurve.length >= 2
-        ? sampleVfxCurve(p.speedCurve, t, 1, 1)
-        : 1;
+      const spdScale =
+        p.speedCurve && p.speedCurve.length >= 2
+          ? sampleVfxCurve(p.speedCurve, t, 1, 1)
+          : 1;
       p.x += p.vx * spdScale * dt;
       p.y += p.vy * spdScale * dt;
       p.z += p.vz * spdScale * dt;
       p.size = sampleVfxCurve(p.sizeCurve, t, p.sizeStart, p.sizeEnd);
-      p.alpha = Math.max(0, Math.min(1, sampleVfxCurve(p.alphaCurve, t, p.alphaStart, p.alphaEnd)));
+      p.alpha = Math.max(
+        0,
+        Math.min(1, sampleVfxCurve(p.alphaCurve, t, p.alphaStart, p.alphaEnd))
+      );
+      p.color = interpolateHexColor(p.colorStart, p.colorMid, p.colorEnd, t);
       p.rotationDeg += p.rotationSpeed * dt;
       activeCount += 1;
     }

@@ -96,7 +96,7 @@ interface BottomDockProps {
   onDetachScriptFromObject?: (objectId: string, scriptId: string) => void;
   onInsertInterfaceIntoScene?: (script: NexusScriptAsset) => void;
   onUpdateScene?: (updater: (scene: SceneData) => SceneData) => void;
-  onImportFiles?: (files: File[]) => void;
+  onImportFiles?: (files: File[]) => Promise<ProjectAssetMeta[] | void> | void;
   onCreateAsset?: (meta: ProjectAssetMeta, blob: Blob) => Promise<void> | void;
   onUpdateObject?: (id: string, updater: (obj: GameObjectData) => GameObjectData) => void;
   onApplyDiagnosticFix: (diag: EngineDiagnostic) => void;
@@ -394,7 +394,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
       {/* Contenido desplegable */}
       {open && (
-        <div className="h-64 border-t border-[#292931] bg-[#141418]">
+        <div className="h-72 border-t border-[#292931] bg-[#141418]">
           {activeTab === 'mechanics' && (
             <MechanicsPanel
               mechanics={mechanics}
@@ -458,15 +458,21 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               objects={objects}
               selectedObjectId={selectedObjectId}
               assets={assets}
+              assetBlobs={assetBlobs}
               onUpdateObject={onUpdateObject}
               onSelectObjectById={onSelectObjectById}
+              onImportFiles={onImportFiles}
+              onCreateAsset={onCreateAsset}
             />
           )}
           {activeTab === 'animator' && (
             <SceneAnimatorPanel
               objects={objects}
+              scenes={scenes}
+              activeScene={activeScene}
               selectedObjectId={selectedObjectId}
               onUpdateObject={onUpdateObject}
+              onUpdateScene={onUpdateScene}
               onSelectObjectById={onSelectObjectById}
             />
           )}

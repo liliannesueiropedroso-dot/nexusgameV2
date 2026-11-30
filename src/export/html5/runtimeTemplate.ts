@@ -1353,6 +1353,58 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     return 1.5;
   }
 
+  function evalKeyframeCurve2D(kfs, timeSec, fallbackVal) {
+    if (!kfs || kfs.length === 0) return fallbackVal;
+    var sorted = kfs.slice().sort(function (a, b) { return a.time - b.time; });
+    if (sorted.length === 1) return sorted[0].value;
+    if (timeSec <= sorted[0].time) return sorted[0].value;
+    var last = sorted[sorted.length - 1];
+    if (timeSec >= last.time) return last.value;
+    for (var i = 0; i < sorted.length - 1; i++) {
+      var k0 = sorted[i], k1 = sorted[i + 1];
+      if (timeSec >= k0.time && timeSec <= k1.time) {
+        var dt = Math.max(0.0001, k1.time - k0.time);
+        var u = Math.max(0, Math.min(1, (timeSec - k0.time) / dt));
+        var mode = k0.interpolation || 'smooth';
+        if (mode === 'step') return k0.value;
+        if (mode === 'linear') return k0.value + (k1.value - k0.value) * u;
+        if (mode === 'bezier') {
+          var prev = sorted[Math.max(0, i - 1)], next = sorted[Math.min(sorted.length - 1, i + 2)];
+          var aM0 = i === 0 ? (k1.value - k0.value) / dt : (k1.value - prev.value) / Math.max(0.0001, k1.time - prev.time);
+          var aM1 = i + 1 === sorted.length - 1 ? (k1.value - k0.value) / dt : (next.value - k0.value) / Math.max(0.0001, next.time - k0.time);
+          var m0 = (k0.outTangent !== undefined ? k0.outTangent : aM0) * dt;
+          var m1 = (k1.inTangent !== undefined ? k1.inTangent : aM1) * dt;
+          var u2 = u * u, u3 = u2 * u;
+          return (2 * u3 - 3 * u2 + 1) * k0.value + (u3 - 2 * u2 + u) * m0 + (-2 * u3 + 3 * u2) * k1.value + (u3 - u2) * m1;
+        }
+        var s = u * u * (3 - 2 * u);
+        return k0.value + (k1.value - k0.value) * s;
+      }
+    }
+    return last.value;
+  }
+
+  function interpolateHexColor2D(cStart, cMid, cEnd, t) {
+    function parseRgb(hex) {
+      var c = String(hex || '#ffffff').replace('#', '').trim();
+      var full = c.length === 3 ? c[0] + c[0] + c[1] + c[1] + c[2] + c[2] : (c + 'ffffff').slice(0, 6);
+      var n = parseInt(full, 16);
+      if (!Number.isFinite(n)) return [255, 255, 255];
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+    var cl = Math.max(0, Math.min(1, t));
+    var aS = cStart, bS = cEnd, u = cl;
+    if (cMid) {
+      if (cl < 0.5) { aS = cStart; bS = cMid; u = cl * 2; }
+      else { aS = cMid; bS = cEnd; u = (cl - 0.5) * 2; }
+    }
+    var p1 = parseRgb(aS), p2 = parseRgb(bS);
+    var r = Math.round(p1[0] + (p2[0] - p1[0]) * u);
+    var g = Math.round(p1[1] + (p2[1] - p1[1]) * u);
+    var b = Math.round(p1[2] + (p2[2] - p1[2]) * u);
+    return (r << 16) + (g << 8) + b;
+  }
+
   function applyObjectTweens(obj, dt, tweenStates) {
     if (!obj.tweens || obj.tweens.length === 0) return;
     for (var i = 0; i < obj.tweens.length; i++) {
@@ -1364,8 +1416,10 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       ts.elapsed += dt;
       var delay = Math.max(0, tr.delay || 0);
       if (ts.elapsed < delay) continue;
-      var dur = Math.max(0.05, tr.duration || 0.5);
-      var prog = (ts.elapsed - delay) / dur;
+      var kfs = tr.keyframes;
+      var dur = Math.max(0.05, tr.duration || (kfs && kfs.length > 0 ? kfs[kfs.length - 1].time : 0.5));
+      var actT = ts.elapsed - delay;
+      var prog = actT / dur;
       if (tr.pingPong) {
         var cyc = Math.floor(prog); var frac = prog - cyc;
         if (!tr.loop && cyc >= 2) { prog = 0; ts.playing = false; }
@@ -1375,12 +1429,14 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       } else if (prog >= 1) {
         prog = 1; ts.playing = false;
       }
-      var v = tr.from + (tr.to - tr.from) * evalEasing(tr.easing || 'linear', prog);
+      var v = (kfs && kfs.length >= 2)
+        ? evalKeyframeCurve2D(kfs, prog * dur, tr.from)
+        : (tr.from + (tr.to - tr.from) * evalEasing(tr.easing || 'linear', prog));
       if (tr.property === 'x') obj.transform.x = v;
       else if (tr.property === 'y') obj.transform.y = v;
       else if (tr.property === 'scaleX') obj.transform.scaleX = v;
       else if (tr.property === 'scaleY') obj.transform.scaleY = v;
-      else if (tr.property === 'rotation') obj.transform.rotation = v;
+      else if (tr.property === 'rotation' || tr.property === 'rz') obj.transform.rotation = v;
       else if (tr.property === 'opacity') obj.opacity = Math.max(0, Math.min(1, v));
     }
   }
@@ -1526,11 +1582,13 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     lightSprite.visible = false;
     var singleLightCanvas = document.createElement('canvas');
     var fxGraphics = new PIXI.Graphics();
+    var particleSpriteContainer = new PIXI.Container();
     var transitionGraphics = new PIXI.Graphics();
     world.addChild(bgRect);
     world.addChild(sceneRoot);
     world.addChild(lightSprite);
     world.addChild(fxGraphics);
+    world.addChild(particleSpriteContainer);
     world.addChild(transitionGraphics);
     app.stage.addChild(world);
 
@@ -1726,6 +1784,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         timerAcc: new Map(),
         runtimeTimers: new Map(),
         tweenStates: new Map(),
+        sequenceStates: new Map(),
         pendingWaits: [],
         clickedObjectIds: [],
         hoveredObjectId: null,
@@ -3482,17 +3541,20 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     }
 
     function emitBurstFromConfig(sim, x, y, cfg, count) {
-      if (sim.emitterParticles.length >= 480) return;
+      var capLimit = Math.min(2400, Math.max(120, (cfg.maxParticles || 120) * 4));
+      if (sim.emitterParticles.length >= 2400) return;
       var angB = ((cfg.angleDeg || 0) * Math.PI) / 180;
       var sprR = ((cfg.spreadDeg || 360) * Math.PI) / 180;
-      var sMin = Math.min(cfg.speedMin || 40, cfg.speedMax || 120);
-      var sMax = Math.max(cfg.speedMin || 40, cfg.speedMax || 120);
+      var sMin = Math.min(cfg.speedMin !== undefined ? cfg.speedMin : 40, cfg.speedMax !== undefined ? cfg.speedMax : 120);
+      var sMax = Math.max(cfg.speedMin !== undefined ? cfg.speedMin : 40, cfg.speedMax !== undefined ? cfg.speedMax : 120);
       var ox = x + (cfg.offsetX || 0);
       var oy = y + (cfg.offsetY || 0);
       var eShape = cfg.emitterShape || 'point';
       var eRad = Math.max(0, cfg.emitterRadius !== undefined ? cfg.emitterRadius : 18);
       var pShape = cfg.particleShape || ((cfg.preset === 'liquid' || cfg.preset === 'waterfall') ? 'liquid' : (cfg.preset === 'ripple' ? 'ring' : 'circle'));
-      for (var i = 0; i < count; i++) {
+      var rMin = cfg.rotInitialMin !== undefined ? cfg.rotInitialMin : 0;
+      var rMax = cfg.rotInitialMax !== undefined ? cfg.rotInitialMax : 360;
+      for (var i = 0; i < count && sim.emitterParticles.length < capLimit; i++) {
         var a = angB + (Math.random() - 0.5) * sprR;
         var s = sMin + Math.random() * (sMax - sMin);
         var sxO = 0, syO = 0;
@@ -3506,21 +3568,28 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         } else if (eShape === 'box') {
           sxO = (Math.random() - 0.5) * eRad * 2;
           syO = (Math.random() - 0.5) * eRad * 2;
+        } else if (eShape === 'line') {
+          sxO = (Math.random() - 0.5) * eRad * 2;
         }
         sim.emitterParticles.push({
-          x: ox + sxO, y: oy + syO, vx: Math.cos(a) * s, vy: Math.sin(a) * s, gravity: cfg.gravity || 0,
+          x: ox + sxO, y: oy + syO, vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+          gravity: cfg.gravity || 0, gravityX: cfg.gravityX || 0,
           drag: Math.max(0, cfg.drag || 0),
           turbulence: Math.max(0, cfg.turbulence || 0),
           particleShape: pShape,
-          sizeCurve: cfg.sizeCurve,
-          alphaCurve: cfg.alphaCurve,
-          speedCurve: cfg.speedCurve,
+          sizeCurve: cfg.sizeCurve, alphaCurve: cfg.alphaCurve, speedCurve: cfg.speedCurve,
           sizeStart: cfg.sizeStart || 5, sizeEnd: cfg.sizeEnd !== undefined ? cfg.sizeEnd : 1,
-          colorStart: cfg.colorStart || '#fde047', colorEnd: cfg.colorEnd || '#ef4444',
+          colorStart: cfg.colorStart || '#fde047', colorMid: cfg.colorMid, colorEnd: cfg.colorEnd || '#ef4444',
           alpha: cfg.alphaStart !== undefined ? cfg.alphaStart : (cfg.blendAlpha !== undefined ? cfg.blendAlpha : 0.9),
           alphaEnd: cfg.alphaEnd !== undefined ? cfg.alphaEnd : 0,
+          rotationDeg: rMin + Math.random() * (rMax - rMin),
+          rotationSpeed: cfg.rotationSpeed || 0,
+          textureAssetId: cfg.textureAssetId || null,
+          cols: Math.max(1, cfg.cols || 1),
+          rows: Math.max(1, cfg.rows || 1),
+          spritesheetFps: Math.max(1, cfg.spritesheetFps || 12),
           additive: Boolean(cfg.additive),
-          age: 0, maxAge: Math.max(0.08, (cfg.lifetime || 0.6) * (0.85 + Math.random() * 0.3))
+          age: 0, maxAge: Math.max(0.05, (cfg.lifetime || 0.6) * (0.85 + Math.random() * 0.3))
         });
       }
     }
@@ -5020,12 +5089,21 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         });
         emList.forEach(function (em, idx) {
           if (!isWorldVisible2D(obj, objMap)) return;
+          var ageK = 'em_age:' + obj.id + ':' + idx;
+          var emAge = (sim.runtimeTimers.get(ageK) || 0) + dt;
+          sim.runtimeTimers.set(ageK, emAge);
+          if ((em.emitDelay || 0) > 0 && emAge < em.emitDelay) return;
+          var wtEm = obj.parentId ? getWorldTransform2D(obj, objMap) : obj.transform;
+          var bK = 'em_burst:' + obj.id + ':' + idx;
+          if ((em.burstCount || 0) > 0 && !sim.runtimeTimers.has(bK)) {
+            sim.runtimeTimers.set(bK, 1);
+            emitBurstFromConfig(sim, wtEm.x, wtEm.y, em, Math.min(300, Math.round(em.burstCount)));
+          }
           var ek = 'em:' + obj.id + ':' + idx;
           var eAcc = (sim.runtimeTimers.get(ek) || 0) + dt * Math.max(0.5, em.rate || 20);
           var eCnt = Math.floor(eAcc); sim.runtimeTimers.set(ek, eAcc - eCnt);
           if (eCnt > 0) {
-            var wtEm = obj.parentId ? getWorldTransform2D(obj, objMap) : obj.transform;
-            emitBurstFromConfig(sim, wtEm.x, wtEm.y, em, Math.min(12, eCnt));
+            emitBurstFromConfig(sim, wtEm.x, wtEm.y, em, Math.min(64, eCnt));
           }
         });
       });
@@ -5035,6 +5113,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
           pt.age += dt; if (pt.age >= pt.maxAge) return false;
           var etP = Math.min(1, pt.age / Math.max(0.05, pt.maxAge));
           pt.vy += pt.gravity * dt;
+          if (pt.gravityX) pt.vx += pt.gravityX * dt;
           if (pt.drag > 0) {
             var dp = Math.max(0, 1 - pt.drag * dt);
             pt.vx *= dp; pt.vy *= dp;
@@ -5044,10 +5123,95 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
           }
           var spScale = pt.speedCurve && pt.speedCurve.length >= 2 ? sampleVfxCurve2D(pt.speedCurve, etP, 1, 1) : 1;
           pt.x += pt.vx * spScale * dt; pt.y += pt.vy * spScale * dt;
+          if (pt.rotationSpeed) pt.rotationDeg = (pt.rotationDeg || 0) + pt.rotationSpeed * dt;
           return true;
         });
       }
 
+      // Secuenciador de Escena 2D (Curvas multi-keyframe, Carrusel, Riel, Cortes, Sacudida, VFX)
+      var seqCamPose2d = null;
+      var seqShake2d = { x: 0, y: 0 };
+      if (sim.scene.sequences && sim.scene.sequences.length > 0) {
+        sim.scene.sequences.forEach(function (seq) {
+          var ps = sim.sequenceStates.get(seq.id);
+          if (!ps) { ps = { elapsed: 0, playing: Boolean(seq.autoPlay), lastEvalTime: 0 }; sim.sequenceStates.set(seq.id, ps); }
+          if (!ps.playing) return;
+          ps.elapsed += dt;
+          var durS = Math.max(0.1, seq.duration || 4);
+          var tSec = ps.elapsed;
+          if (seq.pingPong) {
+            var cycS = Math.floor(ps.elapsed / durS), frS = ps.elapsed - cycS * durS;
+            if (!seq.loop && cycS >= 2) { tSec = 0; ps.playing = false; }
+            else tSec = cycS % 2 === 1 ? durS - frS : frS;
+          } else if (seq.loop) { tSec = ps.elapsed % durS; }
+          else if (ps.elapsed >= durS) { tSec = durS; ps.playing = false; }
+          (seq.tracks || []).forEach(function (tr) {
+            if (!tr.enabled || tr.muted) return;
+            if (tr.kind === 'transform' && tr.targetObjectId && tr.property && tr.keyframes && tr.keyframes.length > 0) {
+              var tgtO = objMap.get(tr.targetObjectId);
+              if (!tgtO) return;
+              var valS = evalKeyframeCurve2D(tr.keyframes, tSec, 0);
+              if (tr.property === 'x') tgtO.transform.x = valS;
+              else if (tr.property === 'y') tgtO.transform.y = valS;
+              else if (tr.property === 'rotation' || tr.property === 'rz') tgtO.transform.rotation = valS;
+              else if (tr.property === 'scaleX') tgtO.transform.scaleX = valS;
+              else if (tr.property === 'scaleY') tgtO.transform.scaleY = valS;
+              else if (tr.property === 'opacity') tgtO.opacity = Math.max(0, Math.min(1, valS));
+            } else if (tr.kind === 'camera_carousel' && tr.carousel) {
+              var progC = (tr.keyframes && tr.keyframes.length >= 2) ? Math.max(0, Math.min(1, evalKeyframeCurve2D(tr.keyframes, tSec, tSec / durS))) : Math.max(0, Math.min(1, tSec / durS));
+              var pvO = tr.carousel.pivotObjectId ? objMap.get(tr.carousel.pivotObjectId) : null;
+              var pxC = pvO ? pvO.transform.x : tr.carousel.pivotX;
+              var pyC = pvO ? pvO.transform.y : tr.carousel.pivotY;
+              var angC = ((tr.carousel.startAngleDeg + tr.carousel.sweepDeg * progC) * Math.PI) / 180;
+              var radC = Math.max(10, tr.carousel.radius * (Math.abs(tr.carousel.radius) < 50 ? 35 : 1));
+              seqCamPose2d = { x: pxC + Math.sin(angC) * radC, y: pyC + Math.cos(angC) * radC * 0.55, zoom2d: tr.carousel.zoom2d };
+            } else if (tr.kind === 'camera_rail' && tr.rail && tr.rail.points && tr.rail.points.length >= 1) {
+              var progR = (tr.keyframes && tr.keyframes.length >= 2) ? Math.max(0, Math.min(1, evalKeyframeCurve2D(tr.keyframes, tSec, tSec / durS))) : Math.max(0, Math.min(1, tSec / durS));
+              var rPts = tr.rail.points;
+              var idxR = Math.min(rPts.length - 1, Math.floor(progR * Math.max(1, rPts.length - 1)));
+              var nxtR = Math.min(rPts.length - 1, idxR + 1);
+              var segT = (progR * Math.max(1, rPts.length - 1)) - idxR;
+              var rxP = rPts[idxR].x + (rPts[nxtR].x - rPts[idxR].x) * segT;
+              var ryP = rPts[idxR].y + (rPts[nxtR].y - rPts[idxR].y) * segT;
+              if (tr.rail.driveTargetObjectId) {
+                var drvO = objMap.get(tr.rail.driveTargetObjectId);
+                if (drvO) { drvO.transform.x = rxP; drvO.transform.y = ryP; }
+              } else {
+                seqCamPose2d = { x: rxP, y: ryP, zoom2d: tr.rail.zoom2d };
+              }
+            } else if (tr.kind === 'camera_cut' && tr.cuts) {
+              var clipC = tr.cuts.find(function (c) { return tSec >= c.startTime && tSec <= c.endTime; });
+              if (clipC && clipC.cameraObjectId) {
+                var cutTgt = objMap.get(clipC.cameraObjectId);
+                if (cutTgt) seqCamPose2d = { x: cutTgt.transform.x, y: cutTgt.transform.y, zoom2d: clipC.zoomOverride };
+              }
+            } else if (tr.kind === 'camera_shake') {
+              var ampS = (tr.keyframes && tr.keyframes.length > 0) ? evalKeyframeCurve2D(tr.keyframes, tSec, 0) : 0.25;
+              var frqS = Math.max(1, tr.shakeFrequency || 14);
+              seqShake2d.x += Math.sin(tSec * frqS * 1.73) * ampS * 24;
+              seqShake2d.y += Math.cos(tSec * frqS * 2.11) * ampS * 18;
+            } else if (tr.kind === 'vfx_burst' && tr.targetObjectId && tr.keyframes) {
+              var vTgt = objMap.get(tr.targetObjectId);
+              if (vTgt && vTgt.particleEmitter) {
+                tr.keyframes.forEach(function (kf) {
+                  var crossed = ps.lastEvalTime <= tSec ? (kf.time > ps.lastEvalTime && kf.time <= tSec) : (kf.time <= tSec);
+                  if (crossed) emitBurstFromConfig(sim, vTgt.transform.x, vTgt.transform.y, vTgt.particleEmitter, Math.max(1, Math.round(kf.value || tr.burstCount || 24)));
+                });
+              }
+            }
+          });
+          ps.lastEvalTime = tSec;
+        });
+      }
+
+      if (seqCamPose2d) {
+        if (seqCamPose2d.zoom2d && seqCamPose2d.zoom2d > 0) {
+          if (!sim.scene.cameraConfig) sim.scene.cameraConfig = {};
+          sim.scene.cameraConfig.zoom2d = seqCamPose2d.zoom2d;
+        }
+        sim.cameraPos.x = seqCamPose2d.x - stageW * 0.5 + seqShake2d.x;
+        sim.cameraPos.y = seqCamPose2d.y - stageH * 0.5 + seqShake2d.y;
+      } else {
       var camCfg = sim.scene.cameraConfig;
       var camZoom = resolveZoom2DExport(camCfg);
       var viewW = stageW / camZoom;
@@ -5111,6 +5275,9 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
           var px = (o.components || []).find(function (c) { return c.enabled && c.type === 'juice.parallax_layer'; });
           if (px) { o.transform.x += dCX * (1 - Number(px.config.factorX !== undefined ? px.config.factorX : 0.4)); o.transform.y += dCY * (1 - Number(px.config.factorY !== undefined ? px.config.factorY : 0.15)); }
         });
+      }
+      sim.cameraPos.x += seqShake2d.x;
+      sim.cameraPos.y += seqShake2d.y;
       }
     }
 
@@ -5262,12 +5429,36 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         }
         return true;
       });
+      var oldPtSprites = particleSpriteContainer.removeChildren();
+      oldPtSprites.forEach(function (ch) { ch.destroy({ children: true, texture: false, textureSource: false }); });
+      particleSpriteContainer.scale.set(renderZoom2d, renderZoom2d);
+      particleSpriteContainer.position.set(-sim.cameraPos.x * renderZoom2d, -sim.cameraPos.y * renderZoom2d);
       sim.emitterParticles.forEach(function (pt) {
         var et = Math.min(1, pt.age / Math.max(0.05, pt.maxAge));
         var aEnd = pt.alphaEnd !== undefined ? pt.alphaEnd : 0;
         var curAlpha = Math.max(0, Math.min(1, sampleVfxCurve2D(pt.alphaCurve, et, pt.alpha, aEnd)));
         var curSz = Math.max(1, sampleVfxCurve2D(pt.sizeCurve, et, pt.sizeStart, pt.sizeEnd));
-        var col = parseColor(et < 0.5 ? pt.colorStart : pt.colorEnd, 0xf97316);
+        var col = interpolateHexColor2D(pt.colorStart, pt.colorMid, pt.colorEnd, et);
+        var tex = pt.textureAssetId ? textures.get(pt.textureAssetId) : null;
+        if (tex) {
+          var pCols = Math.max(1, pt.cols || 1), pRows = Math.max(1, pt.rows || 1), pTot = pCols * pRows;
+          var drawT = tex;
+          if (pTot > 1) {
+            var pIdx = Math.floor(pt.age * Math.max(1, pt.spritesheetFps || 12)) % pTot;
+            drawT = sliceSubTexture(tex, pIdx % pCols, Math.floor(pIdx / pCols), pCols, pRows);
+          }
+          var pSpr = new PIXI.Sprite(drawT);
+          pSpr.anchor.set(0.5, 0.5);
+          pSpr.position.set(pt.x, pt.y);
+          pSpr.width = Math.max(2, curSz * 2.5);
+          pSpr.height = Math.max(2, curSz * 2.5);
+          pSpr.rotation = ((pt.rotationDeg || 0) * Math.PI) / 180;
+          pSpr.tint = col;
+          pSpr.alpha = curAlpha;
+          if (pt.additive) pSpr.blendMode = 'add';
+          particleSpriteContainer.addChild(pSpr);
+          return;
+        }
         var px = pt.x - sim.cameraPos.x;
         var py = pt.y - sim.cameraPos.y;
         if (pt.particleShape === 'ring') {
@@ -5276,6 +5467,11 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         } else if (pt.particleShape === 'liquid') {
           fxGraphics.ellipse(px, py, curSz * 0.72, curSz * 1.45);
           fxGraphics.fill({ color: col, alpha: curAlpha });
+        } else if (pt.particleShape === 'spark') {
+          var len = curSz * 2.2, ang = Math.atan2(pt.vy, pt.vx);
+          fxGraphics.moveTo(px - Math.cos(ang) * len * 0.5, py - Math.sin(ang) * len * 0.5);
+          fxGraphics.lineTo(px + Math.cos(ang) * len * 0.5, py + Math.sin(ang) * len * 0.5);
+          fxGraphics.stroke({ width: Math.max(1.5, curSz * 0.55), color: col, alpha: curAlpha });
         } else {
           fxGraphics.circle(px, py, curSz);
           fxGraphics.fill({ color: col, alpha: curAlpha });

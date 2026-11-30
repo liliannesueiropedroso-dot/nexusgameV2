@@ -531,8 +531,9 @@ export type ParticlePresetId =
   | 'waterfall'
   | 'ripple';
 
-export type ParticleEmitterShape = 'point' | 'sphere' | 'ring' | 'cone' | 'box';
+export type ParticleEmitterShape = 'point' | 'sphere' | 'ring' | 'cone' | 'box' | 'line';
 export type ParticleRenderShape = 'circle' | 'spark' | 'smoke' | 'ring' | 'liquid';
+export type ParticleRenderOrientation = 'billboard' | 'horizontal' | 'vertical' | 'velocity';
 
 export interface ParticleEmitterLayer {
   id: string;
@@ -546,15 +547,19 @@ export interface ParticleEmitterLayer {
   angleDeg: number;
   spreadDeg: number;
   gravity: number;
+  gravityX?: number;
   sizeStart: number;
   sizeEnd: number;
   lifetime: number;
   colorStart: string;
+  colorMid?: string;
   colorEnd: string;
   blendAlpha: number;
   alphaStart?: number;
   alphaEnd?: number;
   rotationSpeed?: number;
+  rotInitialMin?: number;
+  rotInitialMax?: number;
   textureAssetId?: string | null;
   cols?: number;
   rows?: number;
@@ -562,9 +567,12 @@ export interface ParticleEmitterLayer {
   additive?: boolean;
   emitterShape?: ParticleEmitterShape;
   particleShape?: ParticleRenderShape;
+  renderOrientation?: ParticleRenderOrientation;
   emitterRadius?: number;
   drag?: number;
   turbulence?: number;
+  burstCount?: number;
+  emitDelay?: number;
   speedCurve?: number[];
   sizeCurve?: number[];
   alphaCurve?: number[];
@@ -582,15 +590,19 @@ export interface ParticleEmitterConfig {
   angleDeg: number; // -90 = arriba
   spreadDeg: number; // 0..360
   gravity: number;
+  gravityX?: number;
   sizeStart: number;
   sizeEnd: number;
   lifetime: number; // segundos
   colorStart: string;
+  colorMid?: string;
   colorEnd: string;
   blendAlpha: number; // 0..1
   alphaStart?: number; // 0..1
   alphaEnd?: number; // 0..1
   rotationSpeed?: number; // deg/s
+  rotInitialMin?: number;
+  rotInitialMax?: number;
   textureAssetId?: string | null;
   cols?: number;
   rows?: number;
@@ -598,9 +610,12 @@ export interface ParticleEmitterConfig {
   additive?: boolean;
   emitterShape?: ParticleEmitterShape;
   particleShape?: ParticleRenderShape;
+  renderOrientation?: ParticleRenderOrientation;
   emitterRadius?: number;
   drag?: number;
   turbulence?: number;
+  burstCount?: number;
+  emitDelay?: number;
   speedCurve?: number[];
   sizeCurve?: number[];
   alphaCurve?: number[];
@@ -622,6 +637,16 @@ export type TweenProperty =
   | 'opacity'
   | 'fov';
 export type TweenEasing = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut' | 'bounce';
+export type KeyframeInterpolation = 'linear' | 'smooth' | 'bezier' | 'step';
+
+export interface KeyframePoint {
+  id: string;
+  time: number;
+  value: number;
+  interpolation?: KeyframeInterpolation;
+  inTangent?: number;
+  outTangent?: number;
+}
 
 export interface TweenKeyframeTrack {
   id: string;
@@ -635,6 +660,93 @@ export interface TweenKeyframeTrack {
   loop: boolean;
   pingPong: boolean;
   autoPlay: boolean;
+  /** Fotogramas clave multi-punto opcionales con curvas Bezier/Smooth/Step */
+  keyframes?: KeyframePoint[];
+}
+
+export type SequenceTrackKind =
+  | 'transform'
+  | 'camera_carousel'
+  | 'camera_rail'
+  | 'camera_cut'
+  | 'camera_shake'
+  | 'vfx_burst';
+
+export interface SequenceCameraCutClip {
+  id: string;
+  name?: string;
+  startTime: number;
+  endTime: number;
+  cameraObjectId: string | null;
+  blendDuration?: number;
+  fovOverride?: number;
+  zoomOverride?: number;
+}
+
+export interface SequenceRigPoint {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  lookAtX?: number;
+  lookAtY?: number;
+  lookAtZ?: number;
+  fov?: number;
+  roll?: number;
+}
+
+export interface SequenceCarouselConfig {
+  pivotObjectId?: string | null;
+  pivotX: number;
+  pivotY: number;
+  pivotZ: number;
+  radius: number;
+  height: number;
+  startAngleDeg: number;
+  sweepDeg: number;
+  tiltDeg?: number;
+  fov?: number;
+  zoom2d?: number;
+}
+
+export interface SequenceRailConfig {
+  splineId?: string | null;
+  points?: SequenceRigPoint[];
+  closed?: boolean;
+  lookAtObjectId?: string | null;
+  lookAtOffsetY?: number;
+  followTangent?: boolean;
+  fov?: number;
+  zoom2d?: number;
+  driveTargetObjectId?: string | null;
+}
+
+export interface SceneSequenceTrack {
+  id: string;
+  name: string;
+  kind: SequenceTrackKind;
+  enabled: boolean;
+  muted?: boolean;
+  color?: string;
+  targetObjectId?: string | null;
+  property?: TweenProperty;
+  keyframes?: KeyframePoint[];
+  carousel?: SequenceCarouselConfig;
+  rail?: SequenceRailConfig;
+  cuts?: SequenceCameraCutClip[];
+  shakeFrequency?: number;
+  burstCount?: number;
+}
+
+export interface SceneSequence {
+  id: string;
+  name: string;
+  duration: number;
+  fps?: number;
+  loop: boolean;
+  pingPong?: boolean;
+  autoPlay: boolean;
+  tracks: SceneSequenceTrack[];
 }
 
 export type TileCollisionKind = 'solid' | 'none' | 'one_way' | 'damage';
@@ -1407,6 +1519,7 @@ export interface SceneData {
   scriptIds?: string[];
   navMesh?: NavMeshData | null;
   splines3d?: SplinePathData[];
+  sequences?: SceneSequence[];
   activeCameraId?: string | null;
   objects: GameObjectData[];
   mechanics?: GameMechanic[];

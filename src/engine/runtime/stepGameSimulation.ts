@@ -3,6 +3,12 @@ import { compileRuntimePlugins, type CompiledRuntimePlugin } from '../../plugins
 import { createId } from '../../utils/id';
 import { getWorldTransform, stageDeltaToParentLocal } from '../core/math';
 import { stepSmartCamera2D } from '../camera/smartCamera2d';
+import {
+  evaluateSequenceAtTime,
+  normalizeSequenceTime,
+  type SequencePlaybackState,
+  type SequencerCameraPose,
+} from '../animation/sequencer';
 import { buildGridNav2D, findPath2D, hasLineOfSight2D, type GridNav2D } from '../ai2d/gridPathfinding2d';
 import {
   resolvePlatformerConfig,
@@ -164,6 +170,7 @@ export interface SimulationState {
   flashTimers: Map<string, { color: string; remaining: number }>;
   visualSquash: Map<string, { sx: number; sy: number }>;
   tweenStates: Map<string, { elapsed: number; playing: boolean }>;
+  sequenceStates?: Map<string, SequencePlaybackState>;
   shakeTimeRemaining: number;
   shakeIntensity: number;
   runtimeLogs: string[];
@@ -634,6 +641,7 @@ export function createSimulationState(
     flashTimers: new Map(),
     visualSquash: new Map(),
     tweenStates: new Map(),
+    sequenceStates: new Map(),
     shakeTimeRemaining: 0,
     shakeIntensity: 0,
     runtimeLogs,
@@ -3473,24 +3481,93 @@ export function stepSimulation(
   // 7. Partículas continuas de emisores
   stepEmitterParticles(state, dt);
 
-  // 8. Cámara inteligente 2D (Fija, Seguimiento, Lateral, Isométrica, Deadzone, Room Snap + Mundo expandible)
-  const camStep = stepSmartCamera2D({
-    camCfg: state.scene.cameraConfig,
-    stage: state.stage,
-    objects,
-    bodies: state.bodies,
-    cameraPos: state.cameraPos,
-    cameraFollowOverrideId: state.cameraFollowOverrideId,
-  });
-  state.cameraPos.x = camStep.nextX;
-  state.cameraPos.y = camStep.nextY;
+  // 7.5. Secuenciador de Escena 2D (Curvas multi-keyframe, Carrusel/Riel de Cámara, Cortes, Sacudida, VFX)
+  let seqCameraPose: SequencerCameraPose | null = null;
+  let seqShake2D = { x: 0, y: 0 };
+  if (state.scene.sequences && state.scene.sequences.length > 0) {
+    if (!state.sequenceStates) state.sequenceStates = new Map();
+    const resolvePos2D = (id: string) => {
+      const tgt = objectMap.get(id);
+      if (!tgt) return null;
+      const wt = tgt.parentId ? getWorldTransform(tgt, objectMap) : tgt.transform;
+      return { x: wt.x, y: wt.y, z: 0 };
+    };
+    for (const seq of state.scene.sequences) {
+      let ps = state.sequenceStates.get(seq.id);
+      if (!ps) {
+        ps = { sequenceId: seq.id, elapsed: 0, playing: Boolean(seq.autoPlay), lastEvalTime: 0 };
+        state.sequenceStates.set(seq.id, ps);
+      }
+      if (!ps.playing) continue;
+      ps.elapsed += dt;
+      const norm = normalizeSequenceTime(seq, ps.elapsed);
+      if (norm.finished) {
+        ps.playing = false;
+      }
+      const out = evaluateSequenceAtTime(seq, state.scene, norm.timeSec, resolvePos2D, ps.lastEvalTime);
+      ps.lastEvalTime = norm.timeSec;
+      for (const [objId, patch] of out.objectOverrides.entries()) {
+        const tgt = objectMap.get(objId);
+        if (!tgt) continue;
+        if (patch.x !== undefined) tgt.transform.x = patch.x;
+        if (patch.y !== undefined) tgt.transform.y = patch.y;
+        if (patch.rotation !== undefined) tgt.transform.rotation = patch.rotation;
+        else if (patch.rz !== undefined) tgt.transform.rotation = patch.rz;
+        if (patch.scaleX !== undefined) tgt.transform.scaleX = patch.scaleX;
+        if (patch.scaleY !== undefined) tgt.transform.scaleY = patch.scaleY;
+        if (patch.opacity !== undefined) tgt.opacity = Math.max(0, Math.min(1, patch.opacity));
+      }
+      for (const vfx of out.triggeredVfxObjectIds) {
+        const tgt = objectMap.get(vfx.objectId);
+        if (tgt && tgt.particleEmitter) {
+          const wt = tgt.parentId ? getWorldTransform(tgt, objectMap) : tgt.transform;
+          emitParticlesFromConfig(state, wt.x, wt.y, tgt.particleEmitter, vfx.count);
+        }
+      }
+      if (out.cameraPose) {
+        seqCameraPose = out.cameraPose;
+      }
+      seqShake2D.x += out.shakeOffset.x * 24;
+      seqShake2D.y += out.shakeOffset.y * 24;
+    }
+  }
 
-  if (camStep.deltaX !== 0 || camStep.deltaY !== 0) {
-    for (const obj of objects) {
-      const px = obj.components.find((c) => c.enabled && c.type === 'juice.parallax_layer');
-      if (px) {
-        obj.transform.x += camStep.deltaX * (1 - Number(px.config.factorX ?? 0.4));
-        obj.transform.y += camStep.deltaY * (1 - Number(px.config.factorY ?? 0.15));
+  // 8. Cámara inteligente 2D (Fija, Seguimiento, Lateral, Isométrica, Deadzone, Room Snap + Mundo expandible)
+  if (seqCameraPose) {
+    if (seqCameraPose.zoom2d && seqCameraPose.zoom2d > 0) {
+      if (!state.scene.cameraConfig) state.scene.cameraConfig = {};
+      state.scene.cameraConfig.zoom2d = seqCameraPose.zoom2d;
+    }
+    if (seqCameraPose.activeCameraId) {
+      const cutObj = objectMap.get(seqCameraPose.activeCameraId);
+      if (cutObj) {
+        const wt = cutObj.parentId ? getWorldTransform(cutObj, objectMap) : cutObj.transform;
+        state.cameraPos.x = wt.x - state.stage.width * 0.5 + seqShake2D.x;
+        state.cameraPos.y = wt.y - state.stage.height * 0.5 + seqShake2D.y;
+      }
+    } else {
+      state.cameraPos.x = seqCameraPose.posX - state.stage.width * 0.5 + seqShake2D.x;
+      state.cameraPos.y = seqCameraPose.posY - state.stage.height * 0.5 + seqShake2D.y;
+    }
+  } else {
+    const camStep = stepSmartCamera2D({
+      camCfg: state.scene.cameraConfig,
+      stage: state.stage,
+      objects,
+      bodies: state.bodies,
+      cameraPos: state.cameraPos,
+      cameraFollowOverrideId: state.cameraFollowOverrideId,
+    });
+    state.cameraPos.x = camStep.nextX + seqShake2D.x;
+    state.cameraPos.y = camStep.nextY + seqShake2D.y;
+
+    if (camStep.deltaX !== 0 || camStep.deltaY !== 0) {
+      for (const obj of objects) {
+        const px = obj.components.find((c) => c.enabled && c.type === 'juice.parallax_layer');
+        if (px) {
+          obj.transform.x += camStep.deltaX * (1 - Number(px.config.factorX ?? 0.4));
+          obj.transform.y += camStep.deltaY * (1 - Number(px.config.factorY ?? 0.15));
+        }
       }
     }
   }

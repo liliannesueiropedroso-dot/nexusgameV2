@@ -1242,8 +1242,8 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     const scratchScale = new THREE.Vector3();
     const scratchMat = new THREE.Matrix4();
 
-    // GPU Particle buffer (hasta 400 partículas)
-    const MAX_GPU_PARTICLES = 400;
+    // GPU Particle buffer (hasta 2000 partículas)
+    const MAX_GPU_PARTICLES = 2000;
     const pPositions = new Float32Array(MAX_GPU_PARTICLES * 3);
     const pColors = new Float32Array(MAX_GPU_PARTICLES * 3);
     const pGeo = new THREE.BufferGeometry();
@@ -1264,19 +1264,44 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     disposer.trackGeometry(pGeo);
     disposer.trackMaterial(pMat);
 
-    // Pool de Sprites 3D texturizados (para partículas con imagen PNG desde Recursos)
-    const MAX_TEX_PARTICLES = 64;
+    // Pool de Sprites 3D texturizados (para partículas con imagen PNG y spritesheets desde Recursos)
+    const MAX_TEX_PARTICLES = 512;
     const texCache = new Map<string, THREE.Texture>();
-    const getParticleTexture = (assetId: string): THREE.Texture | null => {
-      if (texCache.has(assetId)) return texCache.get(assetId)!;
-      const blob = assetBlobs.get(assetId);
-      if (!blob) return null;
-      const url = URL.createObjectURL(blob);
-      const tex = textureLoader.load(url, () => URL.revokeObjectURL(url));
-      tex.colorSpace = THREE.SRGBColorSpace;
-      texCache.set(assetId, tex);
-      disposer.trackTexture(tex);
-      return tex;
+    const texFrameCache = new Map<string, THREE.Texture>();
+    const getParticleTexture = (
+      assetId: string,
+      cols = 1,
+      rows = 1,
+      frameIdx = 0
+    ): THREE.Texture | null => {
+      let base = texCache.get(assetId);
+      if (!base) {
+        const blob = assetBlobs.get(assetId);
+        if (!blob) return null;
+        const url = URL.createObjectURL(blob);
+        base = textureLoader.load(url, () => URL.revokeObjectURL(url));
+        base.colorSpace = THREE.SRGBColorSpace;
+        texCache.set(assetId, base);
+        disposer.trackTexture(base);
+      }
+      const c = Math.max(1, cols);
+      const r = Math.max(1, rows);
+      if (c === 1 && r === 1) return base;
+      const total = c * r;
+      const f = ((frameIdx % total) + total) % total;
+      const fk = `${assetId}:${c}x${r}:${f}`;
+      const cached = texFrameCache.get(fk);
+      if (cached) return cached;
+      if (!base.image) return base;
+      const cloned = base.clone();
+      cloned.repeat.set(1 / c, 1 / r);
+      const col = f % c;
+      const row = Math.floor(f / c);
+      cloned.offset.set(col / c, 1 - (row + 1) / r);
+      cloned.needsUpdate = true;
+      texFrameCache.set(fk, cloned);
+      disposer.trackTexture(cloned);
+      return cloned;
     };
     const texParticleSprites: THREE.Sprite[] = [];
     for (let i = 0; i < MAX_TEX_PARTICLES; i++) {
@@ -3165,18 +3190,23 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           const lifeFrac = 1 - Math.min(1, pt.age / Math.max(0.01, pt.lifetime));
           if (pt.textureAssetId && texActiveCount < MAX_TEX_PARTICLES) {
             const sp = texParticleSprites[texActiveCount++];
-            const tex = getParticleTexture(pt.textureAssetId);
+            const totalFrames = Math.max(1, (pt.cols || 1) * (pt.rows || 1));
+            const frameIdx =
+              totalFrames > 1
+                ? Math.floor(pt.age * Math.max(1, pt.spritesheetFps || 12)) % totalFrames
+                : 0;
+            const tex = getParticleTexture(pt.textureAssetId, pt.cols || 1, pt.rows || 1, frameIdx);
             const mat = sp.material as THREE.SpriteMaterial;
             if (tex && mat.map !== tex) {
               mat.map = tex;
               mat.needsUpdate = true;
             }
-            mat.color.set(pt.colorStart || '#ffffff');
-            mat.opacity = Math.max(0, Math.min(1, pt.alpha * lifeFrac));
+            mat.color.set(pt.color || pt.colorStart || '#ffffff');
+            mat.opacity = Math.max(0, Math.min(1, pt.alpha));
             mat.blending = pt.additive ? THREE.AdditiveBlending : THREE.NormalBlending;
             mat.rotation = THREE.MathUtils.degToRad(pt.rotationDeg || 0);
             sp.position.set(pt.x, pt.y, pt.z);
-            const s = Math.max(0.08, pt.size * 0.12);
+            const s = Math.max(0.06, pt.size * 0.14);
             sp.scale.set(s, s, s);
             sp.visible = true;
           } else if (activeCount < MAX_GPU_PARTICLES) {
@@ -3184,7 +3214,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             pPositions[base] = pt.x;
             pPositions[base + 1] = pt.y;
             pPositions[base + 2] = pt.z;
-            scratchColor.set(pt.colorStart || '#fbbf24');
+            scratchColor.set(pt.color || pt.colorStart || '#fbbf24');
             pColors[base] = scratchColor.r * lifeFrac;
             pColors[base + 1] = scratchColor.g * lifeFrac;
             pColors[base + 2] = scratchColor.b * lifeFrac;

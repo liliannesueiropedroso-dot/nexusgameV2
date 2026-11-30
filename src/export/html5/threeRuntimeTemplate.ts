@@ -2749,22 +2749,85 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       return fallbackStart + (fallbackEnd - fallbackStart) * clamped;
     }
 
+    function evalKeyframeCurve3D(kfs, timeSec, fallbackVal) {
+      if (!kfs || kfs.length === 0) return fallbackVal;
+      var sorted = kfs.slice().sort(function (a, b) { return a.time - b.time; });
+      if (sorted.length === 1) return sorted[0].value;
+      if (timeSec <= sorted[0].time) return sorted[0].value;
+      var last = sorted[sorted.length - 1];
+      if (timeSec >= last.time) return last.value;
+      for (var i = 0; i < sorted.length - 1; i++) {
+        var k0 = sorted[i], k1 = sorted[i + 1];
+        if (timeSec >= k0.time && timeSec <= k1.time) {
+          var dt = Math.max(0.0001, k1.time - k0.time);
+          var u = Math.max(0, Math.min(1, (timeSec - k0.time) / dt));
+          var mode = k0.interpolation || 'smooth';
+          if (mode === 'step') return k0.value;
+          if (mode === 'linear') return k0.value + (k1.value - k0.value) * u;
+          if (mode === 'bezier') {
+            var prev = sorted[Math.max(0, i - 1)], next = sorted[Math.min(sorted.length - 1, i + 2)];
+            var aM0 = i === 0 ? (k1.value - k0.value) / dt : (k1.value - prev.value) / Math.max(0.0001, k1.time - prev.time);
+            var aM1 = i + 1 === sorted.length - 1 ? (k1.value - k0.value) / dt : (next.value - k0.value) / Math.max(0.0001, next.time - k0.time);
+            var m0 = (k0.outTangent !== undefined ? k0.outTangent : aM0) * dt;
+            var m1 = (k1.inTangent !== undefined ? k1.inTangent : aM1) * dt;
+            var u2 = u * u, u3 = u2 * u;
+            return (2 * u3 - 3 * u2 + 1) * k0.value + (u3 - 2 * u2 + u) * m0 + (-2 * u3 + 3 * u2) * k1.value + (u3 - u2) * m1;
+          }
+          var s = u * u * (3 - 2 * u);
+          return k0.value + (k1.value - k0.value) * s;
+        }
+      }
+      return last.value;
+    }
+
+    function interpolateHexColor3D(cStart, cMid, cEnd, t) {
+      function pRgb(hex) {
+        var c = String(hex || '#ffffff').replace('#', '').trim();
+        var full = c.length === 3 ? c[0] + c[0] + c[1] + c[1] + c[2] + c[2] : (c + 'ffffff').slice(0, 6);
+        var n = parseInt(full, 16);
+        if (!Number.isFinite(n)) return [255, 255, 255];
+        return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+      }
+      var cl = Math.max(0, Math.min(1, t));
+      var aS = cStart, bS = cEnd, u = cl;
+      if (cMid) {
+        if (cl < 0.5) { aS = cStart; bS = cMid; u = cl * 2; }
+        else { aS = cMid; bS = cEnd; u = (cl - 0.5) * 2; }
+      }
+      var p1 = pRgb(aS), p2 = pRgb(bS);
+      var r = Math.round(p1[0] + (p2[0] - p1[0]) * u);
+      var g = Math.round(p1[1] + (p2[1] - p1[1]) * u);
+      var b = Math.round(p1[2] + (p2[2] - p1[2]) * u);
+      return '#' + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
+    }
+
+    function catmull1D3(p0, p1, p2, p3, t) {
+      var t2 = t * t, t3 = t2 * t;
+      return 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+    }
+
     function burstParticles3D(x, y, z, count, cfg) {
       var col = (cfg && cfg.colorStart) || '#fbbf24';
+      var colMid = (cfg && cfg.colorMid) || null;
       var colEnd = (cfg && cfg.colorEnd) || col;
       var sMin = (cfg && cfg.speedMin !== undefined ? cfg.speedMin : 30) * 0.04;
       var sMax = (cfg && cfg.speedMax !== undefined ? cfg.speedMax : 90) * 0.04;
       var sz = Math.max(0.08, (cfg && cfg.sizeStart) || 0.4);
       var szEnd = cfg && cfg.sizeEnd !== undefined ? Math.max(0.02, cfg.sizeEnd) : 0.06;
-      var life = Math.max(0.15, (cfg && cfg.lifetime) || 0.65);
+      var life = Math.max(0.05, (cfg && cfg.lifetime) || 0.65);
       var eShape = (cfg && cfg.emitterShape) || 'point';
       var eRad = Math.max(0, (cfg && cfg.emitterRadius) !== undefined ? cfg.emitterRadius : 0.45);
       var pShape = (cfg && cfg.particleShape) || (cfg && (cfg.preset === 'liquid' || cfg.preset === 'waterfall') ? 'liquid' : cfg && cfg.preset === 'ripple' ? 'ring' : 'circle');
       var aStart = cfg && cfg.alphaStart !== undefined ? cfg.alphaStart : (cfg && cfg.blendAlpha !== undefined ? cfg.blendAlpha : 0.9);
       var aEnd = cfg && cfg.alphaEnd !== undefined ? cfg.alphaEnd : 0;
+      var pCols = Math.max(1, (cfg && cfg.cols) || 1);
+      var pRows = Math.max(1, (cfg && cfg.rows) || 1);
+      var pFps = Math.max(1, (cfg && cfg.spritesheetFps) || 12);
+      var rMin = cfg && cfg.rotInitialMin !== undefined ? cfg.rotInitialMin : 0;
+      var rMax = cfg && cfg.rotInitialMax !== undefined ? cfg.rotInitialMax : 360;
       var texAssetId = cfg && (cfg.assetId || cfg.textureAssetId);
       var customTex = null;
-      if (texAssetId && assetMap.has(texAssetId)) {
+      if (texAssetId && (assetMap.has(texAssetId) || OFFLINE_ASSETS[texAssetId])) {
         customTex = particleTexCache.get(texAssetId) || null;
         if (!customTex) {
           customTex = loadTexture3D(texAssetId);
@@ -2772,21 +2835,33 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           particleTexCache.set(texAssetId, customTex);
         }
       }
-      for (var i = 0; i < count && particles3D.length < 220; i++) {
-        var a = Math.random() * Math.PI * 2;
-        var sp = sMin + Math.random() * Math.max(0.2, sMax - sMin);
+      var spreadRad = (((cfg && cfg.spreadDeg !== undefined ? cfg.spreadDeg : 90) * Math.PI) / 180) * 0.5;
+      var maxCap3 = 2400;
+      for (var i = 0; i < count && particles3D.length < maxCap3; i++) {
+        var phi = Math.random() * Math.PI * 2;
+        var sp = sMin + Math.random() * Math.max(0.15, sMax - sMin);
+        var elev = Math.PI * 0.5 - (Math.random() - 0.5) * Math.min(Math.PI, spreadRad);
+        var horiz = Math.cos(elev) * sp;
         var ox = 0, oy = 0, oz = 0;
         if (eShape === 'ring') { var ra = Math.random() * Math.PI * 2; ox = Math.cos(ra) * eRad; oz = Math.sin(ra) * eRad; }
         else if (eShape === 'sphere') { var sa = Math.random() * Math.PI * 2, sr = Math.sqrt(Math.random()) * eRad; ox = Math.cos(sa) * sr; oy = (Math.random() - 0.5) * sr; oz = Math.sin(sa) * sr; }
         else if (eShape === 'box') { ox = (Math.random() - 0.5) * eRad * 2; oy = (Math.random() - 0.5) * eRad * 2; oz = (Math.random() - 0.5) * eRad * 2; }
+        else if (eShape === 'line') { ox = (Math.random() - 0.5) * eRad * 2; }
         var pm;
         if (customTex) {
+          var instTex = (pCols > 1 || pRows > 1) ? customTex.clone() : customTex;
+          if (pCols > 1 || pRows > 1) {
+            instTex.repeat.set(1 / pCols, 1 / pRows);
+            instTex.offset.set(0, 1 - 1 / pRows);
+            instTex.needsUpdate = true;
+          }
           var spMat = new THREE.SpriteMaterial({
-            map: customTex,
+            map: instTex,
             color: col,
             transparent: true,
             opacity: aStart,
             depthWrite: false,
+            rotation: (rMin + Math.random() * (rMax - rMin)) * DEG2RAD,
             blending: cfg && cfg.additive ? THREE.AdditiveBlending : THREE.NormalBlending
           });
           pm = new THREE.Sprite(spMat);
@@ -2795,11 +2870,18 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           pm = new THREE.Mesh(particleSharedGeo, pMat);
         }
         pm.position.set(x + ox, y + oy, z + oz);
-        pm.scale.set(sz, pShape === 'liquid' ? sz * 1.45 : pShape === 'ring' ? sz * 0.25 : sz, sz);
+        var sScale = customTex ? Math.max(0.08, sz * 0.14) : sz;
+        pm.scale.set(sScale, pShape === 'liquid' && !customTex ? sScale * 1.45 : pShape === 'ring' && !customTex ? sScale * 0.25 : sScale, sScale);
         particleGroup.add(pm);
         particles3D.push({
-          mesh: pm, vx: Math.cos(a) * sp, vy: 1.5 + Math.random() * sp, vz: Math.sin(a) * sp,
-          age: 0, maxAge: life, sizeStart: sz, sizeEnd: szEnd, colorStart: col, colorEnd: colEnd,
+          mesh: pm, isSprite: Boolean(customTex),
+          vx: Math.cos(phi) * horiz, vy: Math.sin(elev) * sp, vz: Math.sin(phi) * horiz,
+          gravity: cfg && cfg.gravity !== undefined ? cfg.gravity * 0.025 : 9.8,
+          gravityX: cfg && cfg.gravityX ? cfg.gravityX * 0.025 : 0,
+          rotationSpeed: (cfg && cfg.rotationSpeed) || 0,
+          cols: pCols, rows: pRows, spritesheetFps: pFps,
+          age: 0, maxAge: life, sizeStart: customTex ? sz * 0.14 : sz, sizeEnd: customTex ? szEnd * 0.14 : szEnd,
+          colorStart: col, colorMid: colMid, colorEnd: colEnd,
           alphaStart: aStart, alphaEnd: aEnd, drag: Math.max(0, (cfg && cfg.drag) || 0),
           turbulence: Math.max(0, (cfg && cfg.turbulence) || 0), particleShape: pShape,
           sizeCurve: cfg && cfg.sizeCurve, alphaCurve: cfg && cfg.alphaCurve, speedCurve: cfg && cfg.speedCurve
@@ -3338,6 +3420,9 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         })(),
         camPos: new THREE.Vector3(0, 7, 13),
         camLook: new THREE.Vector3(0, 1, 0),
+        sequenceStates3D: new Map(),
+        activeSeqCameraPose: null,
+        activeSeqShake: { x: 0, y: 0, z: 0 },
         mpSocket: null,
         mpRemotes: new Map(),
         mpRoomId: (currentScene.multiplayer && currentScene.multiplayer.roomId) || 'sala_global',
@@ -4434,7 +4519,8 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
             ts.elapsed += dt;
             var delay = Math.max(0, tr.delay || 0);
             if (ts.elapsed < delay) return;
-            var dur = Math.max(0.05, tr.duration || 0.5);
+            var kfs = tr.keyframes;
+            var dur = Math.max(0.05, tr.duration || (kfs && kfs.length > 0 ? kfs[kfs.length - 1].time : 0.5));
             var prog = (ts.elapsed - delay) / dur;
             if (tr.pingPong) {
               var cyc = Math.floor(prog), frac = prog - cyc;
@@ -4445,7 +4531,9 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
             } else if (prog >= 1) {
               prog = 1; ts.playing = false;
             }
-            var val = tr.from + (tr.to - tr.from) * evalEasing3D(tr.easing, prog);
+            var val = (kfs && kfs.length >= 2)
+              ? evalKeyframeCurve3D(kfs, prog * dur, tr.from)
+              : (tr.from + (tr.to - tr.from) * evalEasing3D(tr.easing, prog));
             if (tr.property === 'x' || tr.property === 'y' || tr.property === 'z' || tr.property === 'rx' || tr.property === 'ry' || tr.property === 'rz') kfO.t3[tr.property] = val;
             else if (tr.property === 'rotation') kfO.t3.ry = val;
             else if (tr.property === 'scaleX') kfO.t3.sx = val;
@@ -4456,6 +4544,112 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
             trimeshCache.delete(kfO.id);
           });
         });
+
+        activeSim.activeSeqCameraPose = null;
+        activeSim.activeSeqShake = { x: 0, y: 0, z: 0 };
+        if (currentScene.sequences && currentScene.sequences.length > 0) {
+          currentScene.sequences.forEach(function (seq) {
+            var ps = activeSim.sequenceStates3D.get(seq.id);
+            if (!ps) { ps = { elapsed: 0, playing: Boolean(seq.autoPlay), lastEvalTime: 0 }; activeSim.sequenceStates3D.set(seq.id, ps); }
+            if (!ps.playing) return;
+            ps.elapsed += dt;
+            var durS = Math.max(0.1, seq.duration || 4);
+            var tSec = ps.elapsed;
+            if (seq.pingPong) {
+              var cycS = Math.floor(ps.elapsed / durS), frS = ps.elapsed - cycS * durS;
+              if (!seq.loop && cycS >= 2) { tSec = 0; ps.playing = false; }
+              else tSec = cycS % 2 === 1 ? durS - frS : frS;
+            } else if (seq.loop) { tSec = ps.elapsed % durS; }
+            else if (ps.elapsed >= durS) { tSec = durS; ps.playing = false; }
+            (seq.tracks || []).forEach(function (tr) {
+              if (!tr.enabled || tr.muted) return;
+              if (tr.kind === 'transform' && tr.targetObjectId && tr.property && tr.keyframes && tr.keyframes.length > 0) {
+                var tgtO = objs.find(function (x) { return x.id === tr.targetObjectId; });
+                if (!tgtO) return;
+                var valS = evalKeyframeCurve3D(tr.keyframes, tSec, 0);
+                if (tr.property === 'x' || tr.property === 'y' || tr.property === 'z' || tr.property === 'rx' || tr.property === 'ry' || tr.property === 'rz') tgtO.t3[tr.property] = valS;
+                else if (tr.property === 'rotation') tgtO.t3.ry = valS;
+                else if (tr.property === 'scaleX') tgtO.t3.sx = valS;
+                else if (tr.property === 'scaleY') tgtO.t3.sy = valS;
+                else if (tr.property === 'scaleZ') tgtO.t3.sz = valS;
+                else if (tr.property === 'opacity') tgtO.source.opacity = Math.max(0, Math.min(1, valS));
+                else if (tr.property === 'fov' && tgtO.source.camera3d) tgtO.source.camera3d.fov = Math.max(20, Math.min(120, valS));
+                trimeshCache.delete(tgtO.id);
+              } else if (tr.kind === 'camera_carousel' && tr.carousel) {
+                var progC = (tr.keyframes && tr.keyframes.length >= 2) ? Math.max(0, Math.min(1, evalKeyframeCurve3D(tr.keyframes, tSec, tSec / durS))) : Math.max(0, Math.min(1, tSec / durS));
+                var pvO = tr.carousel.pivotObjectId ? objs.find(function (x) { return x.id === tr.carousel.pivotObjectId; }) : null;
+                var pvW = pvO ? getWorldT3(pvO, objs) : { x: tr.carousel.pivotX, y: tr.carousel.pivotY, z: tr.carousel.pivotZ };
+                var angC = (tr.carousel.startAngleDeg + tr.carousel.sweepDeg * progC) * DEG2RAD;
+                var tiltC = (tr.carousel.tiltDeg || 0) * DEG2RAD;
+                var rC = Math.max(0.5, tr.carousel.radius);
+                activeSim.activeSeqCameraPose = {
+                  posX: pvW.x + Math.sin(angC) * rC,
+                  posY: pvW.y + tr.carousel.height + Math.sin(angC) * Math.sin(tiltC) * rC * 0.35,
+                  posZ: pvW.z + Math.cos(angC) * rC,
+                  lookAtX: pvW.x, lookAtY: pvW.y + 0.6, lookAtZ: pvW.z,
+                  fov: tr.carousel.fov
+                };
+              } else if (tr.kind === 'camera_rail' && tr.rail) {
+                var progR = (tr.keyframes && tr.keyframes.length >= 2) ? Math.max(0, Math.min(1, evalKeyframeCurve3D(tr.keyframes, tSec, tSec / durS))) : Math.max(0, Math.min(1, tSec / durS));
+                var rxP = 0, ryP = 4, rzP = 10, txR = 0, tyR = 0, tzR = -1, ptLook = null, ptFov = tr.rail.fov;
+                var spL = tr.rail.splineId && currentScene.splines3d ? currentScene.splines3d.find(function (s) { return s.id === tr.rail.splineId; }) : null;
+                var srcPts = spL && spL.points.length >= 2 ? spL.points.map(function (p) { return { x: p.x, y: p.y + 1.8, z: p.z }; }) : (tr.rail.points || []);
+                if (srcPts.length >= 1) {
+                  var segC = tr.rail.closed ? srcPts.length : Math.max(1, srcPts.length - 1);
+                  var scR = progR * segC;
+                  var segI = Math.min(segC - 1, Math.floor(scR));
+                  var locT = scR - segI;
+                  var gpR = function (idx) { return tr.rail.closed ? srcPts[((idx % srcPts.length) + srcPts.length) % srcPts.length] : srcPts[Math.max(0, Math.min(srcPts.length - 1, idx))]; };
+                  var p0 = gpR(segI - 1), p1 = gpR(segI), p2 = gpR(segI + 1), p3 = gpR(segI + 2);
+                  rxP = catmull1D3(p0.x, p1.x, p2.x, p3.x, locT);
+                  ryP = catmull1D3(p0.y, p1.y, p2.y, p3.y, locT);
+                  rzP = catmull1D3(p0.z, p1.z, p2.z, p3.z, locT);
+                  var nt = Math.min(1, locT + 0.02);
+                  var nx = catmull1D3(p0.x, p1.x, p2.x, p3.x, nt) - rxP, ny = catmull1D3(p0.y, p1.y, p2.y, p3.y, nt) - ryP, nz = catmull1D3(p0.z, p1.z, p2.z, p3.z, nt) - rzP;
+                  var ln = Math.max(0.0001, Math.hypot(nx, ny, nz));
+                  txR = nx / ln; tyR = ny / ln; tzR = nz / ln;
+                  if (p1.fov !== undefined) ptFov = p1.fov;
+                  if (p1.lookAtX !== undefined && p2.lookAtX !== undefined) {
+                    ptLook = { x: p1.lookAtX + (p2.lookAtX - p1.lookAtX) * locT, y: p1.lookAtY + (p2.lookAtY - p1.lookAtY) * locT, z: p1.lookAtZ + (p2.lookAtZ - p1.lookAtZ) * locT };
+                  }
+                }
+                var laObj = tr.rail.lookAtObjectId ? objs.find(function (x) { return x.id === tr.rail.lookAtObjectId; }) : null;
+                var laW = laObj ? getWorldT3(laObj, objs) : null;
+                var lx = laW ? laW.x : (ptLook && !tr.rail.followTangent ? ptLook.x : rxP + txR * 8);
+                var ly = laW ? laW.y + (tr.rail.lookAtOffsetY !== undefined ? tr.rail.lookAtOffsetY : 0.6) : (ptLook && !tr.rail.followTangent ? ptLook.y : ryP + tyR * 8);
+                var lz = laW ? laW.z : (ptLook && !tr.rail.followTangent ? ptLook.z : rzP + tzR * 8);
+                if (tr.rail.driveTargetObjectId) {
+                  var dObj = objs.find(function (x) { return x.id === tr.rail.driveTargetObjectId; });
+                  if (dObj) { dObj.t3.x = rxP; dObj.t3.y = ryP; dObj.t3.z = rzP; dObj.t3.ry = (Math.atan2(lx - rxP, lz - rzP) * 180) / Math.PI; }
+                } else {
+                  activeSim.activeSeqCameraPose = { posX: rxP, posY: ryP, posZ: rzP, lookAtX: lx, lookAtY: ly, lookAtZ: lz, fov: ptFov };
+                }
+              } else if (tr.kind === 'camera_cut' && tr.cuts) {
+                var clipC = tr.cuts.find(function (c) { return tSec >= c.startTime && tSec <= c.endTime; });
+                if (clipC && clipC.cameraObjectId) {
+                  activeSim.cameraState.activeCameraId = clipC.cameraObjectId;
+                  if (clipC.fovOverride !== undefined) activeSim.cameraState.fov = Math.max(20, Math.min(120, clipC.fovOverride));
+                }
+              } else if (tr.kind === 'camera_shake') {
+                var ampS = (tr.keyframes && tr.keyframes.length > 0) ? evalKeyframeCurve3D(tr.keyframes, tSec, 0) : 0.25;
+                var frqS = Math.max(1, tr.shakeFrequency || 14);
+                activeSim.activeSeqShake.x += Math.sin(tSec * frqS * 1.73) * ampS;
+                activeSim.activeSeqShake.y += Math.cos(tSec * frqS * 2.11) * ampS * 0.75;
+                activeSim.activeSeqShake.z += Math.sin(tSec * frqS * 1.37 + 1.2) * ampS * 0.5;
+              } else if (tr.kind === 'vfx_burst' && tr.targetObjectId && tr.keyframes) {
+                var vTgt = objs.find(function (x) { return x.id === tr.targetObjectId; });
+                if (vTgt && vTgt.source.particleEmitter) {
+                  var vw = getWorldT3(vTgt, objs);
+                  tr.keyframes.forEach(function (kf) {
+                    var crossed = ps.lastEvalTime <= tSec ? (kf.time > ps.lastEvalTime && kf.time <= tSec) : (kf.time <= tSec);
+                    if (crossed) burstParticles3D(vw.x, vw.y, vw.z, Math.max(1, Math.round(kf.value || tr.burstCount || 24)), vTgt.source.particleEmitter);
+                  });
+                }
+              }
+            });
+            ps.lastEvalTime = tSec;
+          });
+        }
         for (var ti = activeSim.scriptTweens.length - 1; ti >= 0; ti--) {
           var tw = activeSim.scriptTweens[ti];
           tw.elapsed += dt;
@@ -5738,13 +5932,24 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           }
           var em = o.source.particleEmitter;
           if (em && em.enabled) {
-            var layers = em.layers && em.layers.length > 0 ? em.layers.filter(function (l) { return l.enabled !== false; }) : [em];
+            var layers = [em].concat((em.layers || []).filter(function (l) { return l && l.enabled !== false; }));
             layers.forEach(function (ly, lIdx) {
+              var ageK = 'em3_age:' + o.id + ':' + lIdx;
+              var emAge = (activeSim.mechanicTimers.get(ageK) || 0) + dt;
+              activeSim.mechanicTimers.set(ageK, emAge);
+              if ((ly.emitDelay || 0) > 0 && emAge < ly.emitDelay) return;
+              var mergedLy = Object.assign({}, em, ly, { enabled: true });
+              var ow = getWorldT3(o, objs);
+              var pxE = ow.x + (ly.offsetX || 0) * 0.02, pyE = ow.y + (ly.offsetY || 0) * -0.02;
+              var bK3 = 'em3_burst:' + o.id + ':' + lIdx;
+              if ((ly.burstCount || 0) > 0 && !activeSim.mechanicTimers.has(bK3)) {
+                activeSim.mechanicTimers.set(bK3, 1);
+                burstParticles3D(pxE, pyE, ow.z, Math.min(300, Math.round(ly.burstCount)), mergedLy);
+              }
               var tk = 'em3:' + o.id + ':' + lIdx;
               var acc = (activeSim.mechanicTimers.get(tk) || 0) + dt * Math.max(0.5, ly.rate || 15);
               var cnt = Math.floor(acc); activeSim.mechanicTimers.set(tk, acc - cnt);
-              var ow = getWorldT3(o, objs);
-              if (cnt > 0) burstParticles3D(ow.x + (ly.offsetX || 0) * 0.02, ow.y + (ly.offsetY || 0) * -0.02, ow.z, Math.min(4, cnt), Object.assign({}, em, ly));
+              if (cnt > 0) burstParticles3D(pxE, pyE, ow.z, Math.min(64, cnt), mergedLy);
             });
           }
         });
@@ -5754,7 +5959,8 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           pt.age += dt;
           if (pt.age >= pt.maxAge) { particleGroup.remove(pt.mesh); particles3D.splice(pi, 1); continue; }
           var pRatio = Math.min(1, pt.age / Math.max(0.05, pt.maxAge));
-          pt.vy -= 9.8 * dt;
+          pt.vy -= (pt.gravity !== undefined ? pt.gravity : 9.8) * dt;
+          if (pt.gravityX) pt.vx += pt.gravityX * dt;
           if (pt.drag > 0) {
             var dmp = Math.max(0, 1 - pt.drag * dt);
             pt.vx *= dmp; pt.vy *= dmp; pt.vz *= dmp;
@@ -5769,11 +5975,15 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           pt.mesh.position.y += pt.vy * spdMul * dt;
           pt.mesh.position.z += pt.vz * spdMul * dt;
           var curSz = Math.max(0.02, sampleVfxCurve3D(pt.sizeCurve, pRatio, pt.sizeStart || 0.3, pt.sizeEnd || 0.06));
-          pt.mesh.scale.set(curSz, pt.particleShape === 'liquid' ? curSz * 1.45 : pt.particleShape === 'ring' ? curSz * 0.25 : curSz, curSz);
+          pt.mesh.scale.set(curSz, pt.particleShape === 'liquid' && !pt.isSprite ? curSz * 1.45 : pt.particleShape === 'ring' && !pt.isSprite ? curSz * 0.25 : curSz, curSz);
           if (pt.mesh.material) {
             pt.mesh.material.opacity = Math.max(0, Math.min(1, sampleVfxCurve3D(pt.alphaCurve, pRatio, pt.alphaStart !== undefined ? pt.alphaStart : 0.9, pt.alphaEnd !== undefined ? pt.alphaEnd : 0)));
-            if (pt.colorStart && pt.colorEnd && pt.colorStart !== pt.colorEnd) {
-              pt.mesh.material.color.set(pRatio < 0.5 ? pt.colorStart : pt.colorEnd);
+            pt.mesh.material.color.set(interpolateHexColor3D(pt.colorStart, pt.colorMid, pt.colorEnd, pRatio));
+            if (pt.isSprite && pt.rotationSpeed) pt.mesh.material.rotation += pt.rotationSpeed * DEG2RAD * dt;
+            if (pt.isSprite && pt.mesh.material.map && (pt.cols > 1 || pt.rows > 1)) {
+              var totF = pt.cols * pt.rows;
+              var fIdx = Math.floor(pt.age * pt.spritesheetFps) % totF;
+              pt.mesh.material.map.offset.set((fIdx % pt.cols) / pt.cols, 1 - (Math.floor(fIdx / pt.cols) + 1) / pt.rows);
             }
           }
         }
@@ -5949,7 +6159,16 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         fsmJustPressed.clear();
         var camOwnPos = activeCamObj ? getWorldT3(activeCamObj, objs) : { x: 0, y: 7, z: 13 };
 
-        if (activeSim.cameraBlend && activeSim.cameraBlend.active) {
+        if (activeSim.activeSeqCameraPose) {
+          var scp = activeSim.activeSeqCameraPose;
+          cs.posX = scp.posX + (activeSim.activeSeqShake ? activeSim.activeSeqShake.x : 0);
+          cs.posY = scp.posY + (activeSim.activeSeqShake ? activeSim.activeSeqShake.y : 0);
+          cs.posZ = scp.posZ + (activeSim.activeSeqShake ? activeSim.activeSeqShake.z : 0);
+          cs.lookAtX = scp.lookAtX;
+          cs.lookAtY = scp.lookAtY;
+          cs.lookAtZ = scp.lookAtZ;
+          if (scp.fov !== undefined) cs.fov = Math.max(20, Math.min(120, scp.fov));
+        } else if (activeSim.cameraBlend && activeSim.cameraBlend.active) {
           var cb = activeSim.cameraBlend;
           cb.elapsed += dt;
           var br = Math.min(1, cb.elapsed / cb.duration);

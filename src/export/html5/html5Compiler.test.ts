@@ -300,5 +300,36 @@ test('3D exported runtime parses cleanly and preserves skeleton FSM and sky dome
   assert.ok(runtime3dJs.includes('vLocalDir'));
   assert.ok(runtime3dJs.includes('skyRef.mesh.position.copy(camera.position)'));
   assert.ok(runtime3dJs.includes('Boolean(lt.dayNightEnabled && !lt.skyDomeAssetId)'));
+
+  // Sequencer + Custom PNG multi-layer particles in 3D export
+  assert.ok(runtime3dJs.includes('function evalKeyframeCurve3D'));
+  assert.ok(runtime3dJs.includes('camera_carousel'));
+  assert.ok(runtime3dJs.includes('camera_rail'));
+  assert.ok(runtime3dJs.includes('OFFLINE_ASSETS[texAssetId]'));
 });
+
+test('2D exported runtime parses cleanly and includes Sequencer and PNG particle sprites', async () => {
+  const { project, blobs } = makeTestProject('2d');
+  const res2d = await compileProjectToHtml5Zip(
+    project,
+    blobs,
+    {
+      portal: 'web',
+      scaleMode: 'letterbox',
+      touchControls: false,
+      showFullscreenButton: false,
+      offlineAssets: true,
+    },
+    '/* pixi */'
+  );
+  const zip2d = await JSZip.loadAsync(await res2d.blob.arrayBuffer());
+  const runtime2dJs = await zip2d.file('js/nexus-runtime.js')!.async('string');
+
+  assert.doesNotThrow(() => new Function(runtime2dJs));
+  assert.ok(runtime2dJs.includes('function evalKeyframeCurve2D'));
+  assert.ok(runtime2dJs.includes('camera_carousel'));
+  assert.ok(runtime2dJs.includes('camera_rail'));
+  assert.ok(runtime2dJs.includes('particleSpriteContainer'));
+});
+
 
