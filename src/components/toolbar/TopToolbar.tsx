@@ -18,6 +18,7 @@ import {
   Undo2,
 } from 'lucide-react';
 import type { EditorTool } from '../../engine/core/types';
+import { PWAStatusControls } from '../common/PWAStatusControls';
 
 interface TopToolbarProps {
   projectName: string;
@@ -187,8 +188,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         </button>
       </div>
 
-      {/* Derecha: Vista previa / Detener, Configuración, Exportar */}
+      {/* Derecha: Estado offline / instalar, Vista previa / Detener, Configuración, Exportar */}
       <div className="flex items-center gap-1.5 shrink-0">
+        <PWAStatusControls compact />
         {!isPreviewOpen ? (
           <button
             type="button"

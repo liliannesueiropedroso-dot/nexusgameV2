@@ -94,6 +94,11 @@ import {
   expandTerrainData,
   generateProceduralTerrain,
 } from '../../engine/three3d/terrainSystem';
+import {
+  computeSelectionCentroid3D,
+  resolveMultiTransformTargetIds,
+  translateObjects3DRelative,
+} from '../../engine/three3d/multiTransform';
 import type {
   NexusScriptAsset,
   ProjectAssetMeta,
@@ -116,6 +121,7 @@ interface InspectorPanelProps {
   onImportFiles?: (files: File[]) => Promise<ProjectAssetMeta[] | void>;
   onCreateAsset?: (meta: ProjectAssetMeta, blob: Blob) => Promise<void> | void;
   onOpenVehicleWizard?: () => void;
+  onGroupSelected?: (ids: string[]) => void;
 }
 
 interface SectionProps {
@@ -227,6 +233,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onImportFiles,
   onCreateAsset,
   onOpenVehicleWizard,
+  onGroupSelected,
 }) => {
   const [behaviorToAdd, setBehaviorToAdd] = useState<BehaviorType>('player_platformer');
   const [behaviorCategory, setBehaviorCategory] = useState<BehaviorCategory | 'Todas'>('Todas');
@@ -242,6 +249,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [generatingPbrMaps, setGeneratingPbrMaps] = useState(false);
   const [pbrNotice, setPbrNotice] = useState<string | null>(null);
   const [waterObjToAdd, setWaterObjToAdd] = useState<string>('');
+  const [multiDelta3d, setMultiDelta3d] = useState<{ dx: number; dy: number; dz: number }>({
+    dx: 0,
+    dy: 0,
+    dz: 0,
+  });
 
   const singleObj = selectedObjects.length === 1 ? selectedObjects[0] : null;
   const parentObjForBones = singleObj?.parentId
@@ -1423,18 +1435,112 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   }
 
   if (selectedObjects.length > 1) {
+    const selIds = selectedObjects.map((o) => o.id);
+    const targetIds3d = resolveMultiTransformTargetIds(scene.objects, selIds);
+    const centroid3d =
+      projectMode === '3d' && targetIds3d.length > 0
+        ? computeSelectionCentroid3D(scene.objects, targetIds3d)
+        : null;
+
     return (
-      <div className="flex h-full flex-col bg-[#1a1a1e]">
+      <div className="flex h-full flex-col bg-[#1a1a1e] overflow-y-auto">
         <div className="border-b border-[#2e2e36] bg-[#16161a] px-3 py-2.5 text-xs font-semibold text-zinc-200">
-          Inspector · Selección múltiple
+          Inspector · Selección múltiple ({selectedObjects.length})
         </div>
-        <div className="p-4 text-xs text-zinc-300">
-          <p className="font-medium text-zinc-100">
-            {selectedObjects.length} objetos seleccionados
-          </p>
-          <p className="mt-1.5 text-zinc-400 leading-relaxed">
-            Puedes moverlos juntos en el lienzo, duplicarlos (Ctrl+D) o eliminarlos (Suprimir). Selecciona un único objeto para editar sus campos individuales.
-          </p>
+        <div className="space-y-3 p-3 text-xs text-zinc-300">
+          <div className="rounded border border-[#2d2d37] bg-[#141418] p-2.5 space-y-1.5">
+            <p className="font-medium text-zinc-100">
+              {selectedObjects.length} objetos seleccionados
+            </p>
+            <div className="flex flex-wrap gap-1">
+              {selectedObjects.slice(0, 8).map((so) => (
+                <span
+                  key={so.id}
+                  className="rounded border border-[#343440] bg-[#1e1e26] px-1.5 py-0.5 text-[10px] text-zinc-200"
+                >
+                  {so.name}
+                </span>
+              ))}
+              {selectedObjects.length > 8 && (
+                <span className="rounded border border-[#343440] bg-[#1e1e26] px-1.5 py-0.5 text-[10px] text-zinc-400">
+                  +{selectedObjects.length - 8} más
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-zinc-400 leading-relaxed pt-1">
+              Mueve, rota o escala toda la selección junta desde el gizmo central, duplícala (Ctrl+D) o agrúpala en una carpeta (Ctrl+G).
+            </p>
+          </div>
+
+          {projectMode === '3d' && centroid3d && (
+            <div className="rounded border border-amber-500/30 bg-amber-950/15 p-2.5 space-y-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-amber-200">Pivote Mediano 3D</span>
+                <span className="font-mono text-[10px] text-amber-100/80">
+                  {centroid3d.x.toFixed(2)}, {centroid3d.y.toFixed(2)}, {centroid3d.z.toFixed(2)}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <NumberField
+                  id="multi-dx"
+                  label="ΔX"
+                  badge="ΔX"
+                  badgeColor="bg-red-600/80"
+                  step={0.5}
+                  value={multiDelta3d.dx}
+                  onChange={(dx) => setMultiDelta3d((d) => ({ ...d, dx }))}
+                />
+                <NumberField
+                  id="multi-dy"
+                  label="ΔY"
+                  badge="ΔY"
+                  badgeColor="bg-emerald-600/80"
+                  step={0.5}
+                  value={multiDelta3d.dy}
+                  onChange={(dy) => setMultiDelta3d((d) => ({ ...d, dy }))}
+                />
+                <NumberField
+                  id="multi-dz"
+                  label="ΔZ"
+                  badge="ΔZ"
+                  badgeColor="bg-blue-600/80"
+                  step={0.5}
+                  value={multiDelta3d.dz}
+                  onChange={(dz) => setMultiDelta3d((d) => ({ ...d, dz }))}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (
+                    multiDelta3d.dx === 0 &&
+                    multiDelta3d.dy === 0 &&
+                    multiDelta3d.dz === 0
+                  ) {
+                    return;
+                  }
+                  onUpdateScene((s) => ({
+                    ...s,
+                    objects: translateObjects3DRelative(s.objects, selIds, multiDelta3d),
+                  }));
+                  setMultiDelta3d({ dx: 0, dy: 0, dz: 0 });
+                }}
+                className="w-full rounded bg-amber-600/85 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-500"
+              >
+                Desplazar selección juntos
+              </button>
+            </div>
+          )}
+
+          {onGroupSelected && (
+            <button
+              type="button"
+              onClick={() => onGroupSelected(selIds)}
+              className="w-full rounded border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
+            >
+              Agrupar selección en Carpeta (Ctrl+G)
+            </button>
+          )}
         </div>
       </div>
     );

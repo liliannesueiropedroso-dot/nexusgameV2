@@ -43,26 +43,25 @@ async function blobToDataUrl(blob: Blob, fallbackMimeType?: string): Promise<str
   return `data:${mime};base64,${b64}`;
 }
 
-export async function loadBundledPixiScript(): Promise<string | null> {
+async function loadLocalVendorScript(filename: string): Promise<string | null> {
   if (typeof fetch === 'undefined') return null;
-  try {
-    const res = await fetch('/vendor/pixi.min.js');
-    if (!res.ok) return null;
-    return await res.text();
-  } catch {
-    return null;
+  for (const candidate of [`./vendor/${filename}`, `/vendor/${filename}`]) {
+    try {
+      const res = await fetch(candidate);
+      if (res.ok) return await res.text();
+    } catch {
+      // Probar siguiente ruta local
+    }
   }
+  return null;
+}
+
+export async function loadBundledPixiScript(): Promise<string | null> {
+  return loadLocalVendorScript('pixi.min.js');
 }
 
 export async function loadBundledThreeScript(): Promise<string | null> {
-  if (typeof fetch === 'undefined') return null;
-  try {
-    const res = await fetch('/vendor/three.min.js');
-    if (!res.ok) return null;
-    return await res.text();
-  } catch {
-    return null;
-  }
+  return loadLocalVendorScript('three.min.js');
 }
 
 export async function compileProjectToHtml5Zip(

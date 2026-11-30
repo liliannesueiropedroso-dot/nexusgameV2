@@ -6,6 +6,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import {
   Box,
+  BoxSelect,
   Brush,
   Camera,
   Combine,
@@ -13,6 +14,7 @@ import {
   Droplets,
   Eye,
   Fence,
+  FolderPlus,
   Grid3X3,
   Lightbulb,
   Maximize2,
@@ -26,9 +28,11 @@ import {
   Scissors,
   Sparkles,
   Sprout,
+  Ungroup,
   Wrench,
 } from 'lucide-react';
 import { buildNavMeshFromScene } from '../../engine/ai3d/navmesh';
+import { getDescendantIds } from '../../engine/core/sceneGraph';
 import type {
   EditorTool,
   GameObjectData,
@@ -47,6 +51,13 @@ import {
 import { buildWorldTrimeshData, extractWorldTrimeshFromObject3D } from '../../engine/physics3d/trimeshCollider';
 import { performCsgOperation } from '../../engine/three3d/csgOperations';
 import { buildModularGeometry } from '../../engine/three3d/geometryBuilders';
+import {
+  applyGroupPivotTransformDelta,
+  captureMultiTransformSnapshot,
+  doesBox3IntersectScreenRect,
+  resolveMultiTransformTargetIds,
+  type MultiTransformSnapshot,
+} from '../../engine/three3d/multiTransform';
 import {
   applyTerrainSculptBrush,
   computeDayNightLighting,
@@ -86,6 +97,8 @@ interface ThreeStageViewportProps {
   onPreviewObjectsChange: (objects: GameObjectData[]) => void;
   onCommitObjectsChange: (objects: GameObjectData[]) => void;
   onUpdateScene: (updater: (scene: SceneData) => SceneData) => void;
+  onGroupSelected?: (ids: string[]) => void;
+  onUngroupFolder?: (folderId: string) => void;
   onNotify?: (type: 'info' | 'success' | 'error', text: string) => void;
 }
 
@@ -112,6 +125,7 @@ const _groundHit = new THREE.Vector3();
 
 type ViewportBrushMode =
   | 'gizmo'
+  | 'box_select'
   | 'sculpt_raise'
   | 'sculpt_lower'
   | 'sculpt_smooth'
@@ -215,6 +229,8 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
   onPreviewObjectsChange,
   onCommitObjectsChange,
   onUpdateScene,
+  onGroupSelected,
+  onUngroupFolder,
   onNotify,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -230,10 +246,22 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
   const [paintChannel, setPaintChannel] = useState<0 | 1 | 2 | 3>(0);
   const [activeSplineId, setActiveSplineId] = useState<string | null>(null);
   const [splineWidth, setSplineWidth] = useState<number>(4.5);
+  const [marqueeRect, setMarqueeRect] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
 
   const isDraggingGizmoRef = useRef(false);
   const justFinishedDragRef = useRef(false);
   const faceDragRef = useRef<FaceHandleDragState | null>(null);
+  const marqueeDragRef = useRef<{
+    startX: number;
+    startY: number;
+    additive: boolean;
+    returnToGizmo: boolean;
+  } | null>(null);
 
   // Referencias imperativas de la escena Three.js
   const threeRef = useRef<{
@@ -492,6 +520,57 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
               }
             : o
         );
+        if (commit) latestRef.current.onCommitObjectsChange(nextObjects);
+        else latestRef.current.onPreviewObjectsChange(nextObjects);
+        return;
+      }
+
+      const groupPivotMeta = attached.userData?.nexusGroupPivot as
+        | { snapshot: MultiTransformSnapshot }
+        | undefined;
+      if (groupPivotMeta) {
+        const nextObjects = applyGroupPivotTransformDelta({
+          objects: latestRef.current.scene.objects,
+          snapshot: groupPivotMeta.snapshot,
+          pivotPos: {
+            x: attached.position.x,
+            y: attached.position.y,
+            z: attached.position.z,
+          },
+          pivotQuat: {
+            x: attached.quaternion.x,
+            y: attached.quaternion.y,
+            z: attached.quaternion.z,
+            w: attached.quaternion.w,
+          },
+          pivotScale: {
+            x: Math.max(0.05, attached.scale.x),
+            y: Math.max(0.05, attached.scale.y),
+            z: Math.max(0.05, attached.scale.z),
+          },
+        });
+        const ctx = threeRef.current;
+        if (ctx) {
+          const targetSet = new Set(groupPivotMeta.snapshot.targetIds);
+          for (const nextObj of nextObjects) {
+            if (!targetSet.has(nextObj.id) || !nextObj.transform3d) continue;
+            const node = ctx.objectMap.get(nextObj.id);
+            if (!node) continue;
+            const nt = nextObj.transform3d;
+            node.position.set(nt.x, nt.y, nt.z);
+            node.rotation.set(
+              THREE.MathUtils.degToRad(nt.rx),
+              THREE.MathUtils.degToRad(nt.ry),
+              THREE.MathUtils.degToRad(nt.rz),
+              nextObj.vehicle?.enabled ? 'YXZ' : 'XYZ'
+            );
+            node.scale.set(
+              Math.max(0.05, nt.sx),
+              Math.max(0.05, nt.sy),
+              Math.max(0.05, nt.sz)
+            );
+          }
+        }
         if (commit) latestRef.current.onCommitObjectsChange(nextObjects);
         else latestRef.current.onPreviewObjectsChange(nextObjects);
         return;
@@ -828,6 +907,26 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
         }
       }
 
+      if (
+        e.button === 0 &&
+        (mode === 'box_select' || (mode === 'gizmo' && e.shiftKey && e.altKey))
+      ) {
+        const r = renderer.domElement.getBoundingClientRect();
+        const startX = e.clientX - r.left;
+        const startY = e.clientY - r.top;
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        orbit.enabled = false;
+        marqueeDragRef.current = {
+          startX,
+          startY,
+          additive: e.shiftKey || e.ctrlKey || e.metaKey,
+          returnToGizmo: mode === 'box_select',
+        };
+        setMarqueeRect({ left: startX, top: startY, width: 0, height: 0 });
+        return;
+      }
+
       if (e.button === 0 && mode !== 'gizmo') {
         isBrushPainting = true;
         brushWorkingObjects = null;
@@ -838,6 +937,20 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      const mDrag = marqueeDragRef.current;
+      if (mDrag) {
+        const r = renderer.domElement.getBoundingClientRect();
+        const curX = Math.max(0, Math.min(r.width, e.clientX - r.left));
+        const curY = Math.max(0, Math.min(r.height, e.clientY - r.top));
+        setMarqueeRect({
+          left: Math.min(mDrag.startX, curX),
+          top: Math.min(mDrag.startY, curY),
+          width: Math.abs(curX - mDrag.startX),
+          height: Math.abs(curY - mDrag.startY),
+        });
+        return;
+      }
+
       const fDrag = faceDragRef.current;
       const ctx = threeRef.current;
       if (fDrag && ctx) {
@@ -882,12 +995,69 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
 
       if (!isBrushPainting) return;
       const mode = latestRef.current.brushMode;
-      if (mode === 'gizmo' || mode === 'scatter') return;
+      if (mode === 'gizmo' || mode === 'scatter' || mode === 'box_select') return;
       const pt = raycastWorldPoint(e.clientX, e.clientY);
       if (pt) applyBrushStrokeAt(pt, mode, false);
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      if (marqueeDragRef.current) {
+        const mDrag = marqueeDragRef.current;
+        marqueeDragRef.current = null;
+        setMarqueeRect(null);
+        orbit.enabled = true;
+        const ctx = threeRef.current;
+        const r = renderer.domElement.getBoundingClientRect();
+        const curX = Math.max(0, Math.min(r.width, e.clientX - r.left));
+        const curY = Math.max(0, Math.min(r.height, e.clientY - r.top));
+        const left = Math.min(mDrag.startX, curX);
+        const right = Math.max(mDrag.startX, curX);
+        const top = Math.min(mDrag.startY, curY);
+        const bottom = Math.max(mDrag.startY, curY);
+
+        if (ctx && Math.hypot(curX - mDrag.startX, curY - mDrag.startY) >= 6) {
+          camera.updateMatrixWorld();
+          const boxIds: string[] = [];
+          const tmpBox = new THREE.Box3();
+          for (const node of ctx.pickables) {
+            const oid = node.userData?.nexusObjectId as string | undefined;
+            if (!oid) continue;
+            const obj = latestRef.current.scene.objects.find((o) => o.id === oid);
+            if (!obj || !obj.visible || obj.locked) continue;
+            node.updateWorldMatrix(true, true);
+            tmpBox.makeEmpty().setFromObject(node);
+            if (tmpBox.isEmpty()) {
+              const wp = new THREE.Vector3();
+              node.getWorldPosition(wp);
+              tmpBox.setFromCenterAndSize(wp, new THREE.Vector3(0.6, 0.6, 0.6));
+            }
+            if (
+              doesBox3IntersectScreenRect(tmpBox, camera, r.width, r.height, {
+                left,
+                top,
+                right,
+                bottom,
+              })
+            ) {
+              boxIds.push(oid);
+            }
+          }
+          const prevSel = latestRef.current.selectedIds;
+          const nextSel = mDrag.additive
+            ? Array.from(new Set([...prevSel, ...boxIds]))
+            : boxIds;
+          latestRef.current.onSelectObjects(nextSel);
+          if (mDrag.returnToGizmo) {
+            setBrushMode('gizmo');
+          }
+          requestRender();
+          return;
+        }
+        if (mDrag.returnToGizmo) {
+          setBrushMode('gizmo');
+        }
+      }
+
       if (faceDragRef.current) {
         const finished = faceDragRef.current;
         faceDragRef.current = null;
@@ -914,13 +1084,16 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
         return;
       }
 
-      if (latestRef.current.brushMode !== 'gizmo') return;
+      if (latestRef.current.brushMode !== 'gizmo' && latestRef.current.brushMode !== 'box_select') {
+        return;
+      }
 
+      const isMultiModifier = e.shiftKey || e.ctrlKey || e.metaKey;
       if (
         e.button !== 0 ||
         isDraggingGizmoRef.current ||
         justFinishedDragRef.current ||
-        transformControls.axis !== null
+        (!isMultiModifier && transformControls.axis !== null)
       ) {
         return;
       }
@@ -935,7 +1108,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       _raycaster.setFromCamera(_ndc, camera);
       const hits = _raycaster.intersectObjects(ctx.pickables, true);
       if (hits.length === 0) {
-        if (!e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        if (!isMultiModifier) {
           latestRef.current.onSelectObjects([]);
         }
         return;
@@ -952,7 +1125,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       if (!hitId) return;
 
       const prevSel = latestRef.current.selectedIds;
-      if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      if (isMultiModifier) {
         if (prevSel.includes(hitId)) {
           latestRef.current.onSelectObjects(prevSel.filter((id) => id !== hitId));
         } else {
@@ -1207,6 +1380,17 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       texCache.set(cacheKey, tex);
       return tex;
     };
+
+    const highlightedIdSet = new Set<string>(selectedIds);
+    for (const sid of selectedIds) {
+      const selObj = scene.objects.find((o) => o.id === sid);
+      if (selObj?.type === 'container') {
+        const desc = getDescendantIds(scene.objects, sid);
+        desc.forEach((did) => highlightedIdSet.add(did));
+      }
+    }
+    const isMultiSelectionVisual = selectedIds.length > 1 || highlightedIdSet.size > 1;
+    const selectionHighlightColor = isMultiSelectionVisual ? '#f59e0b' : '#38bdf8';
 
     // Construir cada objeto 3D de la escena
     for (const obj of scene.objects) {
@@ -1473,7 +1657,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
         }
 
         // Borde visual dinámico ajustado a las dimensiones reales (terreno, agua, GLB o primitiva)
-        if (selectedIds.includes(obj.id)) {
+        if (highlightedIdSet.has(obj.id)) {
           const lb = computeLocalVisualBounds(group, obj);
           const bw = Math.max(0.15, lb.max.x - lb.min.x) + 0.04;
           const bh = Math.max(0.15, lb.max.y - lb.min.y) + 0.04;
@@ -1484,7 +1668,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           const selBox = disposer.trackGeometry(new THREE.BoxGeometry(bw, bh, bd));
           const selEdges = disposer.trackGeometry(new THREE.EdgesGeometry(selBox));
           const selMat = disposer.trackMaterial(
-            new THREE.LineBasicMaterial({ color: '#38bdf8' })
+            new THREE.LineBasicMaterial({ color: selectionHighlightColor })
           );
           const selWire = new THREE.LineSegments(selEdges, selMat);
           selWire.position.set(cx, cy, cz);
@@ -1582,6 +1766,15 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
         );
         holder.add(new THREE.Mesh(bulbGeom, bulbMat));
 
+        if (highlightedIdSet.has(obj.id)) {
+          const selBox = disposer.trackGeometry(new THREE.BoxGeometry(0.85, 0.85, 0.85));
+          const selEdges = disposer.trackGeometry(new THREE.EdgesGeometry(selBox));
+          const selMat = disposer.trackMaterial(
+            new THREE.LineBasicMaterial({ color: selectionHighlightColor })
+          );
+          holder.add(new THREE.LineSegments(selEdges, selMat));
+        }
+
         objectsRoot.add(holder);
         ctx.objectMap.set(obj.id, holder);
         ctx.pickables.push(holder);
@@ -1604,6 +1797,14 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           })
         );
         holder.add(new THREE.Mesh(camGeom, camMat));
+        if (highlightedIdSet.has(obj.id)) {
+          const selBox = disposer.trackGeometry(new THREE.BoxGeometry(0.95, 0.95, 1.05));
+          const selEdges = disposer.trackGeometry(new THREE.EdgesGeometry(selBox));
+          const selMat = disposer.trackMaterial(
+            new THREE.LineBasicMaterial({ color: selectionHighlightColor })
+          );
+          holder.add(new THREE.LineSegments(selEdges, selMat));
+        }
         objectsRoot.add(holder);
         ctx.objectMap.set(obj.id, holder);
         ctx.pickables.push(holder);
@@ -2076,83 +2277,108 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       }
     }
 
-    // Adjuntar gizmo TransformControls o Handles Roblox "Por Caras" al objeto seleccionado
-    if (selectedIds.length === 1 && brushMode === 'gizmo') {
-      const primary = scene.objects.find((o) => o.id === selectedIds[0]);
-      const obj3d = primary && !primary.locked ? ctx.objectMap.get(primary.id) : undefined;
-      if (colliderEditProxy) {
-        transformControls.attach(colliderEditProxy);
-      } else if (
-        primary &&
-        obj3d &&
-        activeTool === 'scale' &&
-        faceScaleEnabled &&
-        primary.type === 'mesh_3d' &&
-        primary.mesh3d?.shape !== 'terrain' &&
-        primary.mesh3d?.shape !== 'water' &&
-        primary.mesh3d?.shape !== 'grass_field'
-      ) {
-        // Ocultar TransformControls genérico y dibujar los 6 tiradores por cara (+X/-X/+Y/-Y/+Z/-Z)
-        const t = primary.transform3d ?? DEFAULT_T3D;
-        const lb = computeLocalVisualBounds(obj3d, primary);
-        const halfLocalX = Math.max(0.1, (lb.max.x - lb.min.x) * 0.5);
-        const halfLocalY = Math.max(0.1, (lb.max.y - lb.min.y) * 0.5);
-        const halfLocalZ = Math.max(0.1, (lb.max.z - lb.min.z) * 0.5);
-        const localCenter = new THREE.Vector3(
-          (lb.min.x + lb.max.x) * 0.5,
-          (lb.min.y + lb.max.y) * 0.5,
-          (lb.min.z + lb.max.z) * 0.5
-        );
-        const objQuat = new THREE.Quaternion().setFromEuler(
-          new THREE.Euler(
-            THREE.MathUtils.degToRad(t.rx),
-            THREE.MathUtils.degToRad(t.ry),
-            THREE.MathUtils.degToRad(t.rz)
-          )
-        );
-        const objPos = new THREE.Vector3(t.x, t.y, t.z);
-        const faces: Array<{
-          axis: 'x' | 'y' | 'z';
-          sign: 1 | -1;
-          baseHalf: number;
-          localOffset: THREE.Vector3;
-          color: string;
-        }> = [
-          { axis: 'x', sign: 1, baseHalf: halfLocalX, localOffset: new THREE.Vector3(halfLocalX * Math.max(0.05, t.sx), 0, 0), color: '#ef4444' },
-          { axis: 'x', sign: -1, baseHalf: halfLocalX, localOffset: new THREE.Vector3(-halfLocalX * Math.max(0.05, t.sx), 0, 0), color: '#ef4444' },
-          { axis: 'y', sign: 1, baseHalf: halfLocalY, localOffset: new THREE.Vector3(0, halfLocalY * Math.max(0.05, t.sy), 0), color: '#22c55e' },
-          { axis: 'y', sign: -1, baseHalf: halfLocalY, localOffset: new THREE.Vector3(0, -halfLocalY * Math.max(0.05, t.sy), 0), color: '#22c55e' },
-          { axis: 'z', sign: 1, baseHalf: halfLocalZ, localOffset: new THREE.Vector3(0, 0, halfLocalZ * Math.max(0.05, t.sz)), color: '#3b82f6' },
-          { axis: 'z', sign: -1, baseHalf: halfLocalZ, localOffset: new THREE.Vector3(0, 0, -halfLocalZ * Math.max(0.05, t.sz)), color: '#3b82f6' },
-        ];
-        const handleGeo = disposer.trackGeometry(new THREE.BoxGeometry(0.24, 0.24, 0.24));
-        for (const f of faces) {
-          const mat = disposer.trackMaterial(
-            new THREE.MeshBasicMaterial({ color: f.color, depthTest: false })
+    // Adjuntar gizmo TransformControls (único o pivote mediano multi-objeto estilo Blender) o Handles "Por Caras"
+    const effectiveTargetIds = resolveMultiTransformTargetIds(scene.objects, selectedIds);
+    if (brushMode === 'gizmo') {
+      if (effectiveTargetIds.length === 1) {
+        const primary = scene.objects.find((o) => o.id === effectiveTargetIds[0]);
+        const obj3d = primary && !primary.locked ? ctx.objectMap.get(primary.id) : undefined;
+        if (colliderEditProxy) {
+          transformControls.attach(colliderEditProxy);
+        } else if (
+          primary &&
+          obj3d &&
+          activeTool === 'scale' &&
+          faceScaleEnabled &&
+          primary.type === 'mesh_3d' &&
+          primary.mesh3d?.shape !== 'terrain' &&
+          primary.mesh3d?.shape !== 'water' &&
+          primary.mesh3d?.shape !== 'grass_field'
+        ) {
+          // Ocultar TransformControls genérico y dibujar los 6 tiradores por cara (+X/-X/+Y/-Y/+Z/-Z)
+          const t = primary.transform3d ?? DEFAULT_T3D;
+          const lb = computeLocalVisualBounds(obj3d, primary);
+          const halfLocalX = Math.max(0.1, (lb.max.x - lb.min.x) * 0.5);
+          const halfLocalY = Math.max(0.1, (lb.max.y - lb.min.y) * 0.5);
+          const halfLocalZ = Math.max(0.1, (lb.max.z - lb.min.z) * 0.5);
+          const localCenter = new THREE.Vector3(
+            (lb.min.x + lb.max.x) * 0.5,
+            (lb.min.y + lb.max.y) * 0.5,
+            (lb.min.z + lb.max.z) * 0.5
           );
-          const mesh = new THREE.Mesh(handleGeo, mat);
-          mesh.renderOrder = 999;
-          const worldHandlePos = localCenter
-            .clone()
-            .multiply(new THREE.Vector3(Math.max(0.05, t.sx), Math.max(0.05, t.sy), Math.max(0.05, t.sz)))
-            .add(f.localOffset)
-            .applyQuaternion(objQuat)
-            .add(objPos);
-          mesh.position.copy(worldHandlePos);
-          mesh.quaternion.copy(objQuat);
-          mesh.userData = {
-            nexusFaceHandle: {
-              objectId: primary.id,
-              axis: f.axis,
-              sign: f.sign,
-              baseHalf: f.baseHalf,
-            },
-          };
-          faceHandlesRoot.add(mesh);
-          ctx.facePickables.push(mesh);
+          const objQuat = new THREE.Quaternion().setFromEuler(
+            new THREE.Euler(
+              THREE.MathUtils.degToRad(t.rx),
+              THREE.MathUtils.degToRad(t.ry),
+              THREE.MathUtils.degToRad(t.rz)
+            )
+          );
+          const objPos = new THREE.Vector3(t.x, t.y, t.z);
+          const faces: Array<{
+            axis: 'x' | 'y' | 'z';
+            sign: 1 | -1;
+            baseHalf: number;
+            localOffset: THREE.Vector3;
+            color: string;
+          }> = [
+            { axis: 'x', sign: 1, baseHalf: halfLocalX, localOffset: new THREE.Vector3(halfLocalX * Math.max(0.05, t.sx), 0, 0), color: '#ef4444' },
+            { axis: 'x', sign: -1, baseHalf: halfLocalX, localOffset: new THREE.Vector3(-halfLocalX * Math.max(0.05, t.sx), 0, 0), color: '#ef4444' },
+            { axis: 'y', sign: 1, baseHalf: halfLocalY, localOffset: new THREE.Vector3(0, halfLocalY * Math.max(0.05, t.sy), 0), color: '#22c55e' },
+            { axis: 'y', sign: -1, baseHalf: halfLocalY, localOffset: new THREE.Vector3(0, -halfLocalY * Math.max(0.05, t.sy), 0), color: '#22c55e' },
+            { axis: 'z', sign: 1, baseHalf: halfLocalZ, localOffset: new THREE.Vector3(0, 0, halfLocalZ * Math.max(0.05, t.sz)), color: '#3b82f6' },
+            { axis: 'z', sign: -1, baseHalf: halfLocalZ, localOffset: new THREE.Vector3(0, 0, -halfLocalZ * Math.max(0.05, t.sz)), color: '#3b82f6' },
+          ];
+          const handleGeo = disposer.trackGeometry(new THREE.BoxGeometry(0.24, 0.24, 0.24));
+          for (const f of faces) {
+            const mat = disposer.trackMaterial(
+              new THREE.MeshBasicMaterial({ color: f.color, depthTest: false })
+            );
+            const mesh = new THREE.Mesh(handleGeo, mat);
+            mesh.renderOrder = 999;
+            const worldHandlePos = localCenter
+              .clone()
+              .multiply(new THREE.Vector3(Math.max(0.05, t.sx), Math.max(0.05, t.sy), Math.max(0.05, t.sz)))
+              .add(f.localOffset)
+              .applyQuaternion(objQuat)
+              .add(objPos);
+            mesh.position.copy(worldHandlePos);
+            mesh.quaternion.copy(objQuat);
+            mesh.userData = {
+              nexusFaceHandle: {
+                objectId: primary.id,
+                axis: f.axis,
+                sign: f.sign,
+                baseHalf: f.baseHalf,
+              },
+            };
+            faceHandlesRoot.add(mesh);
+            ctx.facePickables.push(mesh);
+          }
+        } else if (obj3d) {
+          transformControls.attach(obj3d);
         }
-      } else if (obj3d) {
-        transformControls.attach(obj3d);
+      } else if (effectiveTargetIds.length > 1) {
+        const snapshot = captureMultiTransformSnapshot(scene.objects, effectiveTargetIds);
+        const groupPivot = new THREE.Group();
+        groupPivot.position.set(snapshot.centroid.x, snapshot.centroid.y, snapshot.centroid.z);
+        groupPivot.quaternion.identity();
+        groupPivot.scale.set(1, 1, 1);
+        groupPivot.userData = { nexusGroupPivot: { snapshot } };
+
+        const pivotGeo = disposer.trackGeometry(new THREE.OctahedronGeometry(0.28, 0));
+        const pivotMat = disposer.trackMaterial(
+          new THREE.MeshBasicMaterial({
+            color: '#f59e0b',
+            wireframe: true,
+            depthTest: false,
+          })
+        );
+        const pivotMarker = new THREE.Mesh(pivotGeo, pivotMat);
+        pivotMarker.renderOrder = 999;
+        groupPivot.add(pivotMarker);
+
+        collidersRoot.add(groupPivot);
+        transformControls.attach(groupPivot);
       }
     }
 
@@ -2172,6 +2398,30 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       brushMode === 'gizmo' ? THREE.MOUSE.ROTATE : (null as unknown as THREE.MOUSE);
     ctx.requestRender();
   }, [activeTool, brushMode, editColliderZone]);
+
+  // Atajo rápido estilo Blender: B para Selección por Caja, Escape para volver a Gizmo
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setBrushMode((m) => (m === 'box_select' ? 'gizmo' : 'box_select'));
+      } else if (e.key === 'Escape' && brushMode === 'box_select') {
+        setBrushMode('gizmo');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [brushMode]);
 
   // Encuadrar cámara cuando el usuario pulsa "Ajustar"
   useEffect(() => {
@@ -2415,13 +2665,31 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
   };
 
   return (
-    <div className="relative flex-1 overflow-hidden bg-[#0e1118] select-none">
+    <div
+      className={`relative flex-1 overflow-hidden bg-[#0e1118] select-none ${
+        brushMode === 'box_select' ? 'cursor-crosshair' : ''
+      }`}
+    >
       {/* Contenedor aislado para WebGLRenderer */}
       <div
         ref={hostRef}
         data-testid="nexus-3d-stage-host"
         className="h-full w-full"
       />
+
+      {marqueeRect && (
+        <div
+          aria-hidden="true"
+          data-testid="nexus-3d-marquee"
+          className="pointer-events-none absolute z-20 border border-amber-400 bg-amber-400/15"
+          style={{
+            left: `${marqueeRect.left}px`,
+            top: `${marqueeRect.top}px`,
+            width: `${marqueeRect.width}px`,
+            height: `${marqueeRect.height}px`,
+          }}
+        />
+      )}
 
       {/* Superposición editable de Interfaces HTML/CSS/JS sobre el 3D */}
       <UIWidgetOverlayLayer
@@ -2530,6 +2798,31 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
         </div>
 
         <div className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-lg border border-[#32384a] bg-[#151822]/95 px-2 py-1 shadow-lg">
+          {onGroupSelected && (
+            <button
+              type="button"
+              onClick={() => onGroupSelected(selectedIds)}
+              disabled={selectedIds.length < 2}
+              title="Agrupar selección en carpeta 3D (Ctrl+G)"
+              className="inline-flex items-center gap-1 rounded bg-amber-600/85 px-2 py-1 text-[11px] font-semibold text-white hover:bg-amber-500 disabled:opacity-40"
+            >
+              <FolderPlus className="h-3 w-3" />
+              <span>Agrupar</span>
+            </button>
+          )}
+          {onUngroupFolder &&
+            selectedIds.length === 1 &&
+            scene.objects.find((o) => o.id === selectedIds[0])?.type === 'container' && (
+              <button
+                type="button"
+                onClick={() => onUngroupFolder(selectedIds[0])}
+                title="Desagrupar carpeta manteniendo posición 3D (Ctrl+Shift+G)"
+                className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+              >
+                <Ungroup className="h-3 w-3" />
+                <span>Desagrupar</span>
+              </button>
+            )}
           <button
             type="button"
             onClick={() => handleRunCsg('union')}
@@ -2567,7 +2860,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
         </div>
       </div>
 
-      {/* Barra inferior compacta de Gizmo, Pinceles de Terreno/Scatter/Valla, Rejilla y NavMesh */}
+      {/* Barra inferior compacta de Gizmo, Selección por Caja, Pinceles de Terreno/Scatter/Valla, Rejilla y NavMesh */}
       <div className="absolute bottom-3 left-3 right-3 z-30 flex flex-wrap items-center gap-1 rounded-md border border-[#32384a] bg-[#151822]/95 px-2 py-1 shadow-lg">
         {(
           [
@@ -2594,6 +2887,21 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
             <span className="hidden md:inline">{label.split(' ')[0]}</span>
           </button>
         ))}
+
+        <button
+          type="button"
+          onClick={() => setBrushMode((m) => (m === 'box_select' ? 'gizmo' : 'box_select'))}
+          aria-pressed={brushMode === 'box_select'}
+          title="Selección por Caja estilo Blender (B) · Arrastra para seleccionar varios objetos (Shift añade)"
+          className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium ${
+            brushMode === 'box_select'
+              ? 'bg-amber-600/35 text-amber-200 ring-1 ring-amber-500/60'
+              : 'text-zinc-400 hover:bg-[#232838] hover:text-zinc-100'
+          }`}
+        >
+          <BoxSelect className="h-3.5 w-3.5" />
+          <span className="hidden md:inline">Caja (B)</span>
+        </button>
 
         {activeTool === 'scale' && (
           <button
@@ -2640,7 +2948,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           </button>
         ))}
 
-        {brushMode !== 'gizmo' && brushMode !== 'spline_draw' && (
+        {brushMode !== 'gizmo' && brushMode !== 'box_select' && brushMode !== 'spline_draw' && (
           <div className="flex items-center gap-1.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-200">
             <label className="flex items-center gap-1">
               <span>Radio</span>
@@ -2838,8 +3146,10 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           <Sparkles className="h-3 w-3 text-amber-400" />
           <span>
             {brushMode === 'gizmo'
-              ? 'Clic izq: seleccionar · Arrastrar ejes X/Y/Z · Shift+clic: múltiple (CSG) · Der: orbitar'
-              : 'Clic izq / arrastrar: aplicar pincel · Clic derecho: orbitar cámara'}
+              ? 'Clic izq: seleccionar · Ctrl/Shift+clic: múltiple · B: caja · Ctrl+G: agrupar · Arrastrar X/Y/Z'
+              : brushMode === 'box_select'
+                ? 'Arrastra un rectángulo para seleccionar varios objetos (Shift añade, Esc cancela)'
+                : 'Clic izq / arrastrar: aplicar pincel · Clic derecho: orbitar cámara'}
           </span>
         </span>
       </div>

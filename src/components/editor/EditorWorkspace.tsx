@@ -268,12 +268,28 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   }, []);
 
   // Puente en tiempo real entre el editor y el servidor MCP HTTP/SSE (/api/mcp)
+  // Seguro en modo offline / deploy estático sin backend Node (evita errores en consola)
   useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      window.location.protocol === 'file:' ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false)
+    ) {
+      return;
+    }
+
     const editorId = `ed_${createId('mcp')}`;
     let closed = false;
+    let es: EventSource | null = null;
+    let heartbeatId = 0;
 
-    const syncConfigAndRegister = async () => {
+    const syncConfigAndRegister = async (): Promise<boolean> => {
       try {
+        const health = await fetch('/api/health', { cache: 'no-store' });
+        const ct = health.headers.get('content-type') || '';
+        if (!health.ok || !ct.includes('application/json')) {
+          return false;
+        }
         await fetch('/api/mcp/config', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -284,10 +300,10 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           }),
         });
       } catch {
-        // Ignorar si el backend aún está iniciando
+        return false;
       }
 
-      if (!mcpConfig.enabled || closed) return;
+      if (!mcpConfig.enabled || closed) return true;
       try {
         const cur = actionsRef.current.history.present;
         const sc = cur.scenes.find((s) => s.id === cur.activeSceneId) ?? cur.scenes[0];
@@ -312,14 +328,11 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           }),
         });
       } catch {
-        // Reintentado en el siguiente heartbeat
+        // Reintentado en el siguiente heartbeat si el servidor está disponible
       }
+      return true;
     };
 
-    void syncConfigAndRegister();
-    if (!mcpConfig.enabled) return () => { closed = true; };
-
-    const es = new EventSource(`/api/mcp/events?editorId=${encodeURIComponent(editorId)}`);
     const onMcpToolCall = (evt: MessageEvent) => {
       if (closed || !evt.data) return;
       let payload: { callId?: string; tool?: string; args?: Record<string, unknown> };
@@ -360,17 +373,30 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         }),
       }).catch(() => {});
     };
-    es.addEventListener('mcp_tool_call', onMcpToolCall as EventListener);
 
-    const heartbeatId = window.setInterval(() => {
-      void syncConfigAndRegister();
-    }, 12000);
+    void syncConfigAndRegister().then((backendAlive) => {
+      if (!backendAlive || closed || !mcpConfig.enabled) return;
+      es = new EventSource(`/api/mcp/events?editorId=${encodeURIComponent(editorId)}`);
+      es.addEventListener('mcp_tool_call', onMcpToolCall as EventListener);
+      es.onerror = () => {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          es?.close();
+          es = null;
+        }
+      };
+      heartbeatId = window.setInterval(() => {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+        void syncConfigAndRegister();
+      }, 12000);
+    });
 
     return () => {
       closed = true;
       window.clearInterval(heartbeatId);
-      es.removeEventListener('mcp_tool_call', onMcpToolCall as EventListener);
-      es.close();
+      if (es) {
+        es.removeEventListener('mcp_tool_call', onMcpToolCall as EventListener);
+        es.close();
+      }
     };
   }, [mcpConfig.enabled, mcpConfig.token, mcpConfig.clientPreset, commitProjectChange]);
 
@@ -617,6 +643,30 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     setSelectedIds(ids);
   }, []);
 
+  const handleGroupSelectedObjects = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      let newFolderId: string | null = null;
+      updateActiveSceneCommitted((s) => {
+        const res = groupObjectsInFolder(s.objects, ids, 'Carpeta');
+        newFolderId = res.folderId;
+        return { ...s, objects: res.objects };
+      });
+      if (newFolderId) setSelectedIds([newFolderId]);
+    },
+    [updateActiveSceneCommitted]
+  );
+
+  const handleUngroupSelectedFolder = useCallback(
+    (folderId: string) => {
+      updateActiveSceneCommitted((s) => ({
+        ...s,
+        objects: ungroupFolder(s.objects, folderId),
+      }));
+    },
+    [updateActiveSceneCommitted]
+  );
+
   // Atajos globales del editor (deshabilitados al escribir en inputs, salvo Ctrl+K)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -663,6 +713,20 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         return;
       }
 
+      if (mod && e.key.toLowerCase() === 'g') {
+        e.preventDefault();
+        const sel = actionsRef.current.selectedIds;
+        if (e.shiftKey && sel.length === 1) {
+          const folder = actionsRef.current.activeScene.objects.find((o) => o.id === sel[0]);
+          if (folder?.type === 'container') {
+            handleUngroupSelectedFolder(folder.id);
+          }
+        } else if (sel.length >= 1) {
+          handleGroupSelectedObjects(sel);
+        }
+        return;
+      }
+
       if (e.key === 'Delete' || e.key === 'Backspace') {
         if (actionsRef.current.selectedIds.length > 0) {
           e.preventDefault();
@@ -678,7 +742,9 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         else if (lower === 's') setActiveTool('scale');
         else if (lower === 'e') setActiveTool('rotate');
         else if (lower === 'h') setActiveTool('pan');
-        else if (lower === 'b') setActiveTool('tilebrush');
+        else if (lower === 'b' && (actionsRef.current.project.mode ?? '2d') !== '3d') {
+          setActiveTool('tilebrush');
+        }
       }
     };
 
@@ -691,6 +757,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     handleDuplicateSelected,
     handleDeleteSelected,
     handleSelectAll,
+    handleGroupSelectedObjects,
+    handleUngroupSelectedFolder,
   ]);
 
   // Gestión de recursos (importar imágenes/audio, añadir sprite, eliminar, limpiar)
@@ -1418,21 +1486,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
               }),
             }))
           }
-          onGroupSelected={(ids) => {
-            let newFolderId: string | null = null;
-            updateActiveSceneCommitted((s) => {
-              const res = groupObjectsInFolder(s.objects, ids, 'Carpeta');
-              newFolderId = res.folderId;
-              return { ...s, objects: res.objects };
-            });
-            if (newFolderId) setSelectedIds([newFolderId]);
-          }}
-          onUngroupFolder={(folderId) =>
-            updateActiveSceneCommitted((s) => ({
-              ...s,
-              objects: ungroupFolder(s.objects, folderId),
-            }))
-          }
+          onGroupSelected={handleGroupSelectedObjects}
+          onUngroupFolder={handleUngroupSelectedFolder}
           onCreatePrefabFromObject={handleCreatePrefabFromObject}
           onImportFiles={(files) => void handleImportFiles(files)}
           onAddSpriteFromAsset={(assetId) => handleAddSpriteAt(assetId)}
@@ -1486,6 +1541,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                   }));
                 }}
                 onUpdateScene={updateActiveSceneCommitted}
+                onGroupSelected={handleGroupSelectedObjects}
+                onUngroupFolder={handleUngroupSelectedFolder}
                 onNotify={onNotify}
               />
             ) : (
@@ -1873,6 +1930,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 onImportFiles={handleImportFiles}
                 onCreateAsset={handleCreateGeneratedAsset}
                 onOpenVehicleWizard={() => setIsVehicleWizardOpen(true)}
+                onGroupSelected={handleGroupSelectedObjects}
               />
             ) : (
               <AssistantPanel

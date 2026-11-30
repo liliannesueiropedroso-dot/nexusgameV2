@@ -16,6 +16,7 @@ import type { NexusProjectSummary } from '../../project/models/project';
 import { formatRelativeDateEs } from '../../utils/format';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { HelpModal } from '../common/HelpModal';
+import { PWAStatusControls } from '../common/PWAStatusControls';
 import { NewProjectModal, type NewProjectFormValues } from './NewProjectModal';
 
 interface ProjectManagerProps {
@@ -90,6 +91,7 @@ export const ProjectManager: React.FC<ProjectManagerProps> = ({
         </div>
 
         <div className="flex items-center gap-2.5">
+          <PWAStatusControls />
           <input
             ref={zipInputRef}
             type="file"
