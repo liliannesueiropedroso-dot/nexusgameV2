@@ -270,6 +270,53 @@ export function retargetClipForRoot(
 }
 
 /**
+ * Convierte cualquier `SkinnedMesh` sin `.skeleton` válido (algo habitual en glTF con
+ * atributos `JOINTS_0` sin `skin` asignado) en un `THREE.Mesh` estándar para que
+ * `Box3.setFromObject`, `SkeletonUtils.clone` y `WebGLRenderer` nunca fallen.
+ */
+export function sanitizeBrokenSkinnedMeshes(root: THREE.Object3D): void {
+  const orphans: THREE.SkinnedMesh[] = [];
+  root.traverse((node) => {
+    const sm = node as THREE.SkinnedMesh;
+    if (sm.isSkinnedMesh && (!sm.skeleton || !Array.isArray(sm.skeleton.bones) || sm.skeleton.bones.length === 0)) {
+      orphans.push(sm);
+    }
+  });
+  for (const orphan of orphans) {
+    const parent = orphan.parent;
+    if (!parent) continue;
+    const staticMesh = new THREE.Mesh(orphan.geometry, orphan.material);
+    staticMesh.name = orphan.name;
+    staticMesh.visible = orphan.visible;
+    staticMesh.castShadow = orphan.castShadow;
+    staticMesh.receiveShadow = orphan.receiveShadow;
+    staticMesh.frustumCulled = orphan.frustumCulled;
+    staticMesh.position.copy(orphan.position);
+    staticMesh.quaternion.copy(orphan.quaternion);
+    staticMesh.scale.copy(orphan.scale);
+    staticMesh.userData = { ...orphan.userData };
+    if (orphan.morphTargetInfluences) {
+      staticMesh.morphTargetInfluences = [...orphan.morphTargetInfluences];
+    }
+    if (orphan.morphTargetDictionary) {
+      staticMesh.morphTargetDictionary = { ...orphan.morphTargetDictionary };
+    }
+    while (orphan.children.length > 0) {
+      staticMesh.add(orphan.children[0]);
+    }
+    const idx = parent.children.indexOf(orphan);
+    parent.remove(orphan);
+    if (idx >= 0 && idx <= parent.children.length) {
+      parent.add(staticMesh);
+      const last = parent.children.pop();
+      if (last) parent.children.splice(idx, 0, last);
+    } else {
+      parent.add(staticMesh);
+    }
+  }
+}
+
+/**
  * Carga un modelo o archivo de animación 3D (.glb, .gltf, .fbx) desde un Blob en memoria.
  */
 export async function loadModel3DFromBlob(
@@ -295,6 +342,7 @@ export async function loadModel3DFromBlob(
       animations = Array.isArray(gltf.animations) ? [...gltf.animations] : [];
     }
 
+    sanitizeBrokenSkinnedMeshes(rawRoot);
     const stats = computeModel3DStats(rawRoot);
     const boneSet = new Set<string>();
     rawRoot.traverse((node) => {

@@ -72,9 +72,9 @@ export function getWorldTransform3D(
     rx: Math.round(THREE.MathUtils.radToDeg(_eRot.x) * 100) / 100,
     ry: Math.round(THREE.MathUtils.radToDeg(_eRot.y) * 100) / 100,
     rz: Math.round(THREE.MathUtils.radToDeg(_eRot.z) * 100) / 100,
-    sx: Math.round(_vScale.x * 1000) / 1000,
-    sy: Math.round(_vScale.y * 1000) / 1000,
-    sz: Math.round(_vScale.z * 1000) / 1000,
+    sx: Math.round(_vScale.x * 100000) / 100000,
+    sy: Math.round(_vScale.y * 100000) / 100000,
+    sz: Math.round(_vScale.z * 100000) / 100000,
   };
 }
 
@@ -358,9 +358,9 @@ export function reparentObject(
         rx: Math.round(THREE.MathUtils.radToDeg(_eRot.x) * 100) / 100,
         ry: Math.round(THREE.MathUtils.radToDeg(_eRot.y) * 100) / 100,
         rz: Math.round(THREE.MathUtils.radToDeg(_eRot.z) * 100) / 100,
-        sx: Math.round(_vScale.x * 1000) / 1000,
-        sy: Math.round(_vScale.y * 1000) / 1000,
-        sz: Math.round(_vScale.z * 1000) / 1000,
+        sx: Math.round(_vScale.x * 100000) / 100000,
+        sy: Math.round(_vScale.y * 100000) / 100000,
+        sz: Math.round(_vScale.z * 100000) / 100000,
       };
     } else {
       nextTransform3d = childWorld3d;

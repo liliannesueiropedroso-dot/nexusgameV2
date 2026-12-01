@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { Box, CheckCircle2, Image as ImageIcon, Music, Pause, Play, Plus, RefreshCw, X } from 'lucide-react';
+import { Box, CheckCircle2, Image as ImageIcon, Layers, Music, Pause, Play, Plus, RefreshCw, X } from 'lucide-react';
 import type { GameObjectData } from '../../engine/core/types';
 import { loadModel3DFromBlob } from '../../engine/three3d/modelLoader';
 import { detectSoftwareWebGL } from '../../engine/three3d/resourceDisposer';
@@ -15,6 +15,7 @@ interface AssetViewerModalProps {
   onClose: () => void;
   onInsertToScene: (assetId: string) => void;
   onAssignToSelected?: (assetId: string) => void;
+  onUnpackToScene?: (assetId: string) => void;
 }
 
 interface Model3DStats {
@@ -66,6 +67,7 @@ export const AssetViewerModal: React.FC<AssetViewerModalProps> = ({
   onClose,
   onInsertToScene,
   onAssignToSelected,
+  onUnpackToScene,
 }) => {
   const [platformTarget, setPlatformTarget] = useState<'mobile' | 'pc'>('mobile');
   const [stats, setStats] = useState<Model3DStats | null>(null);
@@ -490,6 +492,21 @@ export const AssetViewerModal: React.FC<AssetViewerModalProps> = ({
                 <span>Asignar a «{selectedObject?.name}» (misma posición)</span>
               </button>
             )}
+            {is3D &&
+              onUnpackToScene &&
+              (asset.format === 'glb' || asset.format === 'gltf') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUnpackToScene(asset.id);
+                    onClose();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded border border-violet-500/50 bg-violet-600/20 px-3 py-1.5 text-xs font-semibold text-violet-200 hover:bg-violet-600/35"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  <span>Desplegar en escena (Unpack)</span>
+                </button>
+              )}
             {!isAudio && (
               <button
                 type="button"

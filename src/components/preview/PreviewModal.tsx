@@ -70,6 +70,19 @@ import {
   ResourceDisposer,
 } from '../../engine/three3d/resourceDisposer';
 import {
+  extractUnpackedNodeVisual,
+  safeScaleComponent3D,
+} from '../../engine/three3d/glbSceneUnpacker';
+import {
+  applyUvTransformToMaterial,
+  applyUvTransformToTexture,
+  generateUvProjectionForGeometry,
+} from '../../engine/three3d/uvMapping';
+import {
+  findBoneObjectInRoot,
+  resolveBoneSocketScale,
+} from '../../engine/three3d/boneSocketUtils';
+import {
   buildHlodProxyVisual,
   type BuiltHlodVisual,
 } from '../../engine/three3d/hlodBuilder';
@@ -1352,6 +1365,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
         slot: StreamTexSlot;
         isColor: boolean;
+        aoIntensity?: number;
       }>
     >();
     const streamedGlbTargets = new Map<
@@ -1403,7 +1417,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             }
             for (const tg of texTargets) {
               tg.mat[tg.slot] = loadedTex;
-              if (tg.slot === 'aoMap') tg.mat.aoMapIntensity = 0.9;
+              if (tg.slot === 'aoMap') tg.mat.aoMapIntensity = tg.aoIntensity ?? 0.9;
               tg.mat.needsUpdate = true;
             }
             cleanups.push(() => {
@@ -1539,6 +1553,12 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       }
     };
 
+    const rawGlbCache = new Map<
+      string,
+      { scene: THREE.Group; animations: THREE.AnimationClip[]; clipNames: string[]; disposer: ResourceDisposer }
+    >();
+    let perSceneCleanups: Array<() => void> = [];
+
     const buildThreeWorldForScene = (targetScene: SceneData) => {
       const perfProfile = targetScene.performanceProfile ?? 'balanced_60';
       const maxDpr = perfProfile === 'ultra_fast' ? 1 : perfProfile === 'high_quality' ? 2 : 1.5;
@@ -1555,13 +1575,34 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       lastStreamingHudSig = '';
       webgl.setPixelRatio(sceneTargetMaxDpr);
 
-      // Limpiar mundo anterior sin destruir renderer
+      // Limpiar escena anterior y liberar VRAM de cachés GLB huérfanas
+      for (const cleanupFn of perSceneCleanups) {
+        try { cleanupFn(); } catch { /* ignore */ }
+      }
+      perSceneCleanups = [];
       while (worldGroup.children.length > 0) {
         const ch = worldGroup.children[0];
         worldGroup.remove(ch);
+        if (!rippleMeshes.includes(ch as THREE.Mesh)) {
+          disposeObject3DTree(ch);
+        }
       }
       while (collidersGroup3d.children.length > 0) {
-        collidersGroup3d.remove(collidersGroup3d.children[0]);
+        const ch = collidersGroup3d.children[0];
+        collidersGroup3d.remove(ch);
+        disposeObject3DTree(ch);
+      }
+      const nextRawGlbIds = new Set<string>();
+      for (const o of targetScene.objects) {
+        if (o.type === 'mesh_3d' && o.mesh3d?.shape === 'glb' && o.mesh3d.glbAssetId && o.mesh3d.glbNodePath) {
+          nextRawGlbIds.add(o.mesh3d.glbAssetId);
+        }
+      }
+      for (const [aid, entry] of rawGlbCache.entries()) {
+        if (!nextRawGlbIds.has(aid)) {
+          entry.disposer.disposeAll(webgl);
+          rawGlbCache.delete(aid);
+        }
       }
       meshBindings.clear();
       lightBindings.clear();
@@ -2003,22 +2044,136 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               let cancelled = false;
               let mountedRoot: THREE.Object3D | null = null;
               let mountedLodRoot: THREE.Object3D | null = null;
-              return loadModel3DFromBlob(blob, undefined, { normalizeSize: 1.0 })
+              const tm3 = targetObj.mesh3d ?? m3;
+              const isUnpackedNode = Boolean(tm3.glbNodePath);
+
+              const mountLoadedRaw = async (): Promise<{ root: THREE.Group; animations: THREE.AnimationClip[]; sharedCached: boolean }> => {
+                if (isUnpackedNode && tm3.glbAssetId) {
+                  let cachedRaw = rawGlbCache.get(tm3.glbAssetId);
+                  if (!cachedRaw) {
+                    const loaded = await loadModel3DFromBlob(blob, undefined, { normalizeSize: false });
+                    const cacheDisposer = new ResourceDisposer();
+                    cacheDisposer.trackObject3D(loaded.root);
+                    cachedRaw = {
+                      scene: loaded.root,
+                      animations: loaded.animations,
+                      clipNames: loaded.clipNames,
+                      disposer: cacheDisposer,
+                    };
+                    rawGlbCache.set(tm3.glbAssetId, cachedRaw);
+                  }
+                  const pieceDisposer = new ResourceDisposer();
+                  const loadOvTex = async (aid?: string | null, isColor = true) => {
+                    if (!aid) return null;
+                    const tBlob = assetBlobs.get(aid);
+                    if (!tBlob) return null;
+                    const u = URL.createObjectURL(tBlob);
+                    try {
+                      const t = await textureLoader.loadAsync(u);
+                      if (isColor) t.colorSpace = THREE.SRGBColorSpace;
+                      t.wrapS = THREE.RepeatWrapping;
+                      t.wrapT = THREE.RepeatWrapping;
+                      pieceDisposer.trackTexture(t);
+                      return tm3.uvTransform ? applyUvTransformToTexture(t, tm3.uvTransform, pieceDisposer) : t;
+                    } finally {
+                      URL.revokeObjectURL(u);
+                    }
+                  };
+                  const [mapT, normT, roughT, metalT, aoT, emiT] = await Promise.all([
+                    loadOvTex(tm3.textureAssetId, true),
+                    tm3.normalMapEnabled === false ? Promise.resolve(null) : loadOvTex(tm3.normalAssetId, false),
+                    tm3.roughnessMapEnabled === false ? Promise.resolve(null) : loadOvTex(tm3.roughnessAssetId, false),
+                    tm3.metalnessMapEnabled === false ? Promise.resolve(null) : loadOvTex(tm3.metalnessAssetId, false),
+                    tm3.aoMapEnabled === false ? Promise.resolve(null) : loadOvTex(tm3.aoAssetId, false),
+                    tm3.emissiveMapEnabled === false ? Promise.resolve(null) : loadOvTex(tm3.emissiveAssetId, true),
+                  ]);
+                  const piece = extractUnpackedNodeVisual(
+                    cachedRaw.scene,
+                    tm3,
+                    targetObj.opacity,
+                    {
+                      textureMap: mapT,
+                      normalMap: normT,
+                      roughnessMap: roughT,
+                      metalnessMap: metalT,
+                      aoMap: aoT,
+                      emissiveMap: emiT,
+                    },
+                    software,
+                    pieceDisposer
+                  );
+                  const pieceRoot = piece ?? new THREE.Group();
+                  pieceRoot.userData.unpackedDisposer = pieceDisposer;
+                  return { root: pieceRoot, animations: cachedRaw.animations, sharedCached: true };
+                }
+                const loaded = await loadModel3DFromBlob(blob, undefined, { normalizeSize: 1.0 });
+                return { root: loaded.root, animations: loaded.animations, sharedCached: false };
+              };
+
+              return mountLoadedRaw()
                 .then((loaded) => {
                   if (cancelled) {
-                    disposeObject3DTree(loaded.root);
+                    if (loaded.root.userData.unpackedDisposer) {
+                      (loaded.root.userData.unpackedDisposer as ResourceDisposer).disposeAll(webgl);
+                    } else if (!loaded.sharedCached) {
+                      disposeObject3DTree(loaded.root);
+                    }
                     return;
                   }
                   loaded.root.traverse((child) => {
                     if ((child as THREE.Mesh).isMesh) {
                       const cm = child as THREE.Mesh;
-                      cm.castShadow = m3.castShadow && !software;
-                      cm.receiveShadow = m3.receiveShadow && !software;
-                      cm.frustumCulled = targetObj.optimization?.frustumCulling ?? true;
+                      cm.castShadow = tm3.castShadow && !software;
+                      cm.receiveShadow = tm3.receiveShadow && !software;
+                      cm.frustumCulled = (cm as THREE.SkinnedMesh).isSkinnedMesh
+                        ? false
+                        : (targetObj.optimization?.frustumCulling ?? true);
                       cm.userData.objectId = targetObj.id;
+                      if (!loaded.sharedCached && cm.material) {
+                        const applyPrevPbr = (mm: THREE.Material) => {
+                          const sm = mm as THREE.MeshStandardMaterial;
+                          if ('normalMap' in sm) {
+                            if (tm3.normalMapEnabled === false) sm.normalMap = null;
+                            if (sm.normalScale && typeof tm3.normalScale === 'number') {
+                              sm.normalScale.set(tm3.normalScale, tm3.normalScale);
+                            }
+                          }
+                          if ('roughnessMap' in sm && tm3.roughnessMapEnabled === false) sm.roughnessMap = null;
+                          if ('metalnessMap' in sm && tm3.metalnessMapEnabled === false) sm.metalnessMap = null;
+                          if ('aoMap' in sm) {
+                            if (tm3.aoMapEnabled === false) sm.aoMap = null;
+                            else if (typeof tm3.aoIntensity === 'number') sm.aoMapIntensity = tm3.aoIntensity;
+                          }
+                          if ('emissiveMap' in sm && tm3.emissiveMapEnabled === false) sm.emissiveMap = null;
+                          sm.needsUpdate = true;
+                        };
+                        if (Array.isArray(cm.material)) cm.material.forEach(applyPrevPbr);
+                        else applyPrevPbr(cm.material);
+                      }
+                      if (!loaded.sharedCached && tm3.uvTransform) {
+                        if (tm3.uvTransform.projection && tm3.uvTransform.projection !== 'mesh_uv' && cm.geometry) {
+                          const pg = cm.geometry.clone();
+                          generateUvProjectionForGeometry(pg, tm3.uvTransform.projection);
+                          disposer.trackGeometry(pg);
+                          cm.geometry = pg;
+                        }
+                        if (cm.material) {
+                          applyUvTransformToMaterial(cm.material, tm3.uvTransform, disposer);
+                        }
+                      }
                     }
                   });
-                  if (loaded.stats.meshes === 0 && loaded.stats.bones > 0) {
+                  let hasSkelOnly = false;
+                  if (!loaded.sharedCached) {
+                    let mCnt = 0;
+                    let bCnt = 0;
+                    loaded.root.traverse((c) => {
+                      if ((c as THREE.Mesh).isMesh) mCnt++;
+                      if ((c as THREE.Bone).isBone) bCnt++;
+                    });
+                    hasSkelOnly = mCnt === 0 && bCnt > 0;
+                  }
+                  if (hasSkelOnly) {
                     const skel = new THREE.SkeletonHelper(loaded.root);
                     holder.add(skel);
                   }
@@ -2152,7 +2307,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                         .catch(() => {});
                     }
                   }
-                  return () => {
+                  const cleanupMount = () => {
                     cancelled = true;
                     const mx = mixerMap.get(targetObj.id);
                     if (mx) {
@@ -2163,7 +2318,11 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                     loadedRoots.delete(targetObj.id);
                     if (mountedRoot) {
                       holder.remove(mountedRoot);
-                      disposeObject3DTree(mountedRoot);
+                      if (mountedRoot.userData.unpackedDisposer) {
+                        (mountedRoot.userData.unpackedDisposer as ResourceDisposer).disposeAll(webgl);
+                      } else {
+                        disposeObject3DTree(mountedRoot);
+                      }
                       mountedRoot = null;
                     }
                     if (mountedLodRoot) {
@@ -2177,6 +2336,8 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                       disposeObject3DTree(rem);
                     }
                   };
+                  perSceneCleanups.push(cleanupMount);
+                  return cleanupMount;
                 })
                 .catch(() => {});
             };
@@ -2198,9 +2359,14 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           } else {
             const isTerrain = m3.shape === 'terrain';
             const geom = buildModularGeometry(m3);
+            if (!isTerrain && m3.uvTransform?.projection && m3.uvTransform.projection !== 'mesh_uv') {
+              generateUvProjectionForGeometry(geom, m3.uvTransform.projection);
+            }
             const cc = m3.clearcoat ?? 0;
             const trans = software ? 0 : (m3.transmission ?? 0);
             const usePhysical = cc > 0 || trans > 0;
+            const ns = typeof m3.normalScale === 'number' ? m3.normalScale : 1;
+            const aoInt = typeof m3.aoIntensity === 'number' ? m3.aoIntensity : 0.9;
             const matParams = {
               color: new THREE.Color(
                 isTerrain || (m3.shape === 'plane' && !m3.textureAssetId)
@@ -2212,6 +2378,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               roughness: isTerrain ? 0.88 : m3.roughness ?? 0.65,
               emissive: m3.emissive ? new THREE.Color(m3.emissive) : new THREE.Color(0x000000),
               emissiveIntensity: m3.emissiveIntensity ?? 0,
+              normalScale: new THREE.Vector2(ns, ns),
               envMapIntensity: 1.15,
               transparent: obj.opacity < 1 || trans > 0,
               opacity: obj.opacity,
@@ -2235,7 +2402,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               if (!assetId) return;
               if (targetScene.worldStreaming?.enabled) {
                 const list = streamedTexTargets.get(assetId) ?? [];
-                list.push({ mat, slot, isColor });
+                list.push({ mat, slot, isColor, aoIntensity: aoInt });
                 streamedTexTargets.set(assetId, list);
                 return;
               }
@@ -2244,9 +2411,12 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               const url = URL.createObjectURL(blob);
               textureLoader.load(url, (tex) => {
                 if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
-                assign(tex);
-                mat.needsUpdate = true;
+                tex.wrapS = THREE.RepeatWrapping;
+                tex.wrapT = THREE.RepeatWrapping;
                 disposer.trackTexture(tex);
+                const finalTex = m3.uvTransform ? applyUvTransformToTexture(tex, m3.uvTransform, disposer) : tex;
+                assign(finalTex);
+                mat.needsUpdate = true;
                 URL.revokeObjectURL(url);
               });
             };
@@ -2261,17 +2431,25 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                 disposer.trackTexture(gridTex);
               }
             }
-            registerOrBindTex(m3.normalAssetId, 'normalMap', false, (tex) => { mat.normalMap = tex; });
-            registerOrBindTex(m3.roughnessAssetId, 'roughnessMap', false, (tex) => { mat.roughnessMap = tex; });
-            registerOrBindTex(m3.metalnessAssetId, 'metalnessMap', false, (tex) => { mat.metalnessMap = tex; });
-            registerOrBindTex(m3.emissiveAssetId, 'emissiveMap', true, (tex) => { mat.emissiveMap = tex; });
-            if (m3.aoAssetId) {
+            if (m3.normalMapEnabled !== false) {
+              registerOrBindTex(m3.normalAssetId, 'normalMap', false, (tex) => { mat.normalMap = tex; });
+            }
+            if (m3.roughnessMapEnabled !== false) {
+              registerOrBindTex(m3.roughnessAssetId, 'roughnessMap', false, (tex) => { mat.roughnessMap = tex; });
+            }
+            if (m3.metalnessMapEnabled !== false) {
+              registerOrBindTex(m3.metalnessAssetId, 'metalnessMap', false, (tex) => { mat.metalnessMap = tex; });
+            }
+            if (m3.emissiveMapEnabled !== false) {
+              registerOrBindTex(m3.emissiveAssetId, 'emissiveMap', true, (tex) => { mat.emissiveMap = tex; });
+            }
+            if (m3.aoAssetId && m3.aoMapEnabled !== false) {
               if (geom.attributes.uv && !geom.attributes.uv2) {
                 geom.setAttribute('uv2', geom.attributes.uv);
               }
               registerOrBindTex(m3.aoAssetId, 'aoMap', false, (tex) => {
                 mat.aoMap = tex;
-                mat.aoMapIntensity = 0.9;
+                mat.aoMapIntensity = aoInt;
               });
             }
             const mesh = new THREE.Mesh(geom, mat);
@@ -2927,20 +3105,26 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         if (pendingBoneSockets.length > 0) {
           for (let i = pendingBoneSockets.length - 1; i >= 0; i--) {
             const bs = pendingBoneSockets[i];
-            const parentRoot = loadedRoots.get(bs.parentId);
+            const parentRoot = loadedRoots.get(bs.parentId) ?? meshBindings.get(bs.parentId);
             const childNode = meshBindings.get(bs.childId);
             const targetBoneName = bs.obj.boneSocket?.boneName;
             if (parentRoot && childNode && targetBoneName) {
-              const foundBone = parentRoot.getObjectByName(targetBoneName);
+              const foundBone = findBoneObjectInRoot(parentRoot, targetBoneName);
               if (foundBone) {
                 foundBone.add(childNode);
                 const sock = bs.obj.boneSocket!;
+                const sc = resolveBoneSocketScale(bs.obj.transform3d ?? { sx: 1, sy: 1, sz: 1 }, sock);
                 childNode.userData.boneAttached = true;
                 childNode.position.set(sock.offsetX ?? 0, sock.offsetY ?? 0, sock.offsetZ ?? 0);
                 childNode.rotation.set(
                   THREE.MathUtils.degToRad(sock.rotX ?? 0),
                   THREE.MathUtils.degToRad(sock.rotY ?? 0),
                   THREE.MathUtils.degToRad(sock.rotZ ?? 0)
+                );
+                childNode.scale.set(
+                  safeScaleComponent3D(sc.x),
+                  safeScaleComponent3D(sc.y),
+                  safeScaleComponent3D(sc.z)
                 );
               }
               pendingBoneSockets.splice(i, 1);
@@ -3073,7 +3257,11 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                   THREE.MathUtils.degToRad(objState.t3.rz),
                   useYxzOrder ? 'YXZ' : 'XYZ'
                 );
-                mesh.scale.set(objState.t3.sx, objState.t3.sy, objState.t3.sz);
+                mesh.scale.set(
+                  safeScaleComponent3D(objState.t3.sx),
+                  safeScaleComponent3D(objState.t3.sy),
+                  safeScaleComponent3D(objState.t3.sz)
+                );
               } else {
                 const sock = objState.source.boneSocket;
                 if (sock) {
@@ -3084,7 +3272,12 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                     THREE.MathUtils.degToRad(sock.rotZ ?? 0)
                   );
                 }
-                mesh.scale.set(objState.t3.sx, objState.t3.sy, objState.t3.sz);
+                const sc = resolveBoneSocketScale(objState.t3, sock);
+                mesh.scale.set(
+                  safeScaleComponent3D(sc.x),
+                  safeScaleComponent3D(sc.y),
+                  safeScaleComponent3D(sc.z)
+                );
               }
             }
           }
@@ -3488,7 +3681,15 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
       sharedAudioEngine.stopAll();
-      disposer.disposeAll();
+      for (const cleanupFn of perSceneCleanups) {
+        try { cleanupFn(); } catch { /* ignore */ }
+      }
+      perSceneCleanups = [];
+      for (const entry of rawGlbCache.values()) {
+        entry.disposer.disposeAll(webgl);
+      }
+      rawGlbCache.clear();
+      disposer.disposeAll(webgl);
       envTarget.dispose();
       webgl.dispose();
       if (webgl.domElement.parentElement === host) {

@@ -44,6 +44,9 @@ interface LeftSidebarProps {
   onInstantiatePrefab?: (prefabId: string) => void;
   onDeletePrefab?: (prefabId: string) => void;
   onOpenVehicleWizard?: () => void;
+  onImportAndUnpackGlbFiles?: (files: File[]) => void;
+  onUnpackAssetToScene?: (assetId: string) => void;
+  onFocusObject?: (id: string) => void;
 }
 
 export const LeftSidebar: React.FC<LeftSidebarProps> = (props) => {
@@ -106,6 +109,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = (props) => {
             onUngroupFolder={props.onUngroupFolder}
             onCreatePrefabFromObject={props.onCreatePrefabFromObject}
             onOpenVehicleWizard={props.onOpenVehicleWizard}
+            onImportAndUnpackGlbFiles={props.onImportAndUnpackGlbFiles}
+            onFocusObject={props.onFocusObject}
           />
         ) : (
           <AssetsLibraryPanel
@@ -125,6 +130,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = (props) => {
             onMoveAssetToFolder={props.onMoveAssetToFolder}
             onInstantiatePrefab={props.onInstantiatePrefab}
             onDeletePrefab={props.onDeletePrefab}
+            onImportAndUnpackGlbFiles={props.onImportAndUnpackGlbFiles}
+            onUnpackAssetToScene={props.onUnpackAssetToScene}
           />
         )}
       </div>

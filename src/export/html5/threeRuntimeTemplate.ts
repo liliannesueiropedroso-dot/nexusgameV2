@@ -178,16 +178,123 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     return geom;
   }
 
+  function safeScale3D(v) {
+    var n = Number(v);
+    if (!isFinite(n)) return 1;
+    if (Math.abs(n) < 1e-4) return n < 0 ? -1e-4 : 1e-4;
+    return n;
+  }
+
+  function generateUvProjection3D(geometry, mode) {
+    if (!mode || mode === 'mesh_uv' || !geometry) return;
+    var posAttr = geometry.getAttribute('position');
+    if (!posAttr || posAttr.count === 0) return;
+    geometry.computeBoundingBox();
+    var bb = geometry.boundingBox || new THREE.Box3();
+    var size = new THREE.Vector3();
+    bb.getSize(size);
+    var sx = Math.max(1e-4, size.x);
+    var sy = Math.max(1e-4, size.y);
+    var sz = Math.max(1e-4, size.z);
+    var min = bb.min;
+    var normAttr = geometry.getAttribute('normal');
+    if (!normAttr) {
+      geometry.computeVertexNormals();
+      normAttr = geometry.getAttribute('normal');
+    }
+    var uvArr = new Float32Array(posAttr.count * 2);
+    var p = new THREE.Vector3();
+    var n = new THREE.Vector3();
+    for (var i = 0; i < posAttr.count; i++) {
+      p.fromBufferAttribute(posAttr, i);
+      if (normAttr) n.fromBufferAttribute(normAttr, i);
+      else n.set(0, 1, 0);
+      var nx = (p.x - min.x) / sx;
+      var ny = (p.y - min.y) / sy;
+      var nz = (p.z - min.z) / sz;
+      var u = nx, v = ny;
+      if (mode === 'planar_xz') {
+        u = nx; v = 1 - nz;
+      } else if (mode === 'planar_xy') {
+        u = nx; v = ny;
+      } else if (mode === 'cylindrical') {
+        var cx = p.x - (min.x + sx * 0.5);
+        var cz = p.z - (min.z + sz * 0.5);
+        u = Math.atan2(cx, cz) / (Math.PI * 2) + 0.5;
+        v = ny;
+      } else {
+        var ax = Math.abs(n.x), ay = Math.abs(n.y), az = Math.abs(n.z);
+        if (ax >= ay && ax >= az) {
+          u = n.x >= 0 ? 1 - nz : nz; v = ny;
+        } else if (ay >= ax && ay >= az) {
+          u = nx; v = n.y >= 0 ? 1 - nz : nz;
+        } else {
+          u = n.z >= 0 ? nx : 1 - nx; v = ny;
+        }
+      }
+      uvArr[i * 2] = u;
+      uvArr[i * 2 + 1] = v;
+    }
+    var uvAttr = new THREE.BufferAttribute(uvArr, 2);
+    geometry.setAttribute('uv', uvAttr);
+    if (geometry.getAttribute('uv2')) geometry.setAttribute('uv2', uvAttr.clone());
+  }
+
+  function applyUvTransformToTexture3D(baseTex, uvCfg) {
+    if (!baseTex || !uvCfg) return baseTex;
+    var rx = isFinite(uvCfg.repeatX) && Math.abs(uvCfg.repeatX) > 1e-4 ? Number(uvCfg.repeatX) : 1;
+    var ry = isFinite(uvCfg.repeatY) && Math.abs(uvCfg.repeatY) > 1e-4 ? Number(uvCfg.repeatY) : 1;
+    var ox = isFinite(uvCfg.offsetX) ? Number(uvCfg.offsetX) : 0;
+    var oy = isFinite(uvCfg.offsetY) ? Number(uvCfg.offsetY) : 0;
+    var rotRad = (isFinite(uvCfg.rotationDeg) ? Number(uvCfg.rotationDeg) : 0) * DEG2RAD;
+    var wrap = uvCfg.wrapMode === 'clamp' ? THREE.ClampToEdgeWrapping : uvCfg.wrapMode === 'mirror' ? THREE.MirroredRepeatWrapping : THREE.RepeatWrapping;
+    var isId = Math.abs(rx - 1) <= 1e-4 && Math.abs(ry - 1) <= 1e-4 && Math.abs(ox) <= 1e-4 && Math.abs(oy) <= 1e-4 && Math.abs(rotRad) <= 1e-4 && wrap === THREE.RepeatWrapping;
+    if (isId) return baseTex;
+    var cloneTex = baseTex.clone();
+    cloneTex.wrapS = wrap;
+    cloneTex.wrapT = wrap;
+    cloneTex.center.set(0.5, 0.5);
+    cloneTex.repeat.set(rx, ry);
+    cloneTex.offset.set(ox, oy);
+    cloneTex.rotation = rotRad;
+    cloneTex.needsUpdate = true;
+    return cloneTex;
+  }
+
+  function applyUvTransformToMaterial3D(matInput, uvCfg) {
+    if (!matInput || !uvCfg) return;
+    var mats = Array.isArray(matInput) ? matInput : [matInput];
+    var keys = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap'];
+    for (var i = 0; i < mats.length; i++) {
+      var m = mats[i];
+      if (!m) continue;
+      var chg = false;
+      for (var k = 0; k < keys.length; k++) {
+        var tx = m[keys[k]];
+        if (tx && typeof tx.clone === 'function') {
+          var nextTx = applyUvTransformToTexture3D(tx, uvCfg);
+          if (nextTx !== tx) { m[keys[k]] = nextTx; chg = true; }
+        }
+      }
+      if (chg) m.needsUpdate = true;
+    }
+  }
+
   function buildModularGeometry(m3) {
-    if (m3.shape === 'csg' && m3.csgGeometryJson) return deserializeCsgGeometry(m3.csgGeometryJson);
-    if (m3.shape === 'terrain' && m3.terrainData) return buildTerrainGeometry(m3.terrainData);
-    if (m3.shape === 'sphere') return new THREE.SphereGeometry(0.5, 24, 18);
-    if (m3.shape === 'cylinder') return new THREE.CylinderGeometry(0.5, 0.5, 1, 24);
-    if (m3.shape === 'plane') return new THREE.BoxGeometry(1, 0.08, 1);
-    if (m3.shape === 'ramp') return buildRampGeometry();
-    if (m3.shape === 'stairs') return buildStairsGeometry(6);
-    if (m3.shape === 'arch') return buildArchGeometry();
-    return new THREE.BoxGeometry(1, 1, 1);
+    var geom;
+    if (m3.shape === 'csg' && m3.csgGeometryJson) geom = deserializeCsgGeometry(m3.csgGeometryJson);
+    else if (m3.shape === 'terrain' && m3.terrainData) geom = buildTerrainGeometry(m3.terrainData);
+    else if (m3.shape === 'sphere') geom = new THREE.SphereGeometry(0.5, 24, 18);
+    else if (m3.shape === 'cylinder') geom = new THREE.CylinderGeometry(0.5, 0.5, 1, 24);
+    else if (m3.shape === 'plane') geom = new THREE.BoxGeometry(1, 0.08, 1);
+    else if (m3.shape === 'ramp') geom = buildRampGeometry();
+    else if (m3.shape === 'stairs') geom = buildStairsGeometry(6);
+    else if (m3.shape === 'arch') geom = buildArchGeometry();
+    else geom = new THREE.BoxGeometry(1, 1, 1);
+    if (m3 && m3.uvTransform && m3.uvTransform.projection && m3.uvTransform.projection !== 'mesh_uv') {
+      generateUvProjection3D(geom, m3.uvTransform.projection);
+    }
+    return geom;
   }
 
   function sampleTerrainHeightAt(obj, worldX, worldZ) {
@@ -195,9 +302,9 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     var td = m3 && m3.terrainData;
     if (!td || m3.shape !== 'terrain') return null;
     var t = obj.t3 || obj.transform3d || { x: 0, y: 0, z: 0, sx: 1, sy: 1, sz: 1 };
-    var sx = Math.max(0.05, Math.abs(t.sx || 1));
-    var sy = Math.max(0.05, Math.abs(t.sy || 1));
-    var sz = Math.max(0.05, Math.abs(t.sz || 1));
+    var sx = Math.max(1e-4, Math.abs(t.sx || 1));
+    var sy = Math.max(1e-4, Math.abs(t.sy || 1));
+    var sz = Math.max(1e-4, Math.abs(t.sz || 1));
     var lx = (worldX - t.x) / sx;
     var lz = (worldZ - t.z) / sz;
     var halfW = td.width * 0.5;
@@ -490,7 +597,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     var m4 = new THREE.Matrix4().compose(
       new THREE.Vector3(t3.x, t3.y, t3.z),
       new THREE.Quaternion().setFromEuler(new THREE.Euler(t3.rx * DEG2RAD, t3.ry * DEG2RAD, t3.rz * DEG2RAD, 'XYZ')),
-      new THREE.Vector3(Math.max(0.05, Math.abs(t3.sx)), Math.max(0.05, Math.abs(t3.sy)), Math.max(0.05, Math.abs(t3.sz)))
+      new THREE.Vector3(Math.max(1e-4, Math.abs(t3.sx)), Math.max(1e-4, Math.abs(t3.sy)), Math.max(1e-4, Math.abs(t3.sz)))
     );
     var res = extractTrimeshFromGeom(geom, m4);
     geom.dispose();
@@ -2241,15 +2348,22 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
                     return;
                   }
                   if (texTargets.some(function (tg) { return tg.isColor; })) t.colorSpace = THREE.SRGBColorSpace;
+                  var spawnedClones = [];
                   texTargets.forEach(function (tg) {
-                    tg.mat[tg.slot] = t;
-                    if (tg.slot === 'aoMap') tg.mat.aoMapIntensity = 0.9;
+                    var ft = tg.uvCfg ? applyUvTransformToTexture3D(t, tg.uvCfg) : t;
+                    if (ft !== t) spawnedClones.push(ft);
+                    tg.mat[tg.slot] = ft;
+                    if (tg.slot === 'aoMap') tg.mat.aoMapIntensity = tg.aoIntensity !== undefined ? tg.aoIntensity : 0.9;
                     tg.mat.needsUpdate = true;
                   });
                   entry.cleanups.push(function () {
                     texTargets.forEach(function (tg) {
-                      if (tg.mat[tg.slot] === t) { tg.mat[tg.slot] = null; tg.mat.needsUpdate = true; }
+                      if (tg.mat[tg.slot] === t || spawnedClones.indexOf(tg.mat[tg.slot]) >= 0) {
+                        tg.mat[tg.slot] = null;
+                        tg.mat.needsUpdate = true;
+                      }
                     });
+                    spawnedClones.forEach(function (sc) { try { sc.dispose(); } catch (_) {} });
                     t.dispose();
                   });
                   resolve();
@@ -2451,6 +2565,32 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       return 'glb';
     }
 
+    function sanitizeBrokenSkinnedMeshes3D(root) {
+      if (!root) return;
+      var orphans = [];
+      root.traverse(function (node) {
+        if (node.isSkinnedMesh && (!node.skeleton || !node.skeleton.bones || node.skeleton.bones.length === 0)) {
+          orphans.push(node);
+        }
+      });
+      for (var oi = 0; oi < orphans.length; oi++) {
+        var orp = orphans[oi];
+        if (!orp.parent) continue;
+        var sm = new THREE.Mesh(orp.geometry, orp.material);
+        sm.name = orp.name;
+        sm.visible = orp.visible;
+        sm.castShadow = orp.castShadow;
+        sm.receiveShadow = orp.receiveShadow;
+        sm.frustumCulled = orp.frustumCulled;
+        sm.position.copy(orp.position);
+        sm.quaternion.copy(orp.quaternion);
+        sm.scale.copy(orp.scale);
+        while (orp.children.length > 0) sm.add(orp.children[0]);
+        orp.parent.add(sm);
+        orp.parent.remove(orp);
+      }
+    }
+
     function loadModel3DAsset(assetId, normSize, onLoaded) {
       var meta = assetMap.get(assetId);
       var offlineUrl = OFFLINE_ASSETS[assetId] || null;
@@ -2459,6 +2599,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         var det = detectModelFormat3D(meta, buf);
         if (det === 'fbx' && fbxLoader) {
           var fbxRoot = fbxLoader.parse(buf, '');
+          sanitizeBrokenSkinnedMeshes3D(fbxRoot);
           var rawFbxAnims = Array.isArray(fbxRoot.animations) ? fbxRoot.animations.slice() : [];
           var rootFbx = normSize !== false ? normalizeModelRoot3D(fbxRoot, normSize || 1.0) : fbxRoot;
           onLoaded({ root: rootFbx, animations: rawFbxAnims });
@@ -2466,6 +2607,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           gltfLoader.parse(buf, '', function (gltf) {
             var rawAnims = Array.isArray(gltf.animations) ? gltf.animations.slice() : [];
             var sceneObj = gltf.scene || new THREE.Group();
+            sanitizeBrokenSkinnedMeshes3D(sceneObj);
             var root = normSize !== false ? normalizeModelRoot3D(sceneObj, normSize || 1.0) : sceneObj;
             onLoaded({ root: root, animations: rawAnims });
           }, function (err) { console.warn('[NEXUS 3D GLTF Parse]', assetId, err); });
@@ -2484,6 +2626,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       var detHint = detectModelFormat3D(meta, null);
       if (detHint === 'fbx' && fbxLoader) {
         fbxLoader.load(meta.path, function (fbxRoot) {
+          sanitizeBrokenSkinnedMeshes3D(fbxRoot);
           var rawAnims = Array.isArray(fbxRoot.animations) ? fbxRoot.animations.slice() : [];
           var root = normSize !== false ? normalizeModelRoot3D(fbxRoot, normSize || 1.0) : fbxRoot;
           onLoaded({ root: root, animations: rawAnims });
@@ -2495,6 +2638,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         gltfLoader.load(meta.path, function (gltf) {
           var rawAnims = Array.isArray(gltf.animations) ? gltf.animations.slice() : [];
           var sceneObj = gltf.scene || new THREE.Group();
+          sanitizeBrokenSkinnedMeshes3D(sceneObj);
           var root = normSize !== false ? normalizeModelRoot3D(sceneObj, normSize || 1.0) : sceneObj;
           onLoaded({ root: root, animations: rawAnims });
         }, undefined, function (err) {
@@ -2512,6 +2656,206 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           else console.warn('[NEXUS 3D Model Fetch]', assetId, err);
         });
       }
+    }
+
+    var rawGlbCache3D = new Map();
+    function clearRawGlbCache3D() {
+      rawGlbCache3D.forEach(function (ent) {
+        if (ent && ent.data && ent.data.root) {
+          disposeObject3DTree3D(ent.data.root);
+        }
+      });
+      rawGlbCache3D.clear();
+    }
+
+    function loadRawModel3DAsset(assetId, onLoaded) {
+      if (!assetId) return;
+      var ent = rawGlbCache3D.get(assetId);
+      if (ent && ent.data) {
+        onLoaded(ent.data);
+        return;
+      }
+      if (ent && ent.callbacks) {
+        ent.callbacks.push(onLoaded);
+        return;
+      }
+      var bucket = { callbacks: [onLoaded], data: null };
+      rawGlbCache3D.set(assetId, bucket);
+      loadModel3DAsset(assetId, false, function (loaded) {
+        if (rawGlbCache3D.get(assetId) !== bucket) {
+          if (loaded && loaded.root) disposeObject3DTree3D(loaded.root);
+          return;
+        }
+        bucket.data = loaded;
+        var cbs = bucket.callbacks.slice();
+        bucket.callbacks = [];
+        for (var i = 0; i < cbs.length; i++) cbs[i](loaded);
+      });
+    }
+
+    function resolveGlbNodeByPath3D(root, nodePath, fallbackName) {
+      if (!root) return null;
+      if (!nodePath || nodePath === 'root') return root;
+      var parts = String(nodePath).split('/').filter(function (p) { return p.length > 0; });
+      var cursor = root;
+      for (var i = 0; i < parts.length; i++) {
+        var idx = Number(parts[i]);
+        if (!cursor || !cursor.children || idx < 0 || idx >= cursor.children.length || Math.floor(idx) !== idx) {
+          cursor = null;
+          break;
+        }
+        cursor = cursor.children[idx];
+      }
+      if (cursor) return cursor;
+      if (fallbackName) {
+        var found = null;
+        root.traverse(function (cand) {
+          if (!found && cand.name === fallbackName) found = cand;
+        });
+        return found;
+      }
+      return null;
+    }
+
+    function safeCloneObject3D3D(source) {
+      var sourceLookup = new Map();
+      var cloneLookup = new Map();
+      var clonedRoot = source.clone();
+      function walkPair(src, cln) {
+        sourceLookup.set(cln, src);
+        cloneLookup.set(src, cln);
+        var count = Math.min(src.children.length, cln.children.length);
+        for (var i = 0; i < count; i++) {
+          walkPair(src.children[i], cln.children[i]);
+        }
+      }
+      walkPair(source, clonedRoot);
+      var orphans = [];
+      clonedRoot.traverse(function (node) {
+        if (!node.isSkinnedMesh) return;
+        var srcMesh = sourceLookup.get(node);
+        if (!srcMesh || !srcMesh.skeleton || !srcMesh.skeleton.bones || srcMesh.skeleton.bones.length === 0) {
+          orphans.push(node);
+          return;
+        }
+        var clonedSkel = srcMesh.skeleton.clone();
+        node.skeleton = clonedSkel;
+        if (srcMesh.bindMatrix) node.bindMatrix.copy(srcMesh.bindMatrix);
+        clonedSkel.bones = srcMesh.skeleton.bones.map(function (b) { return cloneLookup.get(b) || b; });
+        node.bind(clonedSkel, node.bindMatrix);
+      });
+      for (var oi = 0; oi < orphans.length; oi++) {
+        var orp = orphans[oi];
+        if (!orp.parent) continue;
+        var sm = new THREE.Mesh(orp.geometry, orp.material);
+        sm.name = orp.name;
+        sm.visible = orp.visible;
+        sm.castShadow = orp.castShadow;
+        sm.receiveShadow = orp.receiveShadow;
+        sm.position.copy(orp.position);
+        sm.quaternion.copy(orp.quaternion);
+        sm.scale.copy(orp.scale);
+        while (orp.children.length > 0) sm.add(orp.children[0]);
+        orp.parent.add(sm);
+        orp.parent.remove(orp);
+      }
+      return clonedRoot;
+    }
+
+    function cloneUnpackedMaterial3D(srcMat, m3, opacity, isSoftGl, hasMulti) {
+      var cloned = srcMat.clone();
+      var colorEd = Boolean(m3.glbBaselineColor) && String(m3.color || '').toLowerCase() !== String(m3.glbBaselineColor).toLowerCase();
+      var metalEd = typeof m3.glbBaselineMetalness === 'number' && Math.abs((m3.metalness || 0) - m3.glbBaselineMetalness) > 0.005;
+      var roughEd = typeof m3.glbBaselineRoughness === 'number' && Math.abs((m3.roughness || 0) - m3.glbBaselineRoughness) > 0.005;
+      var emEd = Boolean(m3.glbBaselineEmissive) && String(m3.emissive || '#000000').toLowerCase() !== String(m3.glbBaselineEmissive).toLowerCase();
+      var emIntEd = typeof m3.glbBaselineEmissiveIntensity === 'number' && Math.abs((m3.emissiveIntensity || 0) - m3.glbBaselineEmissiveIntensity) > 0.005;
+      if (cloned.color && (colorEd || (!hasMulti && !srcMat.map && !m3.glbHasEmbeddedTexture))) {
+        cloned.color.set(m3.color || '#ffffff');
+      }
+      if (typeof cloned.metalness === 'number' && (metalEd || !hasMulti)) {
+        cloned.metalness = m3.metalness !== undefined ? m3.metalness : cloned.metalness;
+      }
+      if (typeof cloned.roughness === 'number' && (roughEd || !hasMulti)) {
+        cloned.roughness = m3.roughness !== undefined ? m3.roughness : cloned.roughness;
+      }
+      if (cloned.emissive && (emEd || (!hasMulti && m3.emissive !== undefined))) {
+        cloned.emissive.set(m3.emissive || '#000000');
+      }
+      if (typeof cloned.emissiveIntensity === 'number' && (emIntEd || (!hasMulti && m3.emissiveIntensity !== undefined))) {
+        cloned.emissiveIntensity = m3.emissiveIntensity !== undefined ? m3.emissiveIntensity : 0;
+      }
+      if ('clearcoat' in cloned && typeof m3.clearcoat === 'number' && m3.clearcoat > 0) {
+        cloned.clearcoat = m3.clearcoat;
+        cloned.clearcoatRoughness = m3.clearcoatRoughness !== undefined ? m3.clearcoatRoughness : 0.12;
+      }
+      if (!isSoftGl && 'transmission' in cloned && typeof m3.transmission === 'number') {
+        cloned.transmission = m3.transmission;
+      }
+      if (m3.normalMapEnabled === false && 'normalMap' in cloned) cloned.normalMap = null;
+      if (cloned.normalScale && typeof m3.normalScale === 'number') cloned.normalScale.set(m3.normalScale, m3.normalScale);
+      if (m3.roughnessMapEnabled === false && 'roughnessMap' in cloned) cloned.roughnessMap = null;
+      if (m3.metalnessMapEnabled === false && 'metalnessMap' in cloned) cloned.metalnessMap = null;
+      if ('aoMap' in cloned) {
+        if (m3.aoMapEnabled === false) cloned.aoMap = null;
+        else if (typeof m3.aoIntensity === 'number') cloned.aoMapIntensity = m3.aoIntensity;
+      }
+      if (m3.emissiveMapEnabled === false && 'emissiveMap' in cloned) cloned.emissiveMap = null;
+      var baseOp = typeof srcMat.opacity === 'number' ? srcMat.opacity : 1;
+      var effOp = opacity < 1 ? opacity : baseOp;
+      cloned.transparent = Boolean(srcMat.transparent) || effOp < 0.999 || (!isSoftGl && (m3.transmission || 0) > 0);
+      cloned.opacity = effOp;
+      cloned.needsUpdate = true;
+      return cloned;
+    }
+
+    function normalizeBoneKey3D(name) {
+      return String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    }
+
+    function findBoneObjectInRoot3D(root, boneName) {
+      if (!root || !boneName) return null;
+      var exact = root.getObjectByName(boneName);
+      if (exact) return exact;
+      var normTgt = normalizeBoneKey3D(boneName);
+      var found = null;
+      root.traverse(function (ch) {
+        if (!found && ch.name && normalizeBoneKey3D(ch.name) === normTgt) found = ch;
+      });
+      return found;
+    }
+
+    function resolveBoneSocketScale3D(t3, bs) {
+      var bx = bs && bs.scaleX !== undefined ? Number(bs.scaleX) : 1;
+      var by = bs && bs.scaleY !== undefined ? Number(bs.scaleY) : 1;
+      var bz = bs && bs.scaleZ !== undefined ? Number(bs.scaleZ) : 1;
+      return {
+        x: safeScale3D((isFinite(t3.sx) ? t3.sx : 1) * (isFinite(bx) ? bx : 1)),
+        y: safeScale3D((isFinite(t3.sy) ? t3.sy : 1) * (isFinite(by) ? by : 1)),
+        z: safeScale3D((isFinite(t3.sz) ? t3.sz : 1) * (isFinite(bz) ? bz : 1))
+      };
+    }
+
+    function parseCmpVal3D(raw) {
+      if (typeof raw === 'boolean' || typeof raw === 'number') return raw;
+      var s = String(raw !== undefined && raw !== null ? raw : '').trim();
+      if (s === 'true') return true;
+      if (s === 'false') return false;
+      if (s !== '' && !isNaN(Number(s))) return Number(s);
+      return s;
+    }
+
+    function evaluateBoneSocketVisibility3D(rule, varsMap, defVis) {
+      if (!rule || !rule.enabled || !rule.variableName || !String(rule.variableName).trim()) return defVis;
+      var vName = String(rule.variableName).trim();
+      var actual = parseCmpVal3D(varsMap && varsMap.has(vName) ? varsMap.get(vName) : false);
+      var expected = parseCmpVal3D(rule.value);
+      if (rule.operator === '==') return actual === expected || String(actual) === String(expected);
+      if (rule.operator === '!=') return actual !== expected && String(actual) !== String(expected);
+      if (rule.operator === '>') return Number(actual) > Number(expected);
+      if (rule.operator === '>=') return Number(actual) >= Number(expected);
+      if (rule.operator === '<') return Number(actual) < Number(expected);
+      if (rule.operator === '<=') return Number(actual) <= Number(expected);
+      return defVis;
     }
 
     function getWorldT3(o, objs) {
@@ -2893,6 +3237,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       var target = scenes.find(function (s) { return s.id === idOrName || s.name === idOrName; }) || scenes[0];
       if (!target) return;
       currentScene = cloneData(target);
+      clearRawGlbCache3D();
       clearAllStreamingResources3D();
       currentActiveDpr3D = software ? 1 : Math.min(window.devicePixelRatio || 1, getMaxDpr3D(currentScene));
       webgl.setPixelRatio(currentActiveDpr3D);
@@ -3103,6 +3448,107 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
               var cancelledGlb = false;
               var mountedRootRef = null;
               var mountedLodRef = null;
+              if (m3.glbNodePath) {
+                loadRawModel3DAsset(m3.glbAssetId, function (loadedRaw) {
+                  if (cancelledGlb) { if (onDone) onDone(function () {}); return; }
+                  var targetRaw = resolveGlbNodeByPath3D(loadedRaw.root, m3.glbNodePath, m3.glbNodeName);
+                  if (!targetRaw || !targetRaw.isMesh) {
+                    if (onDone) onDone(function () {});
+                    return;
+                  }
+                  var nodeWrapper = new THREE.Group();
+                  var buildMats = function (origM) {
+                    if (Array.isArray(origM)) {
+                      return origM.map(function (mm) { return cloneUnpackedMaterial3D(mm, m3, src.opacity !== undefined ? src.opacity : 1, software, origM.length > 1); });
+                    }
+                    return cloneUnpackedMaterial3D(origM, m3, src.opacity !== undefined ? src.opacity : 1, software, false);
+                  };
+                  var bindUnpackedTex = function (aid, slot, isCol) {
+                    if (!aid || !assetMap.has(aid)) return;
+                    loadTexture3D(aid, function (t) {
+                      if (cancelledGlb) return;
+                      if (isCol) t.colorSpace = THREE.SRGBColorSpace;
+                      var finalTex = m3.uvTransform ? applyUvTransformToTexture3D(t, m3.uvTransform) : t;
+                      nodeWrapper.traverse(function (ch) {
+                        if (!ch.isMesh || !ch.material) return;
+                        var mArr = Array.isArray(ch.material) ? ch.material : [ch.material];
+                        for (var mi = 0; mi < mArr.length; mi++) {
+                          mArr[mi][slot] = finalTex;
+                          if (slot === 'map' && mArr[mi].color) mArr[mi].color.set(m3.color && m3.glbBaselineColor && m3.color.toLowerCase() !== m3.glbBaselineColor.toLowerCase() ? m3.color : '#ffffff');
+                          if (slot === 'normalMap' && mArr[mi].normalScale) {
+                            var nsU = typeof m3.normalScale === 'number' ? m3.normalScale : 1;
+                            mArr[mi].normalScale.set(nsU, nsU);
+                          }
+                          if (slot === 'aoMap') mArr[mi].aoMapIntensity = typeof m3.aoIntensity === 'number' ? m3.aoIntensity : 0.9;
+                          mArr[mi].needsUpdate = true;
+                        }
+                      });
+                    });
+                  };
+                  if (targetRaw.isSkinnedMesh && targetRaw.skeleton && targetRaw.skeleton.bones && targetRaw.skeleton.bones.length > 0) {
+                    var clonedRig = safeCloneObject3D3D(loadedRaw.root);
+                    var clonedTgt = resolveGlbNodeByPath3D(clonedRig, m3.glbNodePath, m3.glbNodeName);
+                    clonedRig.traverse(function (ch) {
+                      if (ch.isMesh) {
+                        if (ch === clonedTgt) {
+                          ch.visible = true;
+                          ch.castShadow = m3.castShadow !== false && !software;
+                          ch.receiveShadow = m3.receiveShadow !== false && !software;
+                          ch.frustumCulled = false;
+                          if (m3.uvTransform && m3.uvTransform.projection && m3.uvTransform.projection !== 'mesh_uv' && ch.geometry) {
+                            var pgSk = ch.geometry.clone();
+                            generateUvProjection3D(pgSk, m3.uvTransform.projection);
+                            ch.geometry = pgSk;
+                          }
+                          if (ch.material) {
+                            ch.material = buildMats(ch.material);
+                            if (m3.uvTransform) applyUvTransformToMaterial3D(ch.material, m3.uvTransform);
+                          }
+                          if (ch.isSkinnedMesh && ch.skeleton) { try { ch.skeleton.update(); } catch (_) {} }
+                        } else {
+                          ch.visible = false;
+                        }
+                      }
+                    });
+                    nodeWrapper.add(clonedRig);
+                  } else {
+                    var nextMat = targetRaw.material ? buildMats(targetRaw.material) : new THREE.MeshStandardMaterial({ color: m3.color || '#cccccc', metalness: m3.metalness !== undefined ? m3.metalness : 0.15, roughness: m3.roughness !== undefined ? m3.roughness : 0.65 });
+                    var rawGeom = targetRaw.geometry;
+                    var projGeom = m3.uvTransform && m3.uvTransform.projection && m3.uvTransform.projection !== 'mesh_uv' ? rawGeom.clone() : rawGeom;
+                    if (projGeom !== rawGeom) generateUvProjection3D(projGeom, m3.uvTransform.projection);
+                    if (m3.uvTransform) applyUvTransformToMaterial3D(nextMat, m3.uvTransform);
+                    var pieceMesh = new THREE.Mesh(projGeom, nextMat);
+                    pieceMesh.castShadow = m3.castShadow !== false && !software;
+                    pieceMesh.receiveShadow = m3.receiveShadow !== false && !software;
+                    pieceMesh.frustumCulled = src.optimization && src.optimization.frustumCulling !== undefined ? src.optimization.frustumCulling : true;
+                    nodeWrapper.add(pieceMesh);
+                  }
+                  if (m3.textureAssetId) bindUnpackedTex(m3.textureAssetId, 'map', true);
+                  if (m3.normalAssetId && m3.normalMapEnabled !== false) bindUnpackedTex(m3.normalAssetId, 'normalMap', false);
+                  if (m3.roughnessAssetId && m3.roughnessMapEnabled !== false) bindUnpackedTex(m3.roughnessAssetId, 'roughnessMap', false);
+                  if (m3.metalnessAssetId && m3.metalnessMapEnabled !== false) bindUnpackedTex(m3.metalnessAssetId, 'metalnessMap', false);
+                  if (m3.aoAssetId && m3.aoMapEnabled !== false) bindUnpackedTex(m3.aoAssetId, 'aoMap', false);
+                  if (m3.emissiveAssetId && m3.emissiveMapEnabled !== false) bindUnpackedTex(m3.emissiveAssetId, 'emissiveMap', true);
+                  mountedRootRef = nodeWrapper;
+                  grp.add(nodeWrapper);
+                  loadedRoots3D.set(src.id, nodeWrapper);
+                  var p3SrcU = src.physics3d;
+                  if ((p3SrcU && p3SrcU.shape === 'mesh_exact') || ((!p3SrcU || p3SrcU.bodyType !== 'dynamic') && (!p3SrcU || p3SrcU.cameraCollision !== 'never'))) {
+                    grp.position.set(t3.x, t3.y, t3.z);
+                    grp.rotation.set(t3.rx * DEG2RAD, t3.ry * DEG2RAD, t3.rz * DEG2RAD);
+                    grp.scale.set(safeScale3D(t3.sx), safeScale3D(t3.sy), safeScale3D(t3.sz));
+                    trimeshCache.set(src.id, extractTrimeshFromObject3D(grp));
+                  }
+                  if (onDone) {
+                    onDone(function () {
+                      cancelledGlb = true;
+                      loadedRoots3D.delete(src.id);
+                      if (mountedRootRef) { grp.remove(mountedRootRef); disposeObject3DTree3D(mountedRootRef); mountedRootRef = null; }
+                    });
+                  }
+                });
+                return;
+              }
               loadModel3DAsset(m3.glbAssetId, 1.0, function (loaded) {
                 if (cancelledGlb) { disposeObject3DTree3D(loaded.root); if (onDone) onDone(function () {}); return; }
                 mountedRootRef = loaded.root;
@@ -3114,6 +3560,17 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
                     ch.castShadow = m3.castShadow !== false && !software;
                     ch.receiveShadow = m3.receiveShadow !== false && !software;
                     ch.frustumCulled = ch.isSkinnedMesh ? false : (src.optimization && src.optimization.frustumCulling !== undefined ? src.optimization.frustumCulling : true);
+                    if (m3.uvTransform) {
+                      if (!ch.isSkinnedMesh && m3.uvTransform.projection && m3.uvTransform.projection !== 'mesh_uv' && ch.geometry) {
+                        var clonedPg = ch.geometry.clone();
+                        generateUvProjection3D(clonedPg, m3.uvTransform.projection);
+                        ch.geometry = clonedPg;
+                      }
+                      if (ch.material) {
+                        ch.material = Array.isArray(ch.material) ? ch.material.map(function (mm) { return mm.clone(); }) : ch.material.clone();
+                        applyUvTransformToMaterial3D(ch.material, m3.uvTransform);
+                      }
+                    }
                     if (ch.isSkinnedMesh && ch.skeleton) {
                       try { ch.skeleton.update(); } catch (_) {}
                     }
@@ -3136,7 +3593,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
                 if (needsTriCam) {
                   grp.position.set(t3.x, t3.y, t3.z);
                   grp.rotation.set(t3.rx * DEG2RAD, t3.ry * DEG2RAD, t3.rz * DEG2RAD);
-                  grp.scale.set(t3.sx, t3.sy, t3.sz);
+                  grp.scale.set(safeScale3D(t3.sx), safeScale3D(t3.sy), safeScale3D(t3.sz));
                   trimeshCache.set(src.id, extractTrimeshFromObject3D(grp));
                 }
                 var extraIds = Array.from(new Set((src.animStateMachine && src.animStateMachine.states ? src.animStateMachine.states : []).map(function (s) { return s.assetId; }).filter(function (id) { return id && id !== m3.glbAssetId && (assetMap.has(id) || OFFLINE_ASSETS[id]); })));
@@ -3216,6 +3673,8 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
             var pbrGeo = buildModularGeometry(m3);
             var ccVal = m3.clearcoat !== undefined ? m3.clearcoat : 0;
             var transVal = software ? 0 : (m3.transmission !== undefined ? m3.transmission : 0);
+            var nsM = typeof m3.normalScale === 'number' ? m3.normalScale : 1;
+            var aoIntM = typeof m3.aoIntensity === 'number' ? m3.aoIntensity : 0.9;
             var matOpts = {
               color: isTerrain || (m3.shape === 'plane' && !m3.textureAssetId) ? '#ffffff' : (m3.color || '#3b82f6'),
               vertexColors: isTerrain,
@@ -3223,6 +3682,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
               roughness: isTerrain ? 0.88 : (m3.roughness !== undefined ? m3.roughness : 0.65),
               emissive: m3.emissive ? new THREE.Color(m3.emissive) : new THREE.Color(0x000000),
               emissiveIntensity: m3.emissiveIntensity !== undefined ? m3.emissiveIntensity : 0,
+              normalScale: new THREE.Vector2(nsM, nsM),
               envMapIntensity: 1.15,
               transparent: (src.opacity !== undefined && src.opacity < 1) || transVal > 0,
               opacity: src.opacity !== undefined ? src.opacity : 1
@@ -3234,14 +3694,15 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
               if (!assetId || !assetMap.has(assetId)) return;
               if (currentScene.worldStreaming && currentScene.worldStreaming.enabled) {
                 var tList = streamedTexTargets3D.get(assetId) || [];
-                tList.push({ mat: mat, slot: slot, isColor: isColor });
+                tList.push({ mat: mat, slot: slot, isColor: isColor, uvCfg: m3.uvTransform || null, aoIntensity: aoIntM });
                 streamedTexTargets3D.set(assetId, tList);
                 return;
               }
               loadTexture3D(assetId, function (t) {
                 if (isColor) t.colorSpace = THREE.SRGBColorSpace;
-                mat[slot] = t;
-                if (slot === 'aoMap') mat.aoMapIntensity = 0.9;
+                var finalT = m3.uvTransform ? applyUvTransformToTexture3D(t, m3.uvTransform) : t;
+                mat[slot] = finalT;
+                if (slot === 'aoMap') mat.aoMapIntensity = aoIntM;
                 mat.needsUpdate = true;
               });
             }
@@ -3256,14 +3717,15 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
                 gCtx.strokeStyle = 'rgba(148,163,184,0.22)'; gCtx.lineWidth = 2; gCtx.strokeRect(1, 1, 254, 254);
                 var gTex = new THREE.CanvasTexture(gCan); gTex.colorSpace = THREE.SRGBColorSpace;
                 gTex.wrapS = THREE.RepeatWrapping; gTex.wrapT = THREE.RepeatWrapping; gTex.repeat.set(14, 14);
+                if (m3.uvTransform) gTex = applyUvTransformToTexture3D(gTex, m3.uvTransform);
                 mat.map = gTex; mat.needsUpdate = true;
               }
             }
-            bindOrStreamTex3D(m3.normalAssetId, 'normalMap', false);
-            bindOrStreamTex3D(m3.roughnessAssetId, 'roughnessMap', false);
-            bindOrStreamTex3D(m3.metalnessAssetId, 'metalnessMap', false);
-            bindOrStreamTex3D(m3.emissiveAssetId, 'emissiveMap', true);
-            if (m3.aoAssetId && assetMap.has(m3.aoAssetId)) {
+            if (m3.normalMapEnabled !== false) bindOrStreamTex3D(m3.normalAssetId, 'normalMap', false);
+            if (m3.roughnessMapEnabled !== false) bindOrStreamTex3D(m3.roughnessAssetId, 'roughnessMap', false);
+            if (m3.metalnessMapEnabled !== false) bindOrStreamTex3D(m3.metalnessAssetId, 'metalnessMap', false);
+            if (m3.emissiveMapEnabled !== false) bindOrStreamTex3D(m3.emissiveAssetId, 'emissiveMap', true);
+            if (m3.aoAssetId && m3.aoMapEnabled !== false && assetMap.has(m3.aoAssetId)) {
               if (pbrGeo.attributes && pbrGeo.attributes.uv && !pbrGeo.attributes.uv2) pbrGeo.setAttribute('uv2', pbrGeo.attributes.uv);
               bindOrStreamTex3D(m3.aoAssetId, 'aoMap', false);
             }
@@ -5991,17 +6453,19 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         if (pendingBoneSockets3D.length > 0) {
           for (var bsi = pendingBoneSockets3D.length - 1; bsi >= 0; bsi--) {
             var bs = pendingBoneSockets3D[bsi];
-            var pRoot = loadedRoots3D.get(bs.parentId);
+            var pRoot = loadedRoots3D.get(bs.parentId) || nodeMap3d.get(bs.parentId);
             var cNode = meshBindings.get(bs.childId);
             var bName = bs.obj.boneSocket && bs.obj.boneSocket.boneName;
             if (pRoot && cNode && bName) {
-              var foundBone = pRoot.getObjectByName(bName);
+              var foundBone = findBoneObjectInRoot3D(pRoot, bName);
               if (foundBone) {
                 foundBone.add(cNode);
                 var sck = bs.obj.boneSocket;
                 cNode.userData.boneAttached = true;
                 cNode.position.set(sck.offsetX || 0, sck.offsetY || 0, sck.offsetZ || 0);
                 cNode.rotation.set((sck.rotX || 0) * DEG2RAD, (sck.rotY || 0) * DEG2RAD, (sck.rotZ || 0) * DEG2RAD);
+                var bSc = resolveBoneSocketScale3D(bs.obj.transform3d || { sx: 1, sy: 1, sz: 1 }, sck);
+                cNode.scale.set(bSc.x, bSc.y, bSc.z);
               }
               pendingBoneSockets3D.splice(bsi, 1);
             }
@@ -6011,6 +6475,9 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         objs.forEach(function (o) {
           var mesh = meshBindings.get(o.id);
           var vis = o.visible;
+          if (vis && o.source && o.source.boneSocket && o.source.boneSocket.visibilityCondition) {
+            vis = evaluateBoneSocketVisibility3D(o.source.boneSocket.visibilityCondition, variables, vis);
+          }
           if (mesh) {
             if (vis && activeStreamState3D) {
               var actV = activeStreamState3D.objectActivity.get(o.id) || 'near';
@@ -6054,16 +6521,18 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
             mesh.visible = vis;
             if (vis && !foliageBindings.has(o.id)) {
               if (mesh.userData.vehicleAnimatedPart) {
-                mesh.scale.set(o.t3.sx, o.t3.sy, o.t3.sz);
+                mesh.scale.set(safeScale3D(o.t3.sx), safeScale3D(o.t3.sy), safeScale3D(o.t3.sz));
               } else if (!mesh.userData.boneAttached) {
                 mesh.position.set(o.t3.x, o.t3.y, o.t3.z);
                 mesh.rotation.set(o.t3.rx * DEG2RAD, o.t3.ry * DEG2RAD, o.t3.rz * DEG2RAD, (o.source.vehicle && o.source.vehicle.enabled) ? 'YXZ' : 'XYZ');
+                if (!waterBindings.has(o.id)) mesh.scale.set(safeScale3D(o.t3.sx), safeScale3D(o.t3.sy), safeScale3D(o.t3.sz));
               } else if (o.source.boneSocket) {
                 var sk = o.source.boneSocket;
                 mesh.position.set(sk.offsetX || 0, sk.offsetY || 0, sk.offsetZ || 0);
                 mesh.rotation.set((sk.rotX || 0) * DEG2RAD, (sk.rotY || 0) * DEG2RAD, (sk.rotZ || 0) * DEG2RAD);
+                var skSc = resolveBoneSocketScale3D(o.t3, sk);
+                mesh.scale.set(skSc.x, skSc.y, skSc.z);
               }
-              if (!waterBindings.has(o.id) && !mesh.userData.vehicleAnimatedPart) mesh.scale.set(o.t3.sx, o.t3.sy, o.t3.sz);
             }
           }
           var mm = mixerMap.get(o.id);

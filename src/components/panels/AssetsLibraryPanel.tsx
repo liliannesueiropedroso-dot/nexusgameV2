@@ -3,6 +3,7 @@ import {
   Folder,
   FolderPlus,
   ImagePlus,
+  Layers,
   Music,
   Package,
   Play,
@@ -40,6 +41,8 @@ interface AssetsLibraryPanelProps {
   onMoveAssetToFolder?: (assetId: string, folderId: string | null) => void;
   onInstantiatePrefab?: (prefabId: string) => void;
   onDeletePrefab?: (prefabId: string) => void;
+  onImportAndUnpackGlbFiles?: (files: File[]) => void;
+  onUnpackAssetToScene?: (assetId: string) => void;
 }
 
 export const AssetsLibraryPanel: React.FC<AssetsLibraryPanelProps> = ({
@@ -59,6 +62,8 @@ export const AssetsLibraryPanel: React.FC<AssetsLibraryPanelProps> = ({
   onMoveAssetToFolder,
   onInstantiatePrefab,
   onDeletePrefab,
+  onImportAndUnpackGlbFiles,
+  onUnpackAssetToScene,
 }) => {
   const [query, setQuery] = useState('');
   const [mediaFilter, setMediaFilter] = useState<'all' | 'image' | 'audio' | 'model3d'>('all');
@@ -66,6 +71,7 @@ export const AssetsLibraryPanel: React.FC<AssetsLibraryPanelProps> = ({
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [isDragOver, setIsDragOver] = useState(false);
+  const [unpackOnImport, setUnpackOnImport] = useState(false);
   const [viewingAssetId, setViewingAssetId] = useState<string | null>(null);
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(() =>
     sharedAudioEngine.getCurrentMusicAssetId()
@@ -110,11 +116,21 @@ export const AssetsLibraryPanel: React.FC<AssetsLibraryPanelProps> = ({
     });
   }, [assets, query, selectedFolderId, mediaFilter]);
 
+  const dispatchImportFiles = (list: File[]) => {
+    if (list.length === 0) return;
+    const hasGlb = list.some((f) => /\.(glb|gltf)$/i.test(f.name));
+    if (unpackOnImport && hasGlb && onImportAndUnpackGlbFiles) {
+      onImportAndUnpackGlbFiles(list);
+    } else {
+      onImportFiles(list);
+    }
+  };
+
   const handleDropFiles = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragOver(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      onImportFiles(Array.from(e.dataTransfer.files));
+      dispatchImportFiles(Array.from(e.dataTransfer.files));
     }
   };
 
@@ -158,12 +174,12 @@ export const AssetsLibraryPanel: React.FC<AssetsLibraryPanelProps> = ({
           ref={fileInputRef}
           type="file"
           multiple
-          accept=".png,.jpg,.jpeg,.webp,.svg,.wav,.mp3,.ogg,.m4a,.aac,.flac,.webm,.glb,.gltf,.fbx,image/*,audio/*"
+          accept=".png,.jpg,.jpeg,.webp,.svg,.wav,.mp3,.ogg,.m4a,.aac,.flac,.webm,.glb,.gltf,.bin,.fbx,image/*,audio/*"
           className="hidden"
           onChange={(e) => {
             const list = e.target.files ? Array.from(e.target.files) : [];
             if (list.length > 0) {
-              onImportFiles(list);
+              dispatchImportFiles(list);
               e.target.value = '';
             }
           }}
@@ -261,6 +277,18 @@ export const AssetsLibraryPanel: React.FC<AssetsLibraryPanelProps> = ({
             </button>
           ))}
         </div>
+
+        {onImportAndUnpackGlbFiles && (
+          <label className="flex items-center justify-between gap-2 rounded border border-[#2d2d37] bg-[#17171c] px-2 py-1 text-[10px] text-zinc-300 cursor-pointer">
+            <span className="truncate">Desplegar GLB/GLTF en escena al importar</span>
+            <input
+              type="checkbox"
+              checked={unpackOnImport}
+              onChange={(e) => setUnpackOnImport(e.target.checked)}
+              className="accent-violet-500"
+            />
+          </label>
+        )}
 
         {creatingFolder && (
           <form onSubmit={handleConfirmCreateFolder} className="flex items-center gap-1">
@@ -497,6 +525,19 @@ export const AssetsLibraryPanel: React.FC<AssetsLibraryPanelProps> = ({
                                 <RefreshCw className="h-3 w-3" />
                               </button>
                             )}
+                          {onUnpackAssetToScene &&
+                            asset.kind === 'model3d' &&
+                            (asset.format === 'glb' || asset.format === 'gltf') && (
+                              <button
+                                type="button"
+                                onClick={() => onUnpackAssetToScene(asset.id)}
+                                title="Desplegar jerarquía GLB/GLTF en la escena activa"
+                                aria-label={`Desplegar ${asset.name} en escena`}
+                                className="rounded bg-violet-600 p-1 text-white shadow hover:bg-violet-500"
+                              >
+                                <Layers className="h-3 w-3" />
+                              </button>
+                            )}
                           <button
                             type="button"
                             onClick={() => onAddSpriteFromAsset(asset.id)}
@@ -563,6 +604,7 @@ export const AssetsLibraryPanel: React.FC<AssetsLibraryPanelProps> = ({
         onClose={() => setViewingAssetId(null)}
         onInsertToScene={onAddSpriteFromAsset}
         onAssignToSelected={onAssignAssetToSelected}
+        onUnpackToScene={onUnpackAssetToScene}
       />
     </div>
   );

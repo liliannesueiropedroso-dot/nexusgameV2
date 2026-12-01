@@ -81,15 +81,36 @@ export interface AnimationFrameEvent {
   particlePreset?: ParticlePresetId;
 }
 
+export type BoneSocketSlotPreset =
+  | 'right_hand'
+  | 'left_hand'
+  | 'back'
+  | 'head'
+  | 'chest'
+  | 'waist'
+  | 'custom';
+
+export interface BoneSocketConditionRule {
+  enabled: boolean;
+  variableName: string;
+  operator: '==' | '!=' | '>' | '>=' | '<' | '<=';
+  value: string | number | boolean;
+}
+
 export interface BoneSocketAttachment3D {
   parentObjectId: string;
   boneName: string;
+  slotPreset?: BoneSocketSlotPreset;
   offsetX: number;
   offsetY: number;
   offsetZ: number;
   rotX?: number;
   rotY?: number;
   rotZ?: number;
+  scaleX?: number;
+  scaleY?: number;
+  scaleZ?: number;
+  visibilityCondition?: BoneSocketConditionRule;
 }
 
 export type CollisionLayer =
@@ -954,6 +975,23 @@ export type PbrMaterialPresetId =
   | 'glass'
   | 'neon';
 
+export type UvProjectionMode =
+  | 'mesh_uv'
+  | 'box_triplanar'
+  | 'planar_xz'
+  | 'planar_xy'
+  | 'cylindrical';
+
+export interface UvTransformConfig {
+  repeatX: number;
+  repeatY: number;
+  offsetX: number;
+  offsetY: number;
+  rotationDeg: number;
+  wrapMode?: 'repeat' | 'clamp' | 'mirror';
+  projection?: UvProjectionMode;
+}
+
 export interface Mesh3DProperties {
   shape: Mesh3DShape;
   color: string;
@@ -969,11 +1007,27 @@ export interface Mesh3DProperties {
   metalnessAssetId?: string | null;
   aoAssetId?: string | null;
   emissiveAssetId?: string | null;
+  normalScale?: number;
+  aoIntensity?: number;
+  normalMapEnabled?: boolean;
+  roughnessMapEnabled?: boolean;
+  metalnessMapEnabled?: boolean;
+  aoMapEnabled?: boolean;
+  emissiveMapEnabled?: boolean;
   clearcoat?: number;
   clearcoatRoughness?: number;
   transmission?: number;
   materialPreset?: PbrMaterialPresetId;
+  uvTransform?: UvTransformConfig;
   glbAssetId?: string | null;
+  glbNodePath?: string | null;
+  glbNodeName?: string | null;
+  glbHasEmbeddedTexture?: boolean;
+  glbBaselineColor?: string;
+  glbBaselineMetalness?: number;
+  glbBaselineRoughness?: number;
+  glbBaselineEmissive?: string;
+  glbBaselineEmissiveIntensity?: number;
   clipNames?: string[];
   csgGeometryJson?: SerializedCsgGeometry;
   terrainData?: TerrainData;

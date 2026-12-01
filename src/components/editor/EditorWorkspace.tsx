@@ -33,6 +33,7 @@ import type {
 } from '../../engine/core/types';
 import { createGameObject } from '../../engine/objects/factory';
 import { extractScriptParamsSchema } from '../../engine/scripting/scriptRuntime';
+import { unpackGlbBlobToSceneObjects } from '../../engine/three3d/glbSceneUnpacker';
 import { compileProjectToHtml5Zip } from '../../export/html5/html5Compiler';
 import type { Html5CompileOptions } from '../../export/html5/portalSdks';
 import { exportProjectToZip, triggerBlobDownload } from '../../export/zipExporter';
@@ -123,6 +124,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   const [activeTool, setActiveTool] = useState<EditorTool>('select');
   const [camera, setCamera] = useState<CameraState>({ x: 40, y: 40, zoom: 0.75 });
   const [fitRequestTick, setFitRequestTick] = useState(0);
+  const [focusRequestTick, setFocusRequestTick] = useState(0);
   const [pointerCoords, setPointerCoords] = useState<{ x: number; y: number } | null>(null);
 
   const [rightTab, setRightTab] = useState<RightTab>('inspector');
@@ -812,19 +814,154 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     [commitProjectChange, onNotify]
   );
 
+  const handleUnpackGlbAssetToScene = useCallback(
+    async (assetId: string) => {
+      const currentProj = actionsRef.current.history.present;
+      const asset = currentProj.assets.find((a) => a.id === assetId);
+      const blob = assetBlobs.get(assetId);
+      if (!asset || !blob) {
+        onNotify('error', 'No se encontró el archivo GLB/GLTF en memoria para desplegar.');
+        return;
+      }
+      const scene =
+        currentProj.scenes.find((s) => s.id === currentProj.activeSceneId) ??
+        currentProj.scenes[0];
+      if (!scene) return;
+      try {
+        const res = await unpackGlbBlobToSceneObjects(
+          blob,
+          asset.filename || asset.format,
+          asset.id,
+          asset.name,
+          scene.objects
+        );
+        if (res.createdObjects.length === 0) {
+          onNotify('info', `"${asset.name}" no contiene nodos desplegables.`);
+          return;
+        }
+        updateActiveSceneCommitted((s) => ({
+          ...s,
+          objects: [...s.objects, ...res.createdObjects],
+        }));
+        if (res.rootId) setSelectedIds([res.rootId]);
+        onNotify(
+          'success',
+          `Escena GLB "${asset.name}" desplegada: ${res.stats.totalObjects} nodos (${res.stats.meshes} mallas, ${res.stats.groups} grupos, ${res.stats.lights} luces, ${res.stats.cameras} cámaras).`
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Error al desplegar escena GLB/GLTF';
+        onNotify('error', msg);
+      }
+    },
+    [assetBlobs, onNotify, updateActiveSceneCommitted]
+  );
+
+  const handleImportAndUnpackGlbFiles = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0) return;
+      const assetFiles = files.filter((f) => !/\.bin$/i.test(f.name));
+      const { imported, errors } = await importImageFiles(assetFiles);
+      if (errors.length > 0) {
+        onNotify('error', errors.join('\n'));
+      }
+      if (imported.length === 0) return;
+
+      const currentProj = actionsRef.current.history.present;
+      const activeSc =
+        currentProj.scenes.find((s) => s.id === currentProj.activeSceneId) ??
+        currentProj.scenes[0];
+
+      try {
+        for (const item of imported) {
+          await nexusStorage.saveAssetBlob(
+            currentProj.id,
+            item.meta.id,
+            item.blob,
+            item.meta.mimeType
+          );
+        }
+
+        setAssetBlobs((prev) => {
+          const next = new Map(prev);
+          for (const item of imported) {
+            next.set(item.meta.id, item.blob);
+          }
+          return next;
+        });
+
+        const modelItems = imported.filter(
+          (i) =>
+            i.meta.kind === 'model3d' &&
+            (i.meta.format === 'glb' || i.meta.format === 'gltf')
+        );
+
+        let cumulativeObjects = [...(activeSc?.objects ?? [])];
+        const unpackedRootIds: string[] = [];
+        let totalUnpacked = 0;
+
+        for (const mItem of modelItems) {
+          const res = await unpackGlbBlobToSceneObjects(
+            mItem.blob,
+            mItem.meta.filename || mItem.meta.format,
+            mItem.meta.id,
+            mItem.meta.name,
+            cumulativeObjects,
+            files
+          );
+          if (res.createdObjects.length > 0) {
+            cumulativeObjects = [...cumulativeObjects, ...res.createdObjects];
+            totalUnpacked += res.createdObjects.length;
+            if (res.rootId) unpackedRootIds.push(res.rootId);
+          }
+        }
+
+        const nextScenes = activeSc
+          ? currentProj.scenes.map((s) =>
+              s.id === activeSc.id ? { ...s, objects: cumulativeObjects } : s
+            )
+          : currentProj.scenes;
+
+        const nextProject: NexusProject = {
+          ...currentProj,
+          assets: [...currentProj.assets, ...imported.map((i) => i.meta)],
+          scenes: nextScenes,
+        };
+        commitProjectChange(nextProject);
+        await nexusStorage.saveProject(nextProject);
+        setIsDirty(false);
+        setSaveStatus('saved');
+
+        if (unpackedRootIds.length > 0) {
+          setSelectedIds([unpackedRootIds[0]]);
+        }
+        onNotify(
+          'success',
+          totalUnpacked > 0
+            ? `${modelItems.length} modelo(s) importado(s) y desplegado(s) (${totalUnpacked} nodos en escena).`
+            : `${imported.length} recurso(s) importado(s).`
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Error al importar y desplegar GLB';
+        onNotify('error', msg);
+      }
+    },
+    [commitProjectChange, onNotify]
+  );
+
   const handleCreateGeneratedAsset = useCallback(
     async (meta: ProjectAssetMeta, blob: Blob) => {
-      const currentProj = actionsRef.current.history.present;
+      const targetProjId = actionsRef.current.history.present.id;
       try {
-        await nexusStorage.saveAssetBlob(currentProj.id, meta.id, blob, meta.mimeType);
+        await nexusStorage.saveAssetBlob(targetProjId, meta.id, blob, meta.mimeType);
         setAssetBlobs((prev) => {
           const next = new Map(prev);
           next.set(meta.id, blob);
           return next;
         });
+        const latestProj = actionsRef.current.history.present;
         const nextProject: NexusProject = {
-          ...currentProj,
-          assets: [...currentProj.assets, meta],
+          ...latestProj,
+          assets: [...latestProj.assets.filter((a) => a.id !== meta.id), meta],
         };
         commitProjectChange(nextProject);
         await nexusStorage.saveProject(nextProject);
@@ -1500,6 +1637,12 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           onInstantiatePrefab={handleInstantiatePrefab}
           onDeletePrefab={handleDeletePrefab}
           onOpenVehicleWizard={() => setIsVehicleWizardOpen(true)}
+          onImportAndUnpackGlbFiles={(files) => void handleImportAndUnpackGlbFiles(files)}
+          onUnpackAssetToScene={(assetId) => void handleUnpackGlbAssetToScene(assetId)}
+          onFocusObject={(id) => {
+            setSelectedIds([id]);
+            setFocusRequestTick((t) => t + 1);
+          }}
         />
 
         <div className="relative flex min-w-0 flex-1 flex-col">
@@ -1523,6 +1666,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 activeTool={activeTool}
                 assetBlobs={assetBlobs}
                 fitRequestTick={fitRequestTick}
+                focusRequestTick={focusRequestTick}
                 onSelectTool={setActiveTool}
                 onSelectObjects={setSelectedIds}
                 onPreviewObjectsChange={(nextObjects: GameObjectData[]) => {
@@ -1917,7 +2061,9 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 selectedObjects={selectedObjects}
                 assets={project.assets}
                 assetBlobs={assetBlobs}
+                prefabs={project.prefabs}
                 scripts={project.scripts ?? []}
+                variables={project.variables ?? []}
                 projectMode={project.mode ?? '2d'}
                 onUpdateObject={(id, updater) =>
                   updateActiveSceneCommitted((s) => ({
@@ -1929,6 +2075,13 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 onActivateTileBrush={() => setActiveTool('tilebrush')}
                 onImportFiles={handleImportFiles}
                 onCreateAsset={handleCreateGeneratedAsset}
+                onCreateVariable={(newVar) => {
+                  const currentProj = actionsRef.current.history.present;
+                  commitProjectChange({
+                    ...currentProj,
+                    variables: [...(currentProj.variables ?? []), newVar],
+                  });
+                }}
                 onOpenVehicleWizard={() => setIsVehicleWizardOpen(true)}
                 onGroupSelected={handleGroupSelectedObjects}
               />

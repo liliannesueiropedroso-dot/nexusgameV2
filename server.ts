@@ -224,6 +224,24 @@ async function startServer(): Promise<void> {
             ws: false,
             watch: null,
           },
+          plugins: [
+            {
+              name: 'nexus-disable-hmr-ws-client',
+              enforce: 'post',
+              transform(code, id) {
+                if (id.replace(/\\/g, '/').endsWith('/vite/dist/client/client.mjs')) {
+                  return {
+                    code: code.replace(
+                      /createWebSocketModuleRunnerTransport\(\{\s*createConnection:\s*\(\)\s*=>\s*new WebSocket\([^)]*\),\s*pingInterval:\s*hmrTimeout\s*\}\)/g,
+                      '({ connect() {}, disconnect() {}, send() {} })'
+                    ),
+                    map: null,
+                  };
+                }
+                return null;
+              },
+            },
+          ],
           appType: 'spa',
         })
       )

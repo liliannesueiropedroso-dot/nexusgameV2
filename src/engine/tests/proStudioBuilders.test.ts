@@ -15,6 +15,7 @@ import {
 } from '../physics/softBodyPhysics';
 import { buildCompositeVehicleObjects } from '../three3d/vehiclePrefabs';
 import { generatePbrMapsFromRgba, PBR_MATERIAL_PRESETS } from '../three3d/pbrGenerator';
+import { computeFocusCameraPose } from '../three3d/multiTransform';
 import { carveRiverAlongSpline, sampleSpline3D, sculptRoadAlongSpline } from '../three3d/splineTerrain';
 import {
   buildWaterTrailRibbonBuffers,
@@ -187,9 +188,11 @@ test('PBR Sobel generator produces valid tangent-space normal maps and gradient 
       rgba[idx + 3] = 255;
     }
   }
-  const out = generatePbrMapsFromRgba(rgba, w, h, { strength: 2.5 });
+  const out = generatePbrMapsFromRgba(rgba, w, h, { strength: 2.5, baseMetalness: 0.7, aoStrength: 1.5 });
   assert.equal(out.normalRgba.length, w * h * 4);
   assert.equal(out.roughnessRgba.length, w * h * 4);
+  assert.equal(out.metalnessRgba.length, w * h * 4);
+  assert.equal(out.aoRgba.length, w * h * 4);
 
   // Centro plano (x=2): normal apunta en +Z (~255 en canal azul)
   const flatIdx = (8 * w + 2) * 4;
@@ -197,6 +200,22 @@ test('PBR Sobel generator produces valid tangent-space normal maps and gradient 
   // Borde vertical x=7..8: gradiente fuerte en canal R (normal X)
   const edgeIdx = (8 * w + 8) * 4;
   assert.notEqual(out.normalRgba[edgeIdx], 128, 'Filtro Sobel detecta escalón en canal R');
+  // Zona brillante vs oscura cambia metalness y AO
+  const darkIdx = (8 * w + 2) * 4;
+  const brightIdx = (8 * w + 12) * 4;
+  assert.ok(out.metalnessRgba[brightIdx] > out.metalnessRgba[darkIdx], 'Metalness responde a luminosidad');
+  assert.ok(out.aoRgba[darkIdx] < out.aoRgba[brightIdx], 'AO oscurece zonas oscuras/cavidades');
+
+  // computeFocusCameraPose apunta al centro y preserva dirección de mirada
+  const focus = computeFocusCameraPose(
+    { x: 9, y: 1, z: -2 },
+    { x: 11, y: 3, z: 0 },
+    { x: 0, y: 5, z: 10 },
+    { x: 0, y: 0, z: 0 },
+    55
+  );
+  assert.deepEqual(focus.target, { x: 10, y: 2, z: -1 });
+  assert.ok(focus.position.y > focus.target.y && focus.position.z > focus.target.z, 'Mantiene ángulo de cámara al enfocar');
 });
 
 test('Spline 3D interpolation, road flattening + splat weight painting, and river carving', () => {

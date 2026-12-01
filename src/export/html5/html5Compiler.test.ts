@@ -332,4 +332,128 @@ test('2D exported runtime parses cleanly and includes Sequencer and PNG particle
   assert.ok(runtime2dJs.includes('particleSpriteContainer'));
 });
 
+test('3D HTML5 export preserves unpacked GLB nodes, UV transforms, and conditional bone sockets', async () => {
+  const { project, blobs } = makeTestProject('3d');
+  project.variables = [
+    {
+      id: 'var_sword',
+      name: 'arma_equipada',
+      scope: 'global',
+      type: 'boolean',
+      initialValue: true,
+    },
+  ];
+  project.scenes[0].objects.push(
+    {
+      id: 'hero_node',
+      name: 'Hero',
+      type: 'mesh_3d',
+      parentId: null,
+      visible: true,
+      locked: false,
+      transform: { x: 0, y: 0, width: 64, height: 64, rotation: 0, scaleX: 1, scaleY: 1, anchorX: 0.5, anchorY: 0.5 },
+      opacity: 1,
+      tags: ['Player'],
+      layer: 'Default',
+      components: [],
+      transform3d: { x: 0, y: 1, z: 0, rx: 0, ry: 0, rz: 0, sx: 1, sy: 1, sz: 1 },
+      mesh3d: {
+        shape: 'glb',
+        glbAssetId: 'asset_glb',
+        glbNodePath: '0/1',
+        glbNodeName: 'BodyMesh',
+        color: '#ffffff',
+        metalness: 0.2,
+        roughness: 0.6,
+        castShadow: true,
+        receiveShadow: true,
+        uvTransform: {
+          repeatX: 2.5,
+          repeatY: 2.5,
+          offsetX: 0.1,
+          offsetY: 0,
+          rotationDeg: 45,
+          wrapMode: 'repeat',
+          projection: 'box_triplanar',
+        },
+      },
+    },
+    {
+      id: 'sword_node',
+      name: 'Espada',
+      type: 'mesh_3d',
+      parentId: 'hero_node',
+      visible: true,
+      locked: false,
+      transform: { x: 0, y: 0, width: 64, height: 64, rotation: 0, scaleX: 1, scaleY: 1, anchorX: 0.5, anchorY: 0.5 },
+      opacity: 1,
+      tags: [],
+      layer: 'Default',
+      components: [],
+      transform3d: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, sx: 1, sy: 1, sz: 1 },
+      boneSocket: {
+        parentObjectId: 'hero_node',
+        boneName: 'RightHand',
+        slotPreset: 'right_hand',
+        offsetX: 0.05,
+        offsetY: 0.1,
+        offsetZ: 0.02,
+        rotX: 90,
+        rotY: 0,
+        rotZ: 0,
+        scaleX: 1.4,
+        scaleY: 1.4,
+        scaleZ: 1.4,
+        visibilityCondition: {
+          enabled: true,
+          variableName: 'arma_equipada',
+          operator: '==',
+          value: 'true',
+        },
+      },
+      mesh3d: {
+        shape: 'box',
+        color: '#e2e8f0',
+        metalness: 0.85,
+        roughness: 0.2,
+        castShadow: true,
+        receiveShadow: true,
+      },
+    }
+  );
+
+  const res = await compileProjectToHtml5Zip(
+    project,
+    blobs,
+    {
+      portal: 'web',
+      scaleMode: 'letterbox',
+      touchControls: false,
+      showFullscreenButton: false,
+      offlineAssets: true,
+    },
+    undefined,
+    '/* three */'
+  );
+  const zip = await JSZip.loadAsync(await res.blob.arrayBuffer());
+  const runtime3dJs = await zip.file('js/nexus-3d-runtime.js')!.async('string');
+  const gameJson = JSON.parse(await zip.file('data/game.json')!.async('string'));
+
+  assert.doesNotThrow(() => new Function(runtime3dJs));
+  assert.ok(runtime3dJs.includes('function generateUvProjection3D'));
+  assert.ok(runtime3dJs.includes('function resolveGlbNodeByPath3D'));
+  assert.ok(runtime3dJs.includes('function evaluateBoneSocketVisibility3D'));
+  assert.ok(runtime3dJs.includes('function resolveBoneSocketScale3D'));
+  assert.ok(runtime3dJs.includes('clearRawGlbCache3D'));
+
+  const exportedHero = gameJson.scenes[0].objects.find((o: { id: string }) => o.id === 'hero_node');
+  const exportedSword = gameJson.scenes[0].objects.find((o: { id: string }) => o.id === 'sword_node');
+  assert.equal(exportedHero.mesh3d.glbNodePath, '0/1');
+  assert.equal(exportedHero.mesh3d.uvTransform.projection, 'box_triplanar');
+  assert.equal(exportedHero.mesh3d.uvTransform.rotationDeg, 45);
+  assert.equal(exportedSword.boneSocket.scaleX, 1.4);
+  assert.equal(exportedSword.boneSocket.visibilityCondition.variableName, 'arma_equipada');
+});
+
+
 

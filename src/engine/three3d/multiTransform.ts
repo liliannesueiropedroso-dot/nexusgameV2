@@ -129,9 +129,9 @@ function buildWorldMatrixFromT3D(t: Transform3D, order: THREE.EulerOrder): THREE
     )
   );
   const scale = new THREE.Vector3(
-    Math.max(0.05, t.sx),
-    Math.max(0.05, t.sy),
-    Math.max(0.05, t.sz)
+    Math.abs(t.sx) < 1e-4 ? (t.sx < 0 ? -1e-4 : 1e-4) : t.sx,
+    Math.abs(t.sy) < 1e-4 ? (t.sy < 0 ? -1e-4 : 1e-4) : t.sy,
+    Math.abs(t.sz) < 1e-4 ? (t.sz < 0 ? -1e-4 : 1e-4) : t.sz
   );
   return new THREE.Matrix4().compose(pos, quat, scale);
 }
@@ -179,9 +179,9 @@ export function captureMultiTransformSnapshot(
       worldPos: { x: world.x, y: world.y, z: world.z },
       worldQuat: { x: worldQuat.x, y: worldQuat.y, z: worldQuat.z, w: worldQuat.w },
       worldScale: {
-        x: Math.max(0.05, world.sx),
-        y: Math.max(0.05, world.sy),
-        z: Math.max(0.05, world.sz),
+        x: Math.abs(world.sx) < 1e-4 ? (world.sx < 0 ? -1e-4 : 1e-4) : world.sx,
+        y: Math.abs(world.sy) < 1e-4 ? (world.sy < 0 ? -1e-4 : 1e-4) : world.sy,
+        z: Math.abs(world.sz) < 1e-4 ? (world.sz < 0 ? -1e-4 : 1e-4) : world.sz,
       },
       parentWorldInvElements,
     });
@@ -221,9 +221,9 @@ export function applyGroupPivotTransformDelta(params: {
     pivotQuat.w
   ).normalize();
   const scaleVec = new THREE.Vector3(
-    Math.max(0.05, pivotScale.x),
-    Math.max(0.05, pivotScale.y),
-    Math.max(0.05, pivotScale.z)
+    Math.abs(pivotScale.x) < 1e-4 ? 1e-4 : pivotScale.x,
+    Math.abs(pivotScale.y) < 1e-4 ? 1e-4 : pivotScale.y,
+    Math.abs(pivotScale.z) < 1e-4 ? 1e-4 : pivotScale.z
   );
 
   const updates = new Map<string, Transform3D>();
@@ -258,9 +258,9 @@ export function applyGroupPivotTransformDelta(params: {
     newWorldQuat.multiplyQuaternions(deltaQuat, initQuat).normalize();
 
     newWorldScale.set(
-      Math.max(0.05, tSnap.worldScale.x * scaleVec.x),
-      Math.max(0.05, tSnap.worldScale.y * scaleVec.y),
-      Math.max(0.05, tSnap.worldScale.z * scaleVec.z)
+      Math.abs(tSnap.worldScale.x * scaleVec.x) < 1e-4 ? 1e-4 : tSnap.worldScale.x * scaleVec.x,
+      Math.abs(tSnap.worldScale.y * scaleVec.y) < 1e-4 ? 1e-4 : tSnap.worldScale.y * scaleVec.y,
+      Math.abs(tSnap.worldScale.z * scaleVec.z) < 1e-4 ? 1e-4 : tSnap.worldScale.z * scaleVec.z
     );
 
     if (tSnap.parentWorldInvElements) {
@@ -276,15 +276,15 @@ export function applyGroupPivotTransformDelta(params: {
 
     outEuler.setFromQuaternion(outQuat, tSnap.eulerOrder);
     updates.set(tSnap.id, {
-      x: Number(outPos.x.toFixed(3)),
-      y: Number(outPos.y.toFixed(3)),
-      z: Number(outPos.z.toFixed(3)),
-      rx: Number(THREE.MathUtils.radToDeg(outEuler.x).toFixed(1)),
-      ry: Number(THREE.MathUtils.radToDeg(outEuler.y).toFixed(1)),
-      rz: Number(THREE.MathUtils.radToDeg(outEuler.z).toFixed(1)),
-      sx: Number(Math.max(0.05, outScale.x).toFixed(3)),
-      sy: Number(Math.max(0.05, outScale.y).toFixed(3)),
-      sz: Number(Math.max(0.05, outScale.z).toFixed(3)),
+      x: Number(outPos.x.toFixed(4)),
+      y: Number(outPos.y.toFixed(4)),
+      z: Number(outPos.z.toFixed(4)),
+      rx: Number(THREE.MathUtils.radToDeg(outEuler.x).toFixed(2)),
+      ry: Number(THREE.MathUtils.radToDeg(outEuler.y).toFixed(2)),
+      rz: Number(THREE.MathUtils.radToDeg(outEuler.z).toFixed(2)),
+      sx: Number((Math.abs(outScale.x) < 1e-4 ? 1e-4 : outScale.x).toFixed(5)),
+      sy: Number((Math.abs(outScale.y) < 1e-4 ? 1e-4 : outScale.y).toFixed(5)),
+      sz: Number((Math.abs(outScale.z) < 1e-4 ? 1e-4 : outScale.z).toFixed(5)),
     });
   }
 
@@ -383,4 +383,60 @@ export function doesBox3IntersectScreenRect(
     projMaxY < rect.top ||
     projMinY > rect.bottom
   );
+}
+
+export interface FocusCameraPose {
+  position: { x: number; y: number; z: number };
+  target: { x: number; y: number; z: number };
+}
+
+/**
+ * Calcula la posición y el objetivo de cámara óptimos para enfocar (hacer zoom limpio)
+ * sobre el volumen envolvente `boxMin..boxMax` conservando el ángulo actual de vista.
+ */
+export function computeFocusCameraPose(
+  boxMin: { x: number; y: number; z: number },
+  boxMax: { x: number; y: number; z: number },
+  camPos: { x: number; y: number; z: number },
+  orbitTarget: { x: number; y: number; z: number },
+  fovDeg = 55
+): FocusCameraPose {
+  const cx = (boxMin.x + boxMax.x) * 0.5;
+  const cy = (boxMin.y + boxMax.y) * 0.5;
+  const cz = (boxMin.z + boxMax.z) * 0.5;
+
+  const sx = Math.max(0, boxMax.x - boxMin.x);
+  const sy = Math.max(0, boxMax.y - boxMin.y);
+  const sz = Math.max(0, boxMax.z - boxMin.z);
+  const radius = Math.max(0.35, Math.hypot(sx, sy, sz) * 0.5);
+
+  const halfFovRad = THREE.MathUtils.degToRad(Math.max(15, Math.min(110, fovDeg)) * 0.5);
+  const dist = Math.max(0.6, Math.min(240, (radius / Math.sin(halfFovRad)) * 1.18));
+
+  let dx = camPos.x - orbitTarget.x;
+  let dy = camPos.y - orbitTarget.y;
+  let dz = camPos.z - orbitTarget.z;
+  const len = Math.hypot(dx, dy, dz);
+  if (len < 1e-4) {
+    dx = 0.65;
+    dy = 0.45;
+    dz = 0.72;
+  } else {
+    dx /= len;
+    dy /= len;
+    dz /= len;
+  }
+
+  return {
+    target: {
+      x: Number(cx.toFixed(4)),
+      y: Number(cy.toFixed(4)),
+      z: Number(cz.toFixed(4)),
+    },
+    position: {
+      x: Number((cx + dx * dist).toFixed(4)),
+      y: Number((cy + dy * dist).toFixed(4)),
+      z: Number((cz + dz * dist).toFixed(4)),
+    },
+  };
 }

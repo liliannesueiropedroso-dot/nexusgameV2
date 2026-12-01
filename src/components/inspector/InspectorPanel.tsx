@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Bone,
   ChevronDown,
   ChevronRight,
   Code2,
@@ -8,11 +9,13 @@ import {
   Eraser,
   Film,
   Gauge,
+  Layers,
   Link2,
   Mountain,
   Paintbrush,
   Plus,
   RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Sprout,
   Sun,
@@ -36,6 +39,12 @@ import { KeyCaptureField } from '../common/KeyCaptureField';
 import { NumericInput } from '../common/NumericInput';
 import { ImagePointsModal } from '../editor/ImagePointsModal';
 import { AnimationStateMachineModal } from '../three3d/AnimationStateMachineModal';
+import {
+  BoneSocketStudioModal,
+  type BoneSocketApplyPayload,
+  type BoneSocketSourceSpec,
+} from '../three3d/BoneSocketStudioModal';
+import { UvMaterialEditorModal } from '../three3d/UvMaterialEditorModal';
 import { extractModelBoneNames } from '../../engine/three3d/modelLoader';
 import {
   COLLISION_LAYERS,
@@ -51,6 +60,7 @@ import {
   type ObjectOptimizationConfig,
   type ObjectScriptBinding,
   type Physics3DProperties,
+  type ProjectVariable,
   type SceneContextType,
   type SceneData,
   type SceneKind,
@@ -65,6 +75,7 @@ import {
   type TextureSamplingMode,
   type TileBrushMode,
   type TileCollisionKind,
+  type UvProjectionMode,
   type Vehicle4WConfig,
   type VehicleKind3D,
 } from '../../engine/core/types';
@@ -84,7 +95,7 @@ import {
   type MovementProfileId,
 } from '../../engine/physics/characterController2d';
 import { createDefaultColliderForObject } from '../../engine/physics/collision2d';
-import { reparentObject } from '../../engine/core/sceneGraph';
+import { getDescendantIds, reparentObject } from '../../engine/core/sceneGraph';
 import { computeSmartColliderRectsFromBlob } from '../../engine/physics/smartAlphaCollider';
 import {
   extractScriptParamsSchema,
@@ -101,6 +112,7 @@ import {
 } from '../../engine/three3d/multiTransform';
 import type {
   NexusScriptAsset,
+  PrefabDefinition,
   ProjectAssetMeta,
   ProjectMode,
 } from '../../project/models/project';
@@ -113,13 +125,16 @@ interface InspectorPanelProps {
   selectedObjects: GameObjectData[];
   assets: ProjectAssetMeta[];
   assetBlobs?: Map<string, Blob>;
+  prefabs?: PrefabDefinition[];
   scripts?: NexusScriptAsset[];
+  variables?: ProjectVariable[];
   projectMode?: ProjectMode;
   onUpdateObject: (id: string, updater: (obj: GameObjectData) => GameObjectData) => void;
   onUpdateScene: (updater: (scene: SceneData) => SceneData) => void;
   onActivateTileBrush?: () => void;
   onImportFiles?: (files: File[]) => Promise<ProjectAssetMeta[] | void>;
   onCreateAsset?: (meta: ProjectAssetMeta, blob: Blob) => Promise<void> | void;
+  onCreateVariable?: (variable: ProjectVariable) => void;
   onOpenVehicleWizard?: () => void;
   onGroupSelected?: (ids: string[]) => void;
 }
@@ -225,13 +240,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   selectedObjects,
   assets,
   assetBlobs,
+  prefabs = [],
   scripts = [],
+  variables = [],
   projectMode = '2d',
   onUpdateObject,
   onUpdateScene,
   onActivateTileBrush,
   onImportFiles,
   onCreateAsset,
+  onCreateVariable,
   onOpenVehicleWizard,
   onGroupSelected,
 }) => {
@@ -241,6 +259,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [scriptToAdd, setScriptToAdd] = useState<string>('');
   const [sceneScriptToAdd, setSceneScriptToAdd] = useState<string>('');
   const [animModalOpen, setAnimModalOpen] = useState(false);
+  const [boneStudioOpen, setBoneStudioOpen] = useState(false);
+  const [uvEditorOpen, setUvEditorOpen] = useState(false);
   const [spriteAnimModalOpen, setSpriteAnimModalOpen] = useState(false);
   const [imagePointsModalOpen, setImagePointsModalOpen] = useState(false);
   const [parentBoneNames, setParentBoneNames] = useState<string[]>([]);
@@ -248,6 +268,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [archetypeNotice, setArchetypeNotice] = useState<string | null>(null);
   const [generatingPbrMaps, setGeneratingPbrMaps] = useState(false);
   const [pbrNotice, setPbrNotice] = useState<string | null>(null);
+  const [pbrGenStrength, setPbrGenStrength] = useState(2.4);
+  const [pbrGenRoughBase, setPbrGenRoughBase] = useState(0.55);
+  const [pbrGenMetalBase, setPbrGenMetalBase] = useState(0.35);
+  const [pbrGenAoStrength, setPbrGenAoStrength] = useState(1.2);
   const [waterObjToAdd, setWaterObjToAdd] = useState<string>('');
   const [multiDelta3d, setMultiDelta3d] = useState<{ dx: number; dy: number; dz: number }>({
     dx: 0,
@@ -259,7 +283,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const parentObjForBones = singleObj?.parentId
     ? scene.objects.find((o) => o.id === singleObj.parentId) ?? null
     : null;
-  const parentModelAssetId = parentObjForBones?.mesh3d?.glbAssetId ?? null;
+  const parentModelAssetId = useMemo(() => {
+    if (!parentObjForBones) return null;
+    if (parentObjForBones.mesh3d?.glbAssetId) return parentObjForBones.mesh3d.glbAssetId;
+    const descSet = new Set(getDescendantIds(scene.objects, parentObjForBones.id));
+    const descGlb = scene.objects.find(
+      (o) => descSet.has(o.id) && o.mesh3d?.shape === 'glb' && Boolean(o.mesh3d.glbAssetId)
+    );
+    return descGlb?.mesh3d?.glbAssetId ?? null;
+  }, [parentObjForBones, scene.objects]);
 
   useEffect(() => {
     let active = true;
@@ -3364,10 +3396,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </div>
               <div className="text-[10px] text-zinc-400">Escala 3D</div>
               <div className="grid grid-cols-3 gap-1">
-                <NumberField id="t3-sx" label="SX" badge="X" value={t3.sx} step={0.1} min={0.05} onChange={(sx) => patchT3({ sx })} />
-                <NumberField id="t3-sy" label="SY" badge="Y" value={t3.sy} step={0.1} min={0.05} onChange={(sy) => patchT3({ sy })} />
-                <NumberField id="t3-sz" label="SZ" badge="Z" value={t3.sz} step={0.1} min={0.05} onChange={(sz) => patchT3({ sz })} />
+                <NumberField id="t3-sx" label="SX" badge="X" value={t3.sx} step={0.1} min={0.001} onChange={(sx) => patchT3({ sx })} />
+                <NumberField id="t3-sy" label="SY" badge="Y" value={t3.sy} step={0.1} min={0.001} onChange={(sy) => patchT3({ sy })} />
+                <NumberField id="t3-sz" label="SZ" badge="Z" value={t3.sz} step={0.1} min={0.001} onChange={(sz) => patchT3({ sz })} />
               </div>
+
+              <button
+                type="button"
+                onClick={() => setBoneStudioOpen(true)}
+                className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded border border-amber-500/45 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+              >
+                <Bone className="h-3.5 w-3.5 text-amber-400" />
+                <span>Visor Interactivo de Anclaje a Huesos</span>
+              </button>
 
               {obj.parentId && (() => {
                 const bs = obj.boneSocket ?? {
@@ -3437,11 +3478,212 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           <NumberField id="bs-ry" label="RY" value={bs.rotY ?? 0} step={5} onChange={(rotY) => patchBs({ rotY })} />
                           <NumberField id="bs-rz" label="RZ" value={bs.rotZ ?? 0} step={5} onChange={(rotZ) => patchBs({ rotZ })} />
                         </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          <NumberField id="bs-sx" label="Esc X" value={bs.scaleX ?? 1} step={0.05} min={0.01} onChange={(scaleX) => patchBs({ scaleX })} />
+                          <NumberField id="bs-sy" label="Esc Y" value={bs.scaleY ?? 1} step={0.05} min={0.01} onChange={(scaleY) => patchBs({ scaleY })} />
+                          <NumberField id="bs-sz" label="Esc Z" value={bs.scaleZ ?? 1} step={0.05} min={0.01} onChange={(scaleZ) => patchBs({ scaleZ })} />
+                        </div>
+                        {bs.visibilityCondition?.enabled && (
+                          <div className="flex items-center justify-between rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[10px] text-emerald-200">
+                            <span>
+                              Visible si: <strong>{bs.visibilityCondition.variableName}</strong>{' '}
+                              {bs.visibilityCondition.operator} {bs.visibilityCondition.value}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => patchBs({ visibilityCondition: undefined })}
+                              className="text-zinc-400 hover:text-red-300"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        )}
                       </>
                     )}
                   </div>
                 );
               })()}
+
+              {assetBlobs && (
+                <BoneSocketStudioModal
+                  open={boneStudioOpen}
+                  onClose={() => setBoneStudioOpen(false)}
+                  scene={scene}
+                  targetObject={obj}
+                  assets={assets}
+                  assetBlobs={assetBlobs}
+                  prefabs={prefabs}
+                  variables={variables}
+                  onImportFiles={onImportFiles}
+                  onApplyBoneSocket={(payload: BoneSocketApplyPayload) => {
+                    const resolveSourceToObjectId = (
+                      spec: BoneSocketSourceSpec,
+                      currentObjects: GameObjectData[]
+                    ): { objectId: string; objects: GameObjectData[]; label: string } => {
+                      if (spec.kind === 'scene_object') {
+                        const existing = currentObjects.find((o) => o.id === spec.objectId);
+                        return {
+                          objectId: spec.objectId,
+                          objects: currentObjects,
+                          label: existing?.name ?? obj.name,
+                        };
+                      }
+                      if (spec.kind === 'asset_model') {
+                        const meta = assets.find((a) => a.id === spec.assetId);
+                        const created = createGameObject('mesh_3d', currentObjects, {
+                          name: meta?.name || 'Modelo_Anclado',
+                          shape3d: 'glb',
+                          x3d: obj.transform3d?.x ?? 0,
+                          y3d: obj.transform3d?.y ?? 0.5,
+                          z3d: obj.transform3d?.z ?? 0,
+                        });
+                        if (created.mesh3d) {
+                          created.mesh3d.glbAssetId = spec.assetId;
+                        }
+                        return {
+                          objectId: created.id,
+                          objects: [...currentObjects, created],
+                          label: created.name,
+                        };
+                      }
+                      if (spec.kind === 'prefab') {
+                        const pf = prefabs.find((p) => p.id === spec.prefabId);
+                        if (pf && pf.objects.length > 0) {
+                          const idMap = new Map<string, string>();
+                          for (const o of pf.objects) idMap.set(o.id, createId('obj'));
+                          const spawned = pf.objects.map((src) => {
+                            const clone = structuredClone(src);
+                            clone.id = idMap.get(src.id)!;
+                            clone.prefabId = pf.id;
+                            if (clone.parentId && idMap.has(clone.parentId)) {
+                              clone.parentId = idMap.get(clone.parentId)!;
+                            } else if (src.id === pf.rootObjectId) {
+                              clone.parentId = null;
+                            }
+                            if (clone.boneSocket?.parentObjectId && idMap.has(clone.boneSocket.parentObjectId)) {
+                              clone.boneSocket = {
+                                ...clone.boneSocket,
+                                parentObjectId: idMap.get(clone.boneSocket.parentObjectId)!,
+                              };
+                            }
+                            return clone;
+                          });
+                          const rootNewId = idMap.get(pf.rootObjectId) ?? spawned[0].id;
+                          return {
+                            objectId: rootNewId,
+                            objects: [...currentObjects, ...spawned],
+                            label: pf.name,
+                          };
+                        }
+                      }
+                      const mod = createGameObject('mesh_3d', currentObjects, {
+                        name: spec.kind === 'modular_shape' ? spec.label : 'Accesorio',
+                        shape3d: spec.kind === 'modular_shape' ? spec.shape : 'box',
+                        x3d: obj.transform3d?.x ?? 0,
+                        y3d: obj.transform3d?.y ?? 0.5,
+                        z3d: obj.transform3d?.z ?? 0,
+                      });
+                      if (spec.kind === 'modular_shape' && spec.isSword && mod.mesh3d && mod.transform3d) {
+                        mod.mesh3d.color = '#e2e8f0';
+                        mod.mesh3d.metalness = 0.85;
+                        mod.mesh3d.roughness = 0.22;
+                        mod.transform3d.sx = 0.08;
+                        mod.transform3d.sy = 0.72;
+                        mod.transform3d.sz = 0.04;
+                      }
+                      return {
+                        objectId: mod.id,
+                        objects: [...currentObjects, mod],
+                        label: mod.name,
+                      };
+                    };
+
+                    onUpdateScene((prevScene) => {
+                      const parentRes = resolveSourceToObjectId(
+                        payload.parentSpec,
+                        prevScene.objects
+                      );
+                      const childRes = resolveSourceToObjectId(
+                        payload.childSpec,
+                        parentRes.objects
+                      );
+                      let nextObjs = childRes.objects;
+                      const currentChild = nextObjs.find((o) => o.id === childRes.objectId);
+                      if (currentChild && currentChild.parentId !== parentRes.objectId) {
+                        nextObjs = reparentObject(nextObjs, childRes.objectId, parentRes.objectId, {
+                          preserveWorldTransform: false,
+                          allowAnyParent: true,
+                        });
+                      }
+                      const finalSocket = {
+                        ...payload.boneSocket,
+                        parentObjectId: parentRes.objectId,
+                      };
+                      nextObjs = nextObjs.map((o) =>
+                        o.id === childRes.objectId ? { ...o, boneSocket: finalSocket } : o
+                      );
+                      let nextMechanics = prevScene.mechanics ?? [];
+                      if (payload.createToggleMechanic) {
+                        const { key, variableName, activeValue } = payload.createToggleMechanic;
+                        nextMechanics = [
+                          ...nextMechanics,
+                          {
+                            id: createId('mech'),
+                            name: `Equipar "${childRes.label}" [${key}]`,
+                            enabled: true,
+                            priority: 10,
+                            ownerObjectId: childRes.objectId,
+                            trigger: {
+                              event: 'input.pressed',
+                              key,
+                            },
+                            conditions: [],
+                            actions: [
+                              {
+                                id: createId('act'),
+                                type: 'variable.set',
+                                parameters: {
+                                  variable: variableName,
+                                  value:
+                                    activeValue === 'true'
+                                      ? true
+                                      : activeValue === 'false'
+                                        ? false
+                                        : activeValue,
+                                },
+                              },
+                            ],
+                          },
+                        ];
+                      }
+                      return {
+                        ...prevScene,
+                        objects: nextObjs,
+                        mechanics: nextMechanics,
+                      };
+                    });
+                    if (
+                      payload.createToggleMechanic &&
+                      onCreateVariable &&
+                      !variables.some(
+                        (v) => v.name === payload.createToggleMechanic!.variableName
+                      )
+                    ) {
+                      onCreateVariable({
+                        id: createId('var'),
+                        name: payload.createToggleMechanic.variableName,
+                        scope: 'global',
+                        type:
+                          payload.createToggleMechanic.activeValue === 'true' ||
+                          payload.createToggleMechanic.activeValue === 'false'
+                            ? 'boolean'
+                            : 'string',
+                        initialValue: false,
+                      });
+                    }
+                  }}
+                />
+              )}
             </div>
           </InspectorSection>
         );
@@ -3893,13 +4135,102 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 );
               })()}
 
-              {/* PBR Studio + Presets + Auto-Generador Sobel */}
+              {m3.glbNodePath && (
+                <div className="space-y-1.5 rounded border border-violet-500/40 bg-violet-500/10 p-2 text-[11px]">
+                  <div className="flex items-center justify-between text-violet-200 font-semibold">
+                    <span className="flex items-center gap-1.5">
+                      <Layers className="h-3.5 w-3.5 text-violet-300" />
+                      Pieza GLB Desplegada
+                    </span>
+                    {m3.glbHasEmbeddedTexture && (
+                      <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] text-emerald-300">
+                        Textura embebida
+                      </span>
+                    )}
+                  </div>
+                  <div className="truncate font-mono text-[10px] text-zinc-400">
+                    Nodo: {m3.glbNodeName || 'Mesh'} ({m3.glbNodePath})
+                  </div>
+                  {m3.glbBaselineColor && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patchM3({
+                          color: m3.glbBaselineColor!,
+                          metalness: m3.glbBaselineMetalness ?? m3.metalness,
+                          roughness: m3.glbBaselineRoughness ?? m3.roughness,
+                          emissive: m3.glbBaselineEmissive ?? '#000000',
+                          emissiveIntensity: m3.glbBaselineEmissiveIntensity ?? 0,
+                        })
+                      }
+                      className="w-full rounded border border-violet-400/40 bg-[#181624] py-1 text-[10px] font-medium text-violet-200 hover:bg-violet-500/20"
+                    >
+                      Restaurar Material Original GLB
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* PBR Studio + Presets + Editor UV + Auto-Generador Sobel */}
               <div className="space-y-2 rounded border border-[#2c3140] bg-[#161820] p-2">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-1">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
                     PBR Studio (5 Ranuras + Barniz)
                   </span>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => setUvEditorOpen(true)}
+                  className="flex w-full items-center justify-center gap-1.5 rounded border border-sky-500/50 bg-sky-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-sky-300" />
+                  <span>Editor Visual UV / Textura (Escalar y Rotar)</span>
+                </button>
+
+                <div className="grid grid-cols-[1fr_auto] items-center gap-1.5 rounded border border-[#282d3b] bg-[#12141b] px-2 py-1 text-[10px]">
+                  <select
+                    aria-label="Proyección UV del modelo"
+                    value={m3.uvTransform?.projection ?? 'mesh_uv'}
+                    onChange={(e) =>
+                      patchM3({
+                        uvTransform: {
+                          repeatX: m3.uvTransform?.repeatX ?? 1,
+                          repeatY: m3.uvTransform?.repeatY ?? 1,
+                          offsetX: m3.uvTransform?.offsetX ?? 0,
+                          offsetY: m3.uvTransform?.offsetY ?? 0,
+                          rotationDeg: m3.uvTransform?.rotationDeg ?? 0,
+                          wrapMode: m3.uvTransform?.wrapMode ?? 'repeat',
+                          projection: e.target.value as UvProjectionMode,
+                        },
+                      })
+                    }
+                    className="rounded border border-[#32323c] bg-[#141416] px-1.5 py-0.5 text-[10.5px] text-zinc-200"
+                  >
+                    <option value="mesh_uv">UV: Original del Modelo</option>
+                    <option value="box_triplanar">UV: Caja Auto (Triplanar)</option>
+                    <option value="planar_xz">UV: Plano Superior (XZ)</option>
+                    <option value="planar_xy">UV: Plano Frontal (XY)</option>
+                    <option value="cylindrical">UV: Cilíndrico</option>
+                  </select>
+                  {m3.uvTransform && (
+                    <button
+                      type="button"
+                      onClick={() => patchM3({ uvTransform: undefined })}
+                      title="Restablecer escala/rotación UV"
+                      className="rounded px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+                {m3.uvTransform && (
+                  <div className="text-[10px] text-sky-300/80 font-mono">
+                    Escala: {(m3.uvTransform.repeatX ?? 1).toFixed(2)}×
+                    {(m3.uvTransform.repeatY ?? 1).toFixed(2)} · Rot:{' '}
+                    {Math.round(m3.uvTransform.rotationDeg ?? 0)}°
+                  </div>
+                )}
 
                 {/* Presets de Material PBR en 1 clic */}
                 <div className="grid grid-cols-3 gap-1">
@@ -3999,157 +4330,366 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </select>
                 </div>
 
-                {/* 5 ranuras de mapas PBR */}
-                <div className="grid grid-cols-2 gap-1.5">
-                  <select
-                    aria-label="Textura Albedo 3D"
-                    value={m3.textureAssetId ?? ''}
-                    onChange={(e) => patchM3({ textureAssetId: e.target.value || null })}
-                    className="rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
-                  >
-                    <option value="">1. Albedo (Color)</option>
-                    {imageAssets.map((a) => (
-                      <option key={a.id} value={a.id}>{a.name}</option>
-                    ))}
-                  </select>
-                  <select
-                    aria-label="Mapa normal 3D"
-                    value={m3.normalAssetId ?? ''}
-                    onChange={(e) => patchM3({ normalAssetId: e.target.value || null })}
-                    className="rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
-                  >
-                    <option value="">2. Normal Map</option>
-                    {imageAssets.map((a) => (
-                      <option key={a.id} value={a.id}>{a.name}</option>
-                    ))}
-                  </select>
-                  <select
-                    aria-label="Mapa de Rugosidad 3D"
-                    value={m3.roughnessAssetId ?? ''}
-                    onChange={(e) => patchM3({ roughnessAssetId: e.target.value || null })}
-                    className="rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
-                  >
-                    <option value="">3. Roughness Map</option>
-                    {imageAssets.map((a) => (
-                      <option key={a.id} value={a.id}>{a.name}</option>
-                    ))}
-                  </select>
-                  <select
-                    aria-label="Mapa Metálico 3D"
-                    value={m3.metalnessAssetId ?? ''}
-                    onChange={(e) => patchM3({ metalnessAssetId: e.target.value || null })}
-                    className="rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
-                  >
-                    <option value="">4. Metalness Map</option>
-                    {imageAssets.map((a) => (
-                      <option key={a.id} value={a.id}>{a.name}</option>
-                    ))}
-                  </select>
-                  <select
-                    aria-label="Mapa AO 3D"
-                    value={m3.aoAssetId ?? ''}
-                    onChange={(e) => patchM3({ aoAssetId: e.target.value || null })}
-                    className="rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
-                  >
-                    <option value="">5. Oclusión (AO)</option>
-                    {imageAssets.map((a) => (
-                      <option key={a.id} value={a.id}>{a.name}</option>
-                    ))}
-                  </select>
-                  <select
-                    aria-label="Mapa Emisivo 3D"
-                    value={m3.emissiveAssetId ?? ''}
-                    onChange={(e) => patchM3({ emissiveAssetId: e.target.value || null })}
-                    className="rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
-                  >
-                    <option value="">Emissive Map</option>
-                    {imageAssets.map((a) => (
-                      <option key={a.id} value={a.id}>{a.name}</option>
-                    ))}
-                  </select>
+                {/* 5 ranuras de mapas PBR + Activación selectiva + Barras de intensidad */}
+                <div className="space-y-1.5 rounded border border-[#2a2c38] bg-[#141418] p-2">
+                  <div>
+                    <label className="mb-0.5 block text-[10px] font-medium text-zinc-300">
+                      1. Albedo / Color Base
+                    </label>
+                    <select
+                      aria-label="Textura Albedo 3D"
+                      value={m3.textureAssetId ?? ''}
+                      onChange={(e) => patchM3({ textureAssetId: e.target.value || null })}
+                      className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
+                    >
+                      <option value="">(Sin textura Albedo)</option>
+                      {imageAssets.map((a) => (
+                        <option key={a.id} value={a.id}>{a.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {(
+                    [
+                      {
+                        label: '2. Normal Map (Relieve)',
+                        assetVal: m3.normalAssetId ?? '',
+                        onAssetChange: (val: string | null) => patchM3({ normalAssetId: val, normalMapEnabled: true }),
+                        enabled: m3.normalMapEnabled !== false,
+                        onToggle: (v: boolean) => patchM3({ normalMapEnabled: v }),
+                        sliderLabel: 'Intensidad',
+                        sliderVal: m3.normalScale ?? 1,
+                        min: 0,
+                        max: 3,
+                        step: 0.05,
+                        onSlide: (v: number) => patchM3({ normalScale: v }),
+                      },
+                      {
+                        label: '3. Roughness Map (Brillo)',
+                        assetVal: m3.roughnessAssetId ?? '',
+                        onAssetChange: (val: string | null) => patchM3({ roughnessAssetId: val, roughnessMapEnabled: true }),
+                        enabled: m3.roughnessMapEnabled !== false,
+                        onToggle: (v: boolean) => patchM3({ roughnessMapEnabled: v }),
+                        sliderLabel: 'Factor',
+                        sliderVal: m3.roughness ?? 0.65,
+                        min: 0,
+                        max: 1,
+                        step: 0.02,
+                        onSlide: (v: number) => patchM3({ roughness: v }),
+                      },
+                      {
+                        label: '4. Metalness Map (Metal)',
+                        assetVal: m3.metalnessAssetId ?? '',
+                        onAssetChange: (val: string | null) => patchM3({ metalnessAssetId: val, metalnessMapEnabled: true }),
+                        enabled: m3.metalnessMapEnabled !== false,
+                        onToggle: (v: boolean) => patchM3({ metalnessMapEnabled: v }),
+                        sliderLabel: 'Factor',
+                        sliderVal: m3.metalness ?? 0.2,
+                        min: 0,
+                        max: 1,
+                        step: 0.02,
+                        onSlide: (v: number) => patchM3({ metalness: v }),
+                      },
+                      {
+                        label: '5. Oclusión (AO)',
+                        assetVal: m3.aoAssetId ?? '',
+                        onAssetChange: (val: string | null) => patchM3({ aoAssetId: val, aoMapEnabled: true }),
+                        enabled: m3.aoMapEnabled !== false,
+                        onToggle: (v: boolean) => patchM3({ aoMapEnabled: v }),
+                        sliderLabel: 'Fuerza AO',
+                        sliderVal: m3.aoIntensity ?? 0.9,
+                        min: 0,
+                        max: 2,
+                        step: 0.05,
+                        onSlide: (v: number) => patchM3({ aoIntensity: v }),
+                      },
+                      {
+                        label: '6. Emisivo Map (Luz)',
+                        assetVal: m3.emissiveAssetId ?? '',
+                        onAssetChange: (val: string | null) => patchM3({ emissiveAssetId: val, emissiveMapEnabled: true }),
+                        enabled: m3.emissiveMapEnabled !== false,
+                        onToggle: (v: boolean) => patchM3({ emissiveMapEnabled: v }),
+                        sliderLabel: 'Emisión',
+                        sliderVal: m3.emissiveIntensity ?? 0,
+                        min: 0,
+                        max: 5,
+                        step: 0.1,
+                        onSlide: (v: number) => patchM3({ emissiveIntensity: v }),
+                      },
+                    ]
+                  ).map((slot) => (
+                    <div
+                      key={slot.label}
+                      className={`rounded border px-2 py-1.5 space-y-1 transition-opacity ${
+                        slot.enabled
+                          ? 'border-[#2d3040] bg-[#181922]'
+                          : 'border-[#252630] bg-[#141418] opacity-60'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <label className="flex items-center gap-1.5 text-[10.5px] font-medium text-zinc-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            aria-label={`Activar ${slot.label}`}
+                            checked={slot.enabled}
+                            onChange={(e) => slot.onToggle(e.target.checked)}
+                            className="accent-amber-400"
+                          />
+                          <span>{slot.label}</span>
+                        </label>
+                        <select
+                          aria-label={slot.label}
+                          value={slot.assetVal}
+                          onChange={(e) => slot.onAssetChange(e.target.value || null)}
+                          className="max-w-[130px] rounded border border-[#32323c] bg-[#141416] px-1.5 py-0.5 text-[10px] text-zinc-100"
+                        >
+                          <option value="">(Ninguno)</option>
+                          {imageAssets.map((a) => (
+                            <option key={a.id} value={a.id}>{a.name}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <label className="flex items-center gap-2 text-[10px] text-zinc-400">
+                        <span className="w-16 shrink-0">{slot.sliderLabel}</span>
+                        <input
+                          type="range"
+                          aria-label={`${slot.sliderLabel} ${slot.label}`}
+                          min={slot.min}
+                          max={slot.max}
+                          step={slot.step}
+                          value={slot.sliderVal}
+                          onChange={(e) => slot.onSlide(Number(e.target.value))}
+                          className="h-1 flex-1 accent-amber-400 cursor-pointer"
+                        />
+                        <span className="w-8 text-right font-mono text-[10px] text-amber-300 tabular-nums">
+                          {slot.sliderVal.toFixed(2)}
+                        </span>
+                      </label>
+                    </div>
+                  ))}
                 </div>
 
-                {/* Botón Auto-Generar Relieve y Brillo (Sobel) */}
+                {/* Generador PBR Automático desde Color/Albedo (Normal + Roughness + Metalness + AO) */}
                 {onCreateAsset && (
-                  <button
-                    type="button"
-                    disabled={generatingPbrMaps}
-                    onClick={async () => {
-                      const albedoId = m3.textureAssetId;
-                      if (!albedoId) {
-                        setPbrNotice('Asigna primero una textura en "1. Albedo (Color)" para generar su relieve.');
-                        return;
-                      }
-                      const blob = assetBlobs?.get(albedoId);
-                      const srcMeta = imageAssets.find((a) => a.id === albedoId);
-                      if (!blob) {
-                        setPbrNotice('No se encontró la imagen en memoria.');
-                        return;
-                      }
-                      try {
-                        setGeneratingPbrMaps(true);
-                        setPbrNotice(null);
-                        const res = await generatePbrAssetBlobsFromImage(blob, srcMeta?.name || obj.name);
-                        const normalId = createId('asset');
-                        const roughId = createId('asset');
-                        const toDataUrl = (b: Blob) =>
-                          new Promise<string>((resolve) => {
-                            const fr = new FileReader();
-                            fr.onload = () => resolve(String(fr.result || ''));
-                            fr.onerror = () => resolve('');
-                            fr.readAsDataURL(b);
+                  <div className="space-y-1.5 rounded border border-amber-500/30 bg-amber-500/5 p-2">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-300">
+                      Generador PBR según Albedo
+                    </div>
+                    <div className="space-y-1 text-[10px] text-zinc-300">
+                      <label className="flex items-center gap-2 min-w-0">
+                        <span className="w-11 shrink-0 text-zinc-400">Normal</span>
+                        <input
+                          type="range"
+                          min={0.5}
+                          max={5}
+                          step={0.1}
+                          value={pbrGenStrength}
+                          onChange={(e) => setPbrGenStrength(Number(e.target.value))}
+                          className="h-1 flex-1 min-w-0 accent-amber-400 cursor-pointer"
+                        />
+                        <span className="w-8 shrink-0 text-right font-mono">{pbrGenStrength.toFixed(1)}</span>
+                      </label>
+                      <label className="flex items-center gap-2 min-w-0">
+                        <span className="w-11 shrink-0 text-zinc-400">Rough</span>
+                        <input
+                          type="range"
+                          min={0.1}
+                          max={0.95}
+                          step={0.05}
+                          value={pbrGenRoughBase}
+                          onChange={(e) => setPbrGenRoughBase(Number(e.target.value))}
+                          className="h-1 flex-1 min-w-0 accent-amber-400 cursor-pointer"
+                        />
+                        <span className="w-8 shrink-0 text-right font-mono">{pbrGenRoughBase.toFixed(2)}</span>
+                      </label>
+                      <label className="flex items-center gap-2 min-w-0">
+                        <span className="w-11 shrink-0 text-zinc-400">Metal</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          value={pbrGenMetalBase}
+                          onChange={(e) => setPbrGenMetalBase(Number(e.target.value))}
+                          className="h-1 flex-1 min-w-0 accent-amber-400 cursor-pointer"
+                        />
+                        <span className="w-8 shrink-0 text-right font-mono">{pbrGenMetalBase.toFixed(2)}</span>
+                      </label>
+                      <label className="flex items-center gap-2 min-w-0">
+                        <span className="w-11 shrink-0 text-zinc-400">AO</span>
+                        <input
+                          type="range"
+                          min={0.2}
+                          max={2.5}
+                          step={0.1}
+                          value={pbrGenAoStrength}
+                          onChange={(e) => setPbrGenAoStrength(Number(e.target.value))}
+                          className="h-1 flex-1 min-w-0 accent-amber-400 cursor-pointer"
+                        />
+                        <span className="w-8 shrink-0 text-right font-mono">{pbrGenAoStrength.toFixed(1)}</span>
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={generatingPbrMaps}
+                      onClick={async () => {
+                        const albedoId = m3.textureAssetId;
+                        if (!albedoId) {
+                          setPbrNotice('Asigna primero una textura en "1. Albedo / Color Base" para generar sus mapas PBR.');
+                          return;
+                        }
+                        const blob = assetBlobs?.get(albedoId);
+                        const srcMeta = imageAssets.find((a) => a.id === albedoId);
+                        if (!blob) {
+                          setPbrNotice('No se encontró la imagen en memoria.');
+                          return;
+                        }
+                        try {
+                          setGeneratingPbrMaps(true);
+                          setPbrNotice(null);
+                          const res = await generatePbrAssetBlobsFromImage(blob, srcMeta?.name || obj.name, {
+                            strength: pbrGenStrength,
+                            baseRoughness: pbrGenRoughBase,
+                            baseMetalness: pbrGenMetalBase,
+                            aoStrength: pbrGenAoStrength,
                           });
-                        const [normalThumb, roughThumb] = await Promise.all([
-                          toDataUrl(res.normalBlob),
-                          toDataUrl(res.roughnessBlob),
-                        ]);
-                        await onCreateAsset(
-                          {
-                            id: normalId,
-                            name: `${srcMeta?.name || obj.name} Normal`,
-                            filename: res.normalFilename,
-                            kind: 'image',
-                            format: 'png',
-                            thumbnailDataUrl: normalThumb,
-                            mimeType: 'image/png',
-                            size: res.normalBlob.size,
-                            width: res.width,
-                            height: res.height,
-                            createdAt: Date.now(),
-                            tags: ['pbr', 'normal'],
-                          },
-                          res.normalBlob
-                        );
-                        await onCreateAsset(
-                          {
-                            id: roughId,
-                            name: `${srcMeta?.name || obj.name} Roughness`,
-                            filename: res.roughnessFilename,
-                            kind: 'image',
-                            format: 'png',
-                            thumbnailDataUrl: roughThumb,
-                            mimeType: 'image/png',
-                            size: res.roughnessBlob.size,
-                            width: res.width,
-                            height: res.height,
-                            createdAt: Date.now(),
-                            tags: ['pbr', 'roughness'],
-                          },
-                          res.roughnessBlob
-                        );
-                        patchM3({ normalAssetId: normalId, roughnessAssetId: roughId });
-                        setPbrNotice('Normal Map y Roughness Map generados con Sobel y asignados.');
-                      } catch (err) {
-                        setPbrNotice(err instanceof Error ? err.message : 'Error al generar mapas PBR.');
-                      } finally {
-                        setGeneratingPbrMaps(false);
-                      }
-                    }}
-                    className="flex w-full items-center justify-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
-                  >
-                    <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-                    <span>{generatingPbrMaps ? 'Generando mapas Sobel...' : 'Auto-Generar Relieve y Brillo (Sobel)'}</span>
-                  </button>
+                          const normalId = createId('asset');
+                          const roughId = createId('asset');
+                          const metalId = createId('asset');
+                          const aoId = createId('asset');
+                          const toDataUrl = (b?: Blob) =>
+                            b
+                              ? new Promise<string>((resolve) => {
+                                  const fr = new FileReader();
+                                  fr.onload = () => resolve(String(fr.result || ''));
+                                  fr.onerror = () => resolve('');
+                                  fr.readAsDataURL(b);
+                                })
+                              : Promise.resolve('');
+                          const [normalThumb, roughThumb, metalThumb, aoThumb] = await Promise.all([
+                            toDataUrl(res.normalBlob),
+                            toDataUrl(res.roughnessBlob),
+                            toDataUrl(res.metalnessBlob),
+                            toDataUrl(res.aoBlob),
+                          ]);
+                          const baseLabel = srcMeta?.name || obj.name;
+                          const saves: Array<Promise<void>> = [];
+                          if (res.normalBlob) {
+                            saves.push(
+                              Promise.resolve(
+                                onCreateAsset(
+                                  {
+                                    id: normalId,
+                                    name: `${baseLabel} Normal`,
+                                    filename: res.normalFilename,
+                                    kind: 'image',
+                                    format: 'png',
+                                    thumbnailDataUrl: normalThumb,
+                                    mimeType: 'image/png',
+                                    size: res.normalBlob.size,
+                                    width: res.width,
+                                    height: res.height,
+                                    createdAt: Date.now(),
+                                    tags: ['pbr', 'normal'],
+                                  },
+                                  res.normalBlob
+                                )
+                              )
+                            );
+                          }
+                          if (res.roughnessBlob) {
+                            saves.push(
+                              Promise.resolve(
+                                onCreateAsset(
+                                  {
+                                    id: roughId,
+                                    name: `${baseLabel} Roughness`,
+                                    filename: res.roughnessFilename,
+                                    kind: 'image',
+                                    format: 'png',
+                                    thumbnailDataUrl: roughThumb,
+                                    mimeType: 'image/png',
+                                    size: res.roughnessBlob.size,
+                                    width: res.width,
+                                    height: res.height,
+                                    createdAt: Date.now(),
+                                    tags: ['pbr', 'roughness'],
+                                  },
+                                  res.roughnessBlob
+                                )
+                              )
+                            );
+                          }
+                          if (res.metalnessBlob) {
+                            saves.push(
+                              Promise.resolve(
+                                onCreateAsset(
+                                  {
+                                    id: metalId,
+                                    name: `${baseLabel} Metalness`,
+                                    filename: res.metalnessFilename,
+                                    kind: 'image',
+                                    format: 'png',
+                                    thumbnailDataUrl: metalThumb,
+                                    mimeType: 'image/png',
+                                    size: res.metalnessBlob.size,
+                                    width: res.width,
+                                    height: res.height,
+                                    createdAt: Date.now(),
+                                    tags: ['pbr', 'metalness'],
+                                  },
+                                  res.metalnessBlob
+                                )
+                              )
+                            );
+                          }
+                          if (res.aoBlob) {
+                            saves.push(
+                              Promise.resolve(
+                                onCreateAsset(
+                                  {
+                                    id: aoId,
+                                    name: `${baseLabel} AO`,
+                                    filename: res.aoFilename,
+                                    kind: 'image',
+                                    format: 'png',
+                                    thumbnailDataUrl: aoThumb,
+                                    mimeType: 'image/png',
+                                    size: res.aoBlob.size,
+                                    width: res.width,
+                                    height: res.height,
+                                    createdAt: Date.now(),
+                                    tags: ['pbr', 'ao'],
+                                  },
+                                  res.aoBlob
+                                )
+                              )
+                            );
+                          }
+                          await Promise.all(saves);
+                          patchM3({
+                            normalAssetId: res.normalBlob ? normalId : m3.normalAssetId,
+                            roughnessAssetId: res.roughnessBlob ? roughId : m3.roughnessAssetId,
+                            metalnessAssetId: res.metalnessBlob ? metalId : m3.metalnessAssetId,
+                            aoAssetId: res.aoBlob ? aoId : m3.aoAssetId,
+                            normalMapEnabled: true,
+                            roughnessMapEnabled: true,
+                            metalnessMapEnabled: true,
+                            aoMapEnabled: true,
+                          });
+                          setPbrNotice('Normal, Roughness, Metalness y AO generados. Activa/desactiva cada casilla y ajusta sus intensidades arriba.');
+                        } catch (err) {
+                          setPbrNotice(err instanceof Error ? err.message : 'Error al generar mapas PBR.');
+                        } finally {
+                          setGeneratingPbrMaps(false);
+                        }
+                      }}
+                      className="flex w-full items-center justify-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                      <span>{generatingPbrMaps ? 'Generando 4 mapas PBR...' : 'Generar Todos los Mapas PBR (Normal/Rough/Metal/AO)'}</span>
+                    </button>
+                  </div>
                 )}
                 {pbrNotice && (
                   <p className="text-[10px] text-emerald-300 leading-snug">{pbrNotice}</p>
@@ -4230,6 +4770,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   setAnimModalOpen(false);
                 }}
               />
+
+              {assetBlobs && (
+                <UvMaterialEditorModal
+                  open={uvEditorOpen}
+                  onClose={() => setUvEditorOpen(false)}
+                  targetObject={obj}
+                  assets={assets}
+                  assetBlobs={assetBlobs}
+                  onImportFiles={
+                    onImportFiles
+                      ? (fl) => {
+                          void onImportFiles(Array.from(fl));
+                        }
+                      : undefined
+                  }
+                  onApplyUvAndMaterial={(uvPatch) => {
+                    patchM3(uvPatch);
+                  }}
+                />
+              )}
             </InspectorSection>
 
             <InspectorSection

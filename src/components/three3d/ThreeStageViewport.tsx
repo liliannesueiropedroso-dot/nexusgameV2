@@ -3,7 +3,6 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import {
   Box,
   BoxSelect,
@@ -14,6 +13,7 @@ import {
   Droplets,
   Eye,
   Fence,
+  Focus,
   FolderPlus,
   Grid3X3,
   Lightbulb,
@@ -32,7 +32,11 @@ import {
   Wrench,
 } from 'lucide-react';
 import { buildNavMeshFromScene } from '../../engine/ai3d/navmesh';
-import { getDescendantIds } from '../../engine/core/sceneGraph';
+import {
+  buildObjectMap,
+  getDescendantIds,
+  getWorldTransform3D,
+} from '../../engine/core/sceneGraph';
 import type {
   EditorTool,
   GameObjectData,
@@ -54,6 +58,7 @@ import { buildModularGeometry } from '../../engine/three3d/geometryBuilders';
 import {
   applyGroupPivotTransformDelta,
   captureMultiTransformSnapshot,
+  computeFocusCameraPose,
   doesBox3IntersectScreenRect,
   resolveMultiTransformTargetIds,
   type MultiTransformSnapshot,
@@ -82,6 +87,20 @@ import {
   ResourceDisposer,
 } from '../../engine/three3d/resourceDisposer';
 import { loadModel3DFromBlob } from '../../engine/three3d/modelLoader';
+import {
+  extractUnpackedNodeVisual,
+  safeCloneObject3D,
+  safeScaleComponent3D,
+} from '../../engine/three3d/glbSceneUnpacker';
+import {
+  applyUvTransformToMaterial,
+  applyUvTransformToTexture,
+  generateUvProjectionForGeometry,
+} from '../../engine/three3d/uvMapping';
+import {
+  findBoneObjectInRoot,
+  resolveBoneSocketScale,
+} from '../../engine/three3d/boneSocketUtils';
 import { createId } from '../../utils/id';
 import { UIWidgetOverlayLayer } from '../widgets/UIWidgetOverlayLayer';
 
@@ -92,6 +111,7 @@ interface ThreeStageViewportProps {
   activeTool: EditorTool;
   assetBlobs: Map<string, Blob>;
   fitRequestTick: number;
+  focusRequestTick?: number;
   onSelectTool: (tool: EditorTool) => void;
   onSelectObjects: (ids: string[]) => void;
   onPreviewObjectsChange: (objects: GameObjectData[]) => void;
@@ -224,6 +244,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
   activeTool,
   assetBlobs,
   fitRequestTick,
+  focusRequestTick,
   onSelectTool,
   onSelectObjects,
   onPreviewObjectsChange,
@@ -282,7 +303,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     disposer: ResourceDisposer;
     objectMap: Map<string, THREE.Object3D>;
     pickables: THREE.Object3D[];
-    glbCache: Map<string, { scene: THREE.Group; clipNames: string[] }>;
+    glbCache: Map<string, { scene: THREE.Group; clipNames: string[]; disposer: ResourceDisposer }>;
     texCache: Map<string, THREE.Texture>;
     defaultEnvTex: THREE.Texture;
     animatedUniforms: Array<{ uTime: { value: number } }>;
@@ -370,13 +391,14 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     threeScene.environment = envTex;
     pmrem.dispose();
 
-    const camera = new THREE.PerspectiveCamera(55, initW / initH, 0.1, 400);
+    const camera = new THREE.PerspectiveCamera(55, initW / initH, 0.04, 500);
     camera.position.set(12, 9.5, 13.5);
     camera.lookAt(0, 0.5, 0);
 
     const orbit = new OrbitControls(camera, renderer.domElement);
     orbit.enableDamping = !isSoftwareGl;
     orbit.dampingFactor = 0.08;
+    orbit.minDistance = 0.08;
     orbit.target.set(0, 0.5, 0);
 
     const transformControls = new TransformControls(camera, renderer.domElement);
@@ -417,7 +439,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     threeScene.add(faceHandlesRoot);
 
     const disposer = new ResourceDisposer();
-    const glbCache = new Map<string, { scene: THREE.Group; clipNames: string[] }>();
+    const glbCache = new Map<string, { scene: THREE.Group; clipNames: string[]; disposer: ResourceDisposer }>();
     const texCache = new Map<string, THREE.Texture>();
 
     let mounted = true;
@@ -1211,6 +1233,10 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       orbit.dispose();
       transformControls.dispose();
       disposer.disposeAll(renderer);
+      for (const entry of glbCache.values()) {
+        entry.disposer.disposeAll(renderer);
+      }
+      glbCache.clear();
       for (const tex of texCache.values()) tex.dispose();
       texCache.clear();
       envTex.dispose();
@@ -1331,6 +1357,24 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       ctx.navMeshVisual = null;
     }
     disposer.disposeAll(ctx.renderer);
+    // Liberar entradas glbCache huérfanas tras eliminar nodos o cambiar de escena
+    const usedGlbCacheKeys = new Set<string>();
+    for (const scObj of scene.objects) {
+      if (scObj.type !== 'mesh_3d' || !scObj.mesh3d) continue;
+      if (scObj.mesh3d.shape === 'glb' && scObj.mesh3d.glbAssetId) {
+        const modeSuffix = scObj.mesh3d.glbNodePath ? 'raw' : 'norm1';
+        usedGlbCacheKeys.add(`${scObj.mesh3d.glbAssetId}:${modeSuffix}`);
+      }
+      if (scObj.mesh3d.foliageConfig?.modelAssetId) {
+        usedGlbCacheKeys.add(`${scObj.mesh3d.foliageConfig.modelAssetId}:norm1`);
+      }
+    }
+    for (const [cacheKey, cacheEntry] of glbCache.entries()) {
+      if (!usedGlbCacheKeys.has(cacheKey)) {
+        cacheEntry.disposer.disposeAll(ctx.renderer);
+        glbCache.delete(cacheKey);
+      }
+    }
     ctx.objectMap.clear();
     ctx.pickables = [];
 
@@ -1369,8 +1413,16 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       const blob = assetBlobs.get(assetId);
       if (!blob) return null;
       const url = URL.createObjectURL(blob);
-      const tex = texLoader.load(url, () => {
+      const tex = texLoader.load(url, (loadedTex) => {
         URL.revokeObjectURL(url);
+        const pending = loadedTex.userData?.__uvPendingClones as THREE.Texture[] | undefined;
+        if (Array.isArray(pending)) {
+          for (const cl of pending) {
+            cl.image = loadedTex.image;
+            cl.needsUpdate = true;
+          }
+          loadedTex.userData.__uvPendingClones = [];
+        }
         requestRender();
       });
       tex.wrapS = THREE.RepeatWrapping;
@@ -1418,9 +1470,9 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           obj.vehicle?.enabled ? 'YXZ' : 'XYZ'
         );
         group.scale.set(
-          Math.max(0.05, t.sx),
-          Math.max(0.05, t.sy),
-          Math.max(0.05, t.sz)
+          safeScaleComponent3D(t.sx),
+          safeScaleComponent3D(t.sy),
+          safeScaleComponent3D(t.sz)
         );
         group.userData = { nexusObjectId: obj.id };
 
@@ -1452,7 +1504,8 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
             colorTip: '#4ade80',
           };
           if (fCfg.modelAssetId && fCfg.instances.length > 0) {
-            const cachedScatter = glbCache.get(fCfg.modelAssetId);
+            const scatterKey = `${fCfg.modelAssetId}:norm1`;
+            const cachedScatter = glbCache.get(scatterKey);
             if (cachedScatter) {
               let protoMesh: THREE.Mesh | null = null;
               cachedScatter.scene.traverse((ch) => {
@@ -1507,9 +1560,11 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
               ctx.animatedUniforms.push(grassRes.uniforms);
               const blob = assetBlobs.get(fCfg.modelAssetId);
               if (blob) {
-                const targetId = fCfg.modelAssetId;
+                const targetKey = scatterKey;
                 void loadModel3DFromBlob(blob, undefined, { normalizeSize: 1.0 }).then((loaded) => {
-                  glbCache.set(targetId, { scene: loaded.root, clipNames: loaded.clipNames });
+                  const entryDisposer = new ResourceDisposer();
+                  entryDisposer.trackObject3D(loaded.root);
+                  glbCache.set(targetKey, { scene: loaded.root, clipNames: loaded.clipNames, disposer: entryDisposer });
                   requestRender();
                 }).catch(() => {});
               }
@@ -1522,26 +1577,98 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
             ctx.animatedUniforms.push(grassRes.uniforms);
           }
         } else if (mCfg.shape === 'glb' && mCfg.glbAssetId) {
-          const cached = glbCache.get(mCfg.glbAssetId);
+          const isUnpackedNode = Boolean(mCfg.glbNodePath);
+          const cacheKey = `${mCfg.glbAssetId}:${isUnpackedNode ? 'raw' : 'norm1'}`;
+          const cached = glbCache.get(cacheKey);
           if (cached) {
-            const clone = SkeletonUtils.clone(cached.scene);
-            let meshCount = 0;
-            let boneCount = 0;
-            clone.traverse((child) => {
-              if ((child as THREE.Bone).isBone) boneCount++;
-              const cm = child as THREE.Mesh;
-              if (cm.isMesh) {
-                meshCount++;
-                cm.castShadow = mCfg.castShadow && !ctx.isSoftwareGl;
-                cm.receiveShadow = mCfg.receiveShadow && !ctx.isSoftwareGl;
+            if (isUnpackedNode) {
+              const resolveOptUvTex = (aid?: string | null, isColor = true) => {
+                const base = resolveTexture(aid, isColor);
+                if (!base) return null;
+                return mCfg.uvTransform ? applyUvTransformToTexture(base, mCfg.uvTransform, disposer) : base;
+              };
+              const mapTex = resolveOptUvTex(mCfg.textureAssetId, true);
+              const normalTex = mCfg.normalMapEnabled === false ? null : resolveOptUvTex(mCfg.normalAssetId, false);
+              const roughTex = mCfg.roughnessMapEnabled === false ? null : resolveOptUvTex(mCfg.roughnessAssetId, false);
+              const metalTex = mCfg.metalnessMapEnabled === false ? null : resolveOptUvTex(mCfg.metalnessAssetId, false);
+              const aoTex = mCfg.aoMapEnabled === false ? null : resolveOptUvTex(mCfg.aoAssetId, false);
+              const emissiveTex = mCfg.emissiveMapEnabled === false ? null : resolveOptUvTex(mCfg.emissiveAssetId, true);
+
+              const pieceGroup = extractUnpackedNodeVisual(
+                cached.scene,
+                mCfg,
+                obj.opacity,
+                {
+                  textureMap: mapTex,
+                  normalMap: normalTex,
+                  roughnessMap: roughTex,
+                  metalnessMap: metalTex,
+                  aoMap: aoTex,
+                  emissiveMap: emissiveTex,
+                },
+                ctx.isSoftwareGl,
+                disposer
+              );
+              if (pieceGroup) {
+                group.add(pieceGroup);
               }
-            });
-            group.add(clone);
-            if (boneCount > 0 && meshCount === 0) {
-              group.add(new THREE.SkeletonHelper(clone));
+            } else {
+              const clone = safeCloneObject3D(cached.scene);
+              let meshCount = 0;
+              let boneCount = 0;
+              clone.traverse((child) => {
+                if ((child as THREE.Bone).isBone) boneCount++;
+                const cm = child as THREE.Mesh;
+                if (cm.isMesh) {
+                  meshCount++;
+                  cm.castShadow = mCfg.castShadow && !ctx.isSoftwareGl;
+                  cm.receiveShadow = mCfg.receiveShadow && !ctx.isSoftwareGl;
+                  if (cm.material) {
+                    const clonedMat = Array.isArray(cm.material)
+                      ? cm.material.map((mm) => mm.clone())
+                      : cm.material.clone();
+                    disposer.trackMaterial(clonedMat);
+                    const tweakOne = (mm: THREE.Material) => {
+                      const sm = mm as THREE.MeshStandardMaterial;
+                      if ('normalMap' in sm) {
+                        if (mCfg.normalMapEnabled === false) sm.normalMap = null;
+                        if (sm.normalScale && typeof mCfg.normalScale === 'number') {
+                          sm.normalScale.set(mCfg.normalScale, mCfg.normalScale);
+                        }
+                      }
+                      if ('roughnessMap' in sm && mCfg.roughnessMapEnabled === false) sm.roughnessMap = null;
+                      if ('metalnessMap' in sm && mCfg.metalnessMapEnabled === false) sm.metalnessMap = null;
+                      if ('aoMap' in sm) {
+                        if (mCfg.aoMapEnabled === false) sm.aoMap = null;
+                        else if (typeof mCfg.aoIntensity === 'number') sm.aoMapIntensity = mCfg.aoIntensity;
+                      }
+                      if ('emissiveMap' in sm && mCfg.emissiveMapEnabled === false) sm.emissiveMap = null;
+                      sm.needsUpdate = true;
+                    };
+                    if (Array.isArray(clonedMat)) clonedMat.forEach(tweakOne);
+                    else tweakOne(clonedMat);
+                    if (mCfg.uvTransform) {
+                      applyUvTransformToMaterial(clonedMat, mCfg.uvTransform, disposer);
+                    }
+                    cm.material = clonedMat;
+                  }
+                  if (mCfg.uvTransform?.projection && mCfg.uvTransform.projection !== 'mesh_uv' && cm.geometry) {
+                    const nextGeom = cm.geometry.clone();
+                    generateUvProjectionForGeometry(nextGeom, mCfg.uvTransform.projection);
+                    disposer.trackGeometry(nextGeom);
+                    cm.geometry = nextGeom;
+                  }
+                }
+              });
+              group.add(clone);
+              const showBonesOnThis =
+                highlightedIdSet.has(obj.id) ||
+                scene.objects.some((ch) => ch.parentId === obj.id && highlightedIdSet.has(ch.id) && Boolean(ch.boneSocket?.boneName));
+              if ((boneCount > 0 && meshCount === 0) || (boneCount > 0 && showBonesOnThis)) {
+                group.add(new THREE.SkeletonHelper(clone));
+              }
             }
           } else {
-            // Caja guía temporal mientras carga el modelo GLB/FBX desde IndexedDB
             const placeholderGeom = disposer.trackGeometry(new THREE.BoxGeometry(1, 1, 1));
             const placeholderMat = disposer.trackMaterial(
               new THREE.MeshStandardMaterial({
@@ -1553,12 +1680,16 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
 
             const blob = assetBlobs.get(mCfg.glbAssetId);
             if (blob) {
-              const targetAssetId = mCfg.glbAssetId;
-              void loadModel3DFromBlob(blob, undefined, { normalizeSize: 1.0 })
+              void loadModel3DFromBlob(blob, undefined, {
+                normalizeSize: isUnpackedNode ? false : 1.0,
+              })
                 .then((loaded) => {
-                  glbCache.set(targetAssetId, {
+                  const entryDisposer = new ResourceDisposer();
+                  entryDisposer.trackObject3D(loaded.root);
+                  glbCache.set(cacheKey, {
                     scene: loaded.root,
                     clipNames: loaded.clipNames,
+                    disposer: entryDisposer,
                   });
                   if (
                     loaded.clipNames.length > 0 &&
@@ -1573,20 +1704,25 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
                   }
                   requestRender();
                 })
-                .catch(() => {
-                  // Ignorar fallo silencioso en miniatura de carga
-                });
+                .catch(() => {});
             }
           }
         } else {
           const isTerrain = mCfg.shape === 'terrain';
           const geom = disposer.trackGeometry(buildModularGeometry(mCfg));
-          const mapTex = resolveTexture(mCfg.textureAssetId, true);
-          const normalTex = resolveTexture(mCfg.normalAssetId, false);
-          const roughTex = resolveTexture(mCfg.roughnessAssetId, false);
-          const metalTex = resolveTexture(mCfg.metalnessAssetId, false);
-          const aoTex = resolveTexture(mCfg.aoAssetId, false);
-          const emissiveTex = resolveTexture(mCfg.emissiveAssetId, true);
+          if (!isTerrain && mCfg.uvTransform?.projection && mCfg.uvTransform.projection !== 'mesh_uv') {
+            generateUvProjectionForGeometry(geom, mCfg.uvTransform.projection);
+          }
+          const wrapUv = (tex: THREE.Texture | null) =>
+            tex && mCfg.uvTransform ? applyUvTransformToTexture(tex, mCfg.uvTransform, disposer) : tex;
+          const mapTex = wrapUv(resolveTexture(mCfg.textureAssetId, true));
+          const normalTex = mCfg.normalMapEnabled === false ? null : wrapUv(resolveTexture(mCfg.normalAssetId, false));
+          const roughTex = mCfg.roughnessMapEnabled === false ? null : wrapUv(resolveTexture(mCfg.roughnessAssetId, false));
+          const metalTex = mCfg.metalnessMapEnabled === false ? null : wrapUv(resolveTexture(mCfg.metalnessAssetId, false));
+          const aoTex = mCfg.aoMapEnabled === false ? null : wrapUv(resolveTexture(mCfg.aoAssetId, false));
+          const emissiveTex = mCfg.emissiveMapEnabled === false ? null : wrapUv(resolveTexture(mCfg.emissiveAssetId, true));
+          const ns = typeof mCfg.normalScale === 'number' ? mCfg.normalScale : 1;
+          const aoInt = typeof mCfg.aoIntensity === 'number' ? mCfg.aoIntensity : 0.9;
 
           if (aoTex && geom.attributes.uv && !geom.attributes.uv2) {
             geom.setAttribute('uv2', geom.attributes.uv);
@@ -1605,10 +1741,11 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
             emissiveMap: emissiveTex,
             map: mapTex,
             normalMap: normalTex,
+            normalScale: new THREE.Vector2(ns, ns),
             roughnessMap: roughTex,
             metalnessMap: metalTex,
             aoMap: aoTex,
-            aoMapIntensity: aoTex ? 0.9 : 0,
+            aoMapIntensity: aoTex ? aoInt : 0,
             envMapIntensity: 1.15,
             transparent: obj.opacity < 1 || trans > 0,
             opacity: obj.opacity,
@@ -1818,9 +1955,9 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           obj.vehicle?.enabled ? 'YXZ' : 'XYZ'
         );
         folderGroup.scale.set(
-          Math.max(0.05, t.sx),
-          Math.max(0.05, t.sy),
-          Math.max(0.05, t.sz)
+          safeScaleComponent3D(t.sx),
+          safeScaleComponent3D(t.sy),
+          safeScaleComponent3D(t.sz)
         );
         folderGroup.userData = { nexusObjectId: obj.id };
         objectsRoot.add(folderGroup);
@@ -1828,12 +1965,41 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       }
     }
 
-    // Jerarquía Padre-Hijo 3D real dentro del visor
+    // Jerarquía Padre-Hijo 3D real dentro del visor + anclaje visual a BoneSocket en editor
     for (const obj of scene.objects) {
       if (!obj.parentId || obj.parentId === obj.id) continue;
       const childNode = ctx.objectMap.get(obj.id);
       const parentNode = ctx.objectMap.get(obj.parentId);
       if (childNode && parentNode) {
+        if (obj.boneSocket?.boneName) {
+          const foundBone = findBoneObjectInRoot(parentNode, obj.boneSocket.boneName);
+          if (foundBone) {
+            foundBone.add(childNode);
+            const sock = obj.boneSocket;
+            const tChild = obj.transform3d ?? DEFAULT_T3D;
+            const bSc = resolveBoneSocketScale(tChild, sock);
+            childNode.position.set(sock.offsetX ?? 0, sock.offsetY ?? 0, sock.offsetZ ?? 0);
+            childNode.rotation.set(
+              THREE.MathUtils.degToRad(sock.rotX ?? 0),
+              THREE.MathUtils.degToRad(sock.rotY ?? 0),
+              THREE.MathUtils.degToRad(sock.rotZ ?? 0)
+            );
+            childNode.scale.set(
+              safeScaleComponent3D(bSc.x),
+              safeScaleComponent3D(bSc.y),
+              safeScaleComponent3D(bSc.z)
+            );
+            if (highlightedIdSet.has(obj.id)) {
+              const anchorGeo = disposer.trackGeometry(new THREE.SphereGeometry(0.06, 10, 8));
+              const anchorMat = disposer.trackMaterial(
+                new THREE.MeshBasicMaterial({ color: '#22d3ee', depthTest: false })
+              );
+              const anchorMarker = new THREE.Mesh(anchorGeo, anchorMat);
+              foundBone.add(anchorMarker);
+            }
+            continue;
+          }
+        }
         parentNode.add(childNode);
       }
     }
@@ -2399,7 +2565,63 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     ctx.requestRender();
   }, [activeTool, brushMode, editColliderZone]);
 
-  // Atajo rápido estilo Blender: B para Selección por Caja, Escape para volver a Gizmo
+  const focusOnSelection = () => {
+    const ctx = threeRef.current;
+    if (!ctx) return;
+    const curScene = latestRef.current.scene;
+    const curSelected = latestRef.current.selectedIds;
+    if (curSelected.length === 0) {
+      ctx.camera.position.set(12, 9.5, 13.5);
+      ctx.orbit.target.set(0, 0.5, 0);
+      ctx.orbit.update();
+      ctx.requestRender();
+      return;
+    }
+    const expandIds = new Set<string>();
+    for (const id of curSelected) {
+      expandIds.add(id);
+      for (const d of getDescendantIds(curScene.objects, id)) {
+        expandIds.add(d);
+      }
+    }
+    const worldBox = new THREE.Box3();
+    const tempBox = new THREE.Box3();
+    for (const id of expandIds) {
+      const node = ctx.objectMap.get(id);
+      if (!node) continue;
+      node.updateWorldMatrix(true, true);
+      tempBox.setFromObject(node);
+      if (!tempBox.isEmpty()) {
+        worldBox.union(tempBox);
+      }
+    }
+    if (worldBox.isEmpty()) {
+      const oMap = buildObjectMap(curScene.objects);
+      for (const id of curSelected) {
+        const obj = oMap.get(id);
+        if (!obj) continue;
+        const wt = getWorldTransform3D(obj, oMap);
+        worldBox.expandByPoint(new THREE.Vector3(wt.x, wt.y, wt.z));
+      }
+    }
+    if (worldBox.isEmpty()) return;
+    const pose = computeFocusCameraPose(
+      worldBox.min,
+      worldBox.max,
+      ctx.camera.position,
+      ctx.orbit.target,
+      ctx.camera.fov
+    );
+    ctx.camera.position.set(pose.position.x, pose.position.y, pose.position.z);
+    ctx.orbit.target.set(pose.target.x, pose.target.y, pose.target.z);
+    ctx.orbit.update();
+    ctx.requestRender();
+  };
+
+  const focusRef = useRef(focusOnSelection);
+  focusRef.current = focusOnSelection;
+
+  // Atajo rápido estilo Blender: B para Selección por Caja, F para Enfocar objeto, Escape para volver a Gizmo
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -2415,6 +2637,9 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'b') {
         e.preventDefault();
         setBrushMode((m) => (m === 'box_select' ? 'gizmo' : 'box_select'));
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        focusRef.current();
       } else if (e.key === 'Escape' && brushMode === 'box_select') {
         setBrushMode('gizmo');
       }
@@ -2423,9 +2648,13 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [brushMode]);
 
-  // Encuadrar cámara cuando el usuario pulsa "Ajustar"
+  // Encuadrar cámara cuando el usuario pulsa "Ajustar" o "Enfocar"
   useEffect(() => {
     if (fitRequestTick === 0) return;
+    if (latestRef.current.selectedIds.length > 0) {
+      focusRef.current();
+      return;
+    }
     const ctx = threeRef.current;
     if (!ctx) return;
     ctx.camera.position.set(12, 9.5, 13.5);
@@ -2433,6 +2662,11 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     ctx.orbit.update();
     ctx.requestRender();
   }, [fitRequestTick]);
+
+  useEffect(() => {
+    if (!focusRequestTick) return;
+    focusRef.current();
+  }, [focusRequestTick]);
 
   // Creador modular rápido 3D
   const handleAddModular = (
@@ -2903,6 +3137,17 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           <span className="hidden md:inline">Caja (B)</span>
         </button>
 
+        <button
+          type="button"
+          onClick={focusOnSelection}
+          disabled={selectedIds.length === 0}
+          title="Enfocar y acercar la cámara al objeto seleccionado (Tecla F)"
+          className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-600/20 disabled:opacity-40"
+        >
+          <Focus className="h-3.5 w-3.5" />
+          <span>Enfocar (F)</span>
+        </button>
+
         {activeTool === 'scale' && (
           <button
             type="button"
@@ -3146,7 +3391,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           <Sparkles className="h-3 w-3 text-amber-400" />
           <span>
             {brushMode === 'gizmo'
-              ? 'Clic izq: seleccionar · Ctrl/Shift+clic: múltiple · B: caja · Ctrl+G: agrupar · Arrastrar X/Y/Z'
+              ? 'Clic izq: seleccionar · F: enfocar · Ctrl/Shift+clic: múltiple · B: caja · Ctrl+G: agrupar'
               : brushMode === 'box_select'
                 ? 'Arrastra un rectángulo para seleccionar varios objetos (Shift añade, Esc cancela)'
                 : 'Clic izq / arrastrar: aplicar pincel · Clic derecho: orbitar cámara'}

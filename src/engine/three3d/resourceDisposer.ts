@@ -12,6 +12,7 @@ export class ResourceDisposer {
   private readonly textures = new Set<THREE.Texture>();
   private readonly mixers = new Set<THREE.AnimationMixer>();
   private readonly renderTargets = new Set<THREE.WebGLRenderTarget>();
+  private readonly skeletons = new Set<THREE.Skeleton>();
 
   trackGeometry<T extends THREE.BufferGeometry>(geom: T): T {
     this.geometries.add(geom);
@@ -44,18 +45,40 @@ export class ResourceDisposer {
     return rt;
   }
 
+  trackSkeleton(skeleton: THREE.Skeleton): THREE.Skeleton {
+    this.skeletons.add(skeleton);
+    return skeleton;
+  }
+
   trackObject3D(root: THREE.Object3D): void {
+    const texKeys = [
+      'map',
+      'normalMap',
+      'roughnessMap',
+      'metalnessMap',
+      'emissiveMap',
+      'alphaMap',
+      'aoMap',
+      'bumpMap',
+      'displacementMap',
+      'lightMap',
+      'envMap',
+    ];
     root.traverse((node) => {
       const mesh = node as THREE.Mesh;
       if (mesh.geometry) {
         this.geometries.add(mesh.geometry);
+      }
+      const sm = node as THREE.SkinnedMesh;
+      if (sm.isSkinnedMesh && sm.skeleton) {
+        this.skeletons.add(sm.skeleton);
       }
       if (mesh.material) {
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const mat of mats) {
           this.materials.add(mat);
           const anyMat = mat as unknown as Record<string, unknown>;
-          for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'alphaMap']) {
+          for (const key of texKeys) {
             const tex = anyMat[key];
             if (tex && typeof (tex as THREE.Texture).dispose === 'function') {
               this.textures.add(tex as THREE.Texture);
@@ -66,11 +89,36 @@ export class ResourceDisposer {
     });
   }
 
+  getTrackedCounts(): {
+    geometries: number;
+    materials: number;
+    textures: number;
+    mixers: number;
+    renderTargets: number;
+    skeletons: number;
+  } {
+    return {
+      geometries: this.geometries.size,
+      materials: this.materials.size,
+      textures: this.textures.size,
+      mixers: this.mixers.size,
+      renderTargets: this.renderTargets.size,
+      skeletons: this.skeletons.size,
+    };
+  }
+
   disposeAll(renderer?: THREE.WebGLRenderer | null): void {
     for (const mixer of this.mixers) {
       mixer.stopAllAction();
     }
     this.mixers.clear();
+
+    for (const skel of this.skeletons) {
+      if (typeof skel.dispose === 'function') {
+        skel.dispose();
+      }
+    }
+    this.skeletons.clear();
 
     for (const tex of this.textures) {
       tex.dispose();

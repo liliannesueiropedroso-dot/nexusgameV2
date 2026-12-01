@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -13,9 +13,11 @@ import {
   Edit2,
   Eye,
   EyeOff,
+  Focus,
   Folder,
   Grid,
   Image as ImageIcon,
+  Layers,
   LayoutTemplate,
   Lightbulb,
   Lock,
@@ -49,6 +51,8 @@ interface SceneTreePanelProps {
   onUngroupFolder?: (folderId: string) => void;
   onCreatePrefabFromObject?: (id: string) => void;
   onOpenVehicleWizard?: () => void;
+  onImportAndUnpackGlbFiles?: (files: File[]) => void;
+  onFocusObject?: (id: string) => void;
 }
 
 const TYPE_ICONS: Record<GameObjectType, React.FC<{ className?: string }>> = {
@@ -86,12 +90,15 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
   onUngroupFolder,
   onCreatePrefabFromObject,
   onOpenVehicleWizard,
+  onImportAndUnpackGlbFiles,
+  onFocusObject,
 }) => {
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | 'root' | null>(null);
+  const unpackGlbInputRef = useRef<HTMLInputElement | null>(null);
 
   const tree = useMemo(() => buildSceneTree(objects), [objects]);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
@@ -224,16 +231,34 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
                 className="min-w-0 flex-1 rounded border border-blue-500 bg-[#141416] px-1.5 py-0.5 text-xs text-white focus:outline-none"
               />
             ) : (
-              <button
-                type="button"
-                onClick={(e) => handleRowClick(e, object.id)}
-                onDoubleClick={() => startRename(object)}
-                className={`min-w-0 flex-1 truncate text-left py-0.5 ${
-                  !object.visible ? 'opacity-45 line-through' : ''
-                }`}
-              >
-                {object.name}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={(e) => handleRowClick(e, object.id)}
+                  onDoubleClick={() => startRename(object)}
+                  className={`min-w-0 flex-1 truncate text-left py-0.5 ${
+                    !object.visible ? 'opacity-45 line-through' : ''
+                  }`}
+                >
+                  {object.name}
+                </button>
+                {object.mesh3d?.glbNodePath && (
+                  <span
+                    title={`Pieza GLB desplegada (${object.mesh3d.glbNodePath})`}
+                    className="shrink-0 rounded bg-violet-500/20 px-1 py-0.2 text-[9px] font-medium text-violet-300"
+                  >
+                    GLB
+                  </span>
+                )}
+                {object.boneSocket?.boneName && (
+                  <span
+                    title={`Anclado al hueso ${object.boneSocket.boneName}`}
+                    className="shrink-0 rounded bg-amber-500/20 px-1 text-[9px] text-amber-300"
+                  >
+                    🦴
+                  </span>
+                )}
+              </>
             )}
           </div>
 
@@ -244,6 +269,17 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
                 : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
             }`}
           >
+            {onFocusObject && projectMode === '3d' && (
+              <button
+                type="button"
+                onClick={() => onFocusObject(object.id)}
+                title="Enfocar cámara en este objeto (F)"
+                aria-label={`Enfocar ${object.name}`}
+                className="rounded p-0.5 text-sky-400 hover:bg-sky-500/20 hover:text-sky-200"
+              >
+                <Focus className="h-3 w-3" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onMoveOrder(object.id, 'up')}
@@ -415,6 +451,33 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
                 <Car className="h-3.5 w-3.5 text-emerald-400" />
                 <span>Agregar Vehículo</span>
               </button>
+            )}
+            {onImportAndUnpackGlbFiles && (
+              <>
+                <input
+                  ref={unpackGlbInputRef}
+                  type="file"
+                  multiple
+                  accept=".glb,.gltf,.bin,image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const list = e.target.files ? Array.from(e.target.files) : [];
+                    if (list.length > 0) {
+                      onImportAndUnpackGlbFiles(list);
+                      e.target.value = '';
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => unpackGlbInputRef.current?.click()}
+                  title="Importar y desplegar jerarquía completa de un archivo .glb o .gltf en la escena activa"
+                  className="col-span-2 flex items-center justify-center gap-1.5 rounded border border-violet-500/45 bg-violet-500/15 py-1.5 text-[10px] font-semibold text-violet-200 hover:bg-violet-500/25"
+                >
+                  <Layers className="h-3.5 w-3.5 text-violet-300" />
+                  <span>Desplegar GLB / GLTF en Escena</span>
+                </button>
+              </>
             )}
           </div>
         ) : (

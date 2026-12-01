@@ -37,6 +37,7 @@ import {
   type CameraWallOccluder3D,
   type SmartCameraState,
 } from '../camera/smartCamera';
+import { evaluateBoneSocketVisibility } from '../three3d/boneSocketUtils';
 import {
   buildChunkManifest,
   buildStreamingProfilerReport,
@@ -2412,6 +2413,13 @@ export function createSimulation3DState(
     };
 
     for (const obj of objects) {
+      if (obj.source.boneSocket?.visibilityCondition?.enabled) {
+        obj.visible = evaluateBoneSocketVisibility(
+          obj.source.boneSocket.visibilityCondition,
+          variables,
+          obj.visible
+        );
+      }
       if (!obj.visible) continue;
       const actPolicy = obj.id === primaryPlayer?.id ? null : getObjectPolicy(obj.id);
       if (actPolicy && actPolicy.ai === 'saved') {

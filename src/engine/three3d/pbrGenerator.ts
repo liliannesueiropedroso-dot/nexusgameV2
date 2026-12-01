@@ -5,6 +5,8 @@ export interface PbrGeneratedPixelBuffers {
   height: number;
   normalRgba: Uint8ClampedArray;
   roughnessRgba: Uint8ClampedArray;
+  metalnessRgba: Uint8ClampedArray;
+  aoRgba: Uint8ClampedArray;
 }
 
 export interface PbrSobelOptions {
@@ -14,6 +16,19 @@ export interface PbrSobelOptions {
   invertRoughness?: boolean;
   /** Rugosidad base media [0..1] */
   baseRoughness?: number;
+  /** Metalicidad base media [0..1] */
+  baseMetalness?: number;
+  /** Invertir luminosidad al generar metalness */
+  invertMetalness?: boolean;
+  /** Intensidad de cavidades para Ambient Occlusion [0.2..2.5] */
+  aoStrength?: number;
+  /** Subconjunto de mapas a exportar como Blobs PNG (por defecto todos activos) */
+  include?: {
+    normal?: boolean;
+    roughness?: boolean;
+    metalness?: boolean;
+    ao?: boolean;
+  };
 }
 
 export interface PbrMaterialPresetSpec {
@@ -123,8 +138,8 @@ export const PBR_MATERIAL_PRESETS: PbrMaterialPresetSpec[] = [
 ];
 
 /**
- * Genera mapas reales de Normal (filtro Sobel 3x3 en espacio tangente) y Rugosidad
- * a partir de un buffer RGBA de textura Albedo en milisegundos sin dependencias externas.
+ * Genera mapas reales de Normal (filtro Sobel 3x3 en espacio tangente), Rugosidad,
+ * Metalness y Ambient Occlusion a partir de un buffer RGBA de textura Albedo.
  */
 export function generatePbrMapsFromRgba(
   rgba: Uint8ClampedArray,
@@ -137,6 +152,9 @@ export function generatePbrMapsFromRgba(
   const strength = Math.max(0.1, options?.strength ?? 2.4);
   const baseRough = Math.max(0.05, Math.min(0.95, options?.baseRoughness ?? 0.55));
   const invertRough = Boolean(options?.invertRoughness);
+  const baseMetal = Math.max(0, Math.min(1, options?.baseMetalness ?? 0.35));
+  const invertMetal = Boolean(options?.invertMetalness);
+  const aoStrength = Math.max(0.1, Math.min(3.0, options?.aoStrength ?? 1.0));
 
   const lum = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) {
@@ -155,6 +173,8 @@ export function generatePbrMapsFromRgba(
 
   const normalRgba = new Uint8ClampedArray(w * h * 4);
   const roughnessRgba = new Uint8ClampedArray(w * h * 4);
+  const metalnessRgba = new Uint8ClampedArray(w * h * 4);
+  const aoRgba = new Uint8ClampedArray(w * h * 4);
 
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -197,10 +217,41 @@ export function generatePbrMapsFromRgba(
       roughnessRgba[idx + 1] = rByte;
       roughnessRgba[idx + 2] = rByte;
       roughnessRgba[idx + 3] = 255;
+
+      // Mapa de metalness: zonas neutras/desaturadas + contraste de bordes respecto al sesgo baseMetal
+      const rPx = (rgba[idx] ?? 128) / 255;
+      const gPx = (rgba[idx + 1] ?? 128) / 255;
+      const bPx = (rgba[idx + 2] ?? 128) / 255;
+      const maxC = Math.max(rPx, gPx, bPx);
+      const minC = Math.min(rPx, gPx, bPx);
+      const desat = 1 - (maxC - minC);
+      const metalLuma = invertMetal ? 1 - mc : mc;
+      const metalVal = Math.max(
+        0,
+        Math.min(1, baseMetal * 0.65 + (metalLuma * 0.65 + desat * 0.35 - 0.5) * 0.55 + edgeMag * 0.12)
+      );
+      const mByte = Math.round(metalVal * 255);
+      metalnessRgba[idx] = mByte;
+      metalnessRgba[idx + 1] = mByte;
+      metalnessRgba[idx + 2] = mByte;
+      metalnessRgba[idx + 3] = 255;
+
+      // Mapa de Ambient Occlusion (cavidades locales oscuras frente al vecindario 3x3)
+      const avgNeigh = (tl + tc + tr + ml + mc + mr + bl + bc + br) / 9;
+      const cavity = Math.max(0, avgNeigh - mc);
+      const aoVal = Math.max(
+        0.1,
+        Math.min(1.0, 1.0 - cavity * 2.4 * aoStrength - (1 - mc) * 0.22 * aoStrength)
+      );
+      const aByte = Math.round(aoVal * 255);
+      aoRgba[idx] = aByte;
+      aoRgba[idx + 1] = aByte;
+      aoRgba[idx + 2] = aByte;
+      aoRgba[idx + 3] = 255;
     }
   }
 
-  return { width: w, height: h, normalRgba, roughnessRgba };
+  return { width: w, height: h, normalRgba, roughnessRgba, metalnessRgba, aoRgba };
 }
 
 function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
@@ -228,18 +279,31 @@ function loadImageElementFromBlob(blob: Blob): Promise<HTMLImageElement> {
   });
 }
 
+function rgbaToCanvasBlob(rgba: Uint8ClampedArray, w: number, h: number): Promise<Blob> {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), w, h), 0, 0);
+  return canvasToPngBlob(c);
+}
+
 /**
- * Genera en navegador los PNG reales de Normal Map y Roughness Map a partir de un Blob Albedo.
+ * Genera en navegador los PNG reales de Normal, Roughness, Metalness y AO a partir de un Blob Albedo.
  */
 export async function generatePbrAssetBlobsFromImage(
   albedoBlob: Blob,
   baseName: string,
   options?: PbrSobelOptions
 ): Promise<{
-  normalBlob: Blob;
-  roughnessBlob: Blob;
+  normalBlob?: Blob;
+  roughnessBlob?: Blob;
+  metalnessBlob?: Blob;
+  aoBlob?: Blob;
   normalFilename: string;
   roughnessFilename: string;
+  metalnessFilename: string;
+  aoFilename: string;
   width: number;
   height: number;
 }> {
@@ -258,30 +322,29 @@ export async function generatePbrAssetBlobsFromImage(
   const srcImg = sCtx.getImageData(0, 0, w, h);
 
   const maps = generatePbrMapsFromRgba(srcImg.data, w, h, options);
-
-  const nCanvas = document.createElement('canvas');
-  nCanvas.width = w;
-  nCanvas.height = h;
-  const nCtx = nCanvas.getContext('2d')!;
-  nCtx.putImageData(new ImageData(new Uint8ClampedArray(maps.normalRgba), w, h), 0, 0);
-
-  const rCanvas = document.createElement('canvas');
-  rCanvas.width = w;
-  rCanvas.height = h;
-  const rCtx = rCanvas.getContext('2d')!;
-  rCtx.putImageData(new ImageData(new Uint8ClampedArray(maps.roughnessRgba), w, h), 0, 0);
+  const inc = options?.include;
+  const wantNormal = inc?.normal !== false;
+  const wantRoughness = inc?.roughness !== false;
+  const wantMetalness = inc?.metalness !== false;
+  const wantAo = inc?.ao !== false;
 
   const cleanBase = baseName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_') || 'textura';
-  const [normalBlob, roughnessBlob] = await Promise.all([
-    canvasToPngBlob(nCanvas),
-    canvasToPngBlob(rCanvas),
+  const [normalBlob, roughnessBlob, metalnessBlob, aoBlob] = await Promise.all([
+    wantNormal ? rgbaToCanvasBlob(maps.normalRgba, w, h) : Promise.resolve(undefined),
+    wantRoughness ? rgbaToCanvasBlob(maps.roughnessRgba, w, h) : Promise.resolve(undefined),
+    wantMetalness ? rgbaToCanvasBlob(maps.metalnessRgba, w, h) : Promise.resolve(undefined),
+    wantAo ? rgbaToCanvasBlob(maps.aoRgba, w, h) : Promise.resolve(undefined),
   ]);
 
   return {
     normalBlob,
     roughnessBlob,
+    metalnessBlob,
+    aoBlob,
     normalFilename: `${cleanBase}_normal.png`,
     roughnessFilename: `${cleanBase}_roughness.png`,
+    metalnessFilename: `${cleanBase}_metalness.png`,
+    aoFilename: `${cleanBase}_ao.png`,
     width: w,
     height: h,
   };
