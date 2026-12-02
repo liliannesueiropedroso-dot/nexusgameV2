@@ -7,10 +7,21 @@ import { createSimulationState, stepSimulation } from '../runtime/stepGameSimula
 import { createInitialSmartCameraState, stepSmartCamera3D } from '../camera/smartCamera';
 import { createSimulation3DState } from '../physics3d/physics3d';
 import { buildGridNav2D, findPath2D, hasLineOfSight2D } from '../ai2d/gridPathfinding2d';
+import * as THREE from 'three';
 import { getSpriteImagePointWorld } from '../core/math';
 import { computeColliderHandles, hitTestColliderHandle } from '../renderer2d/hitTest';
 import { generateNexusRuntimeJs } from '../../export/html5/runtimeTemplate';
 import { generateNexus3DRuntimeJs } from '../../export/html5/threeRuntimeTemplate';
+import { resolveBodyVsOBB3D, resolveBodyVsTrimesh, type WorldTrimeshData } from '../physics3d/trimeshCollider';
+import {
+  applyGroupPivotTransformDelta,
+  applyWireframeModeToObjectRoot,
+  captureMultiTransformSnapshot,
+  computeBox3WithoutSkeletonHelpers,
+  computeCameraViewPresetPose,
+  hasCameraRotatedAwayFromDirection,
+  syncPhysicsColliderWithScale,
+} from '../three3d/multiTransform';
 
 test('stepAnimationFSM soporta salto desde cualquier estado y retorno inteligente a Run o Idle', () => {
   const fsm: AnimationStateMachineConfig = {
@@ -447,6 +458,10 @@ test('Exportadores HTML5 2D y 3D generan JavaScript sintácticamente válido con
   assert.ok(js2d.includes('NineSliceSprite'));
   assert.ok(js2d.includes('collisionPairs'));
   assert.ok(js2d.includes('hasAiLos2D'));
+  assert.ok(js2d.includes('ambientOverlay2D'));
+  assert.ok(js2d.includes('compute2DShadowPolygonsExport'));
+  assert.ok(js2d.includes("globalCompositeOperation = 'lighter'"));
+  assert.ok(js2d.includes('owt.anchorX !== undefined ? owt.anchorX : 0.5'));
 
   const js3d = generateNexus3DRuntimeJs(opts);
   assert.doesNotThrow(() => new Function(js3d));
@@ -454,4 +469,188 @@ test('Exportadores HTML5 2D y 3D generan JavaScript sintácticamente válido con
   assert.ok(js3d.includes('smoothWallT'));
   assert.ok(js3d.includes('steerSmartEnemyRt3D'));
   assert.ok(js3d.includes('executeActionList3D'));
+  assert.ok(js3d.includes('function resolveBoneSocketScale3D'));
+  assert.ok(js3d.includes('bodyShape'));
+  assert.ok(js3d.includes('loadedRoots3D'));
 });
+
+test('colisionadores manuales capsule y box no trepan paredes verticales OBB ni Trimesh', () => {
+  // Muro vertical alto de 4m de alto en Z=1.0 (base en y=0, tope en y=4)
+  const capRes = resolveBodyVsOBB3D(
+    0, 0.9, 0.72,
+    0.22, 0.85, 0.22, // cápsula manualmente ajustada y estrecha
+    0, 2.0, 1.0,
+    3.0, 2.0, 0.2,
+    0, 0, 0,
+    'capsule'
+  );
+  assert.equal(capRes.collided, true);
+  assert.equal(capRes.hitWall, true);
+  assert.equal(capRes.hitFloor, false);
+  assert.ok(capRes.dy <= 0.001, `La cápsula no debe trepar la pared vertical (dy=${capRes.dy})`);
+  assert.ok(capRes.dz < -0.05, `Debe empujar horizontalmente hacia -Z (dz=${capRes.dz})`);
+
+  const boxRes = resolveBodyVsOBB3D(
+    0, 0.9, 0.72,
+    0.22, 0.85, 0.22, // colisionador tipo caja ajustado manualmente
+    0, 2.0, 1.0,
+    3.0, 2.0, 0.2,
+    0, 0, 0,
+    'box'
+  );
+  assert.equal(boxRes.collided, true);
+  assert.equal(boxRes.hitWall, true);
+  assert.equal(boxRes.hitFloor, false);
+  assert.ok(Math.abs(boxRes.dy) < 0.001, `La caja no debe subir sobre la pared (dy=${boxRes.dy})`);
+  assert.ok(boxRes.dz < -0.05);
+
+  // Malla trimesh de pared vertical alta (y=0..3, z=0.8) -> cápsula encogida no debe hacer stepUp
+  const tallWallTri: WorldTrimeshData = {
+    triangles: new Float32Array([
+      -2, 0, 0.8, 2, 0, 0.8, 2, 3, 0.8,
+      -2, 0, 0.8, 2, 3, 0.8, -2, 3, 0.8,
+    ]),
+    minX: -2,
+    maxX: 2,
+    minY: 0,
+    maxY: 3,
+    minZ: 0.79,
+    maxZ: 0.81,
+  };
+  const triWall = resolveBodyVsTrimesh(0, 0.9, 0.72, 0.16, 0.85, 0.16, tallWallTri);
+  assert.equal(triWall.collided, true);
+  assert.equal(triWall.hitWall, true);
+  assert.equal(triWall.hitFloor, false);
+  assert.ok(triWall.dy <= 0.001, `Trimesh pared alta no debe provocar stepUp (dy=${triWall.dy})`);
+
+  // Escalón genuinamente bajo (y=0..0.24, z=0.8) -> sí permite subir suavemente
+  const stairTri: WorldTrimeshData = {
+    triangles: new Float32Array([
+      -2, 0, 0.8, 2, 0, 0.8, 2, 0.24, 0.8,
+      -2, 0, 0.8, 2, 0.24, 0.8, -2, 0.24, 0.8,
+    ]),
+    minX: -2,
+    maxX: 2,
+    minY: 0,
+    maxY: 0.24,
+    minZ: 0.79,
+    maxZ: 0.81,
+  };
+  const triStep = resolveBodyVsTrimesh(0, 0.85, 0.72, 0.2, 0.85, 0.2, stairTri);
+  assert.equal(triStep.collided, true);
+  assert.equal(triStep.hitFloor, true);
+  assert.ok(triStep.dy > 0.15, `Escalón bajo sí debe permitir subida (dy=${triStep.dy})`);
+});
+
+test('syncPhysicsColliderWithScale y computeBox3WithoutSkeletonHelpers mantienen escala/colisión y enfoque reales', () => {
+  const box = createGameObject('mesh_3d', [], { name: 'Caja', shape3d: 'box', x3d: 1, y3d: 1, z3d: 2 });
+  box.transform3d = { x: 1, y: 1, z: 2, rx: 0, ry: 0, rz: 0, sx: 1, sy: 1, sz: 1 };
+  box.physics3d = {
+    enabled: true,
+    bodyType: 'static',
+    shape: 'box',
+    isTrigger: false,
+    mass: 1,
+    gravityScale: 0,
+    friction: 0.5,
+    restitution: 0,
+    halfExtents: { x: 0.5, y: 0.5, z: 0.5 },
+    offset: { x: 0, y: 0.2, z: 0 },
+    radius: 0.5,
+  };
+
+  const nextP = syncPhysicsColliderWithScale(box, { ...box.transform3d, sx: 3, sy: 2, sz: 4 });
+  assert.ok(nextP);
+  assert.deepEqual(nextP.halfExtents, { x: 1.5, y: 1, z: 2 });
+  assert.deepEqual(nextP.offset, { x: 0, y: 0.4, z: 0 });
+  assert.equal(nextP.radius, 2);
+
+  // También via applyGroupPivotTransformDelta
+  const snap = captureMultiTransformSnapshot([box], [box.id]);
+  const updated = applyGroupPivotTransformDelta({
+    objects: [box],
+    snapshot: snap,
+    pivotPos: snap.centroid,
+    pivotQuat: { x: 0, y: 0, z: 0, w: 1 },
+    pivotScale: { x: 2, y: 2, z: 2 },
+  });
+  assert.deepEqual(updated[0].physics3d?.halfExtents, { x: 1, y: 1, z: 1 });
+
+  // computeBox3WithoutSkeletonHelpers excluye huesos SkeletonHelper alejados
+  const grp = new THREE.Group();
+  const realMesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2));
+  grp.add(realMesh);
+  const rootBone = new THREE.Bone();
+  rootBone.position.set(100, 100, 100);
+  const childBone = new THREE.Bone();
+  childBone.position.set(50, 0, 0);
+  rootBone.add(childBone);
+  const skelHelper = new THREE.SkeletonHelper(rootBone);
+  grp.add(rootBone);
+  grp.add(skelHelper);
+
+  const bounds = computeBox3WithoutSkeletonHelpers(grp);
+  const size = new THREE.Vector3();
+  bounds.getSize(size);
+  assert.ok(Math.abs(size.x - 2) < 0.01);
+  assert.ok(Math.abs(size.y - 2) < 0.01);
+  assert.ok(Math.abs(size.z - 2) < 0.01);
+});
+
+test('computeCameraViewPresetPose, hasCameraRotatedAwayFromDirection y applyWireframeModeToObjectRoot', () => {
+  const target = { x: 2, y: 1, z: -3 };
+  const curPos = { x: 12, y: 11, z: 7 }; // dist = sqrt(100 + 100 + 100) ~= 17.32
+
+  const topPos = computeCameraViewPresetPose('top', target, curPos);
+  assert.equal(topPos.x, 2);
+  assert.ok(topPos.y > target.y + 16);
+  assert.ok(topPos.z > target.z); // evita bloqueo polar exacto
+
+  const topDir = {
+    x: topPos.x - target.x,
+    y: topPos.y - target.y,
+    z: topPos.z - target.z,
+  };
+  // Hacer zoom o pan conserva la dirección -> NO regresa aún a vista libre
+  assert.equal(
+    hasCameraRotatedAwayFromDirection(
+      topDir,
+      { x: topPos.x, y: target.y + 8, z: topPos.z },
+      target
+    ),
+    false
+  );
+  // Orbitar hacia un ángulo 3D sí cambia la dirección -> regresa a vista normal
+  assert.equal(
+    hasCameraRotatedAwayFromDirection(
+      topDir,
+      { x: target.x + 8, y: target.y + 10, z: target.z + 8 },
+      target
+    ),
+    true
+  );
+
+  const sidePos = computeCameraViewPresetPose('side', target, curPos);
+  assert.ok(sidePos.x > target.x + 16);
+  assert.equal(sidePos.z, target.z);
+
+  // Wireframe preserva materiales originales y omite domo de cielo/líneas
+  const root = new THREE.Group();
+  const solidMat = new THREE.MeshStandardMaterial({ color: '#ff0000', wireframe: false });
+  const preWireMat = new THREE.MeshBasicMaterial({ color: '#00ff00', wireframe: true });
+  const skyMat = new THREE.MeshBasicMaterial({ color: '#0000ff', wireframe: false });
+  const solidMesh = new THREE.Mesh(new THREE.BoxGeometry(), solidMat);
+  const preWireMesh = new THREE.Mesh(new THREE.BoxGeometry(), preWireMat);
+  const skyMesh = new THREE.Mesh(new THREE.SphereGeometry(), skyMat);
+  root.add(solidMesh, preWireMesh, skyMesh);
+
+  applyWireframeModeToObjectRoot(root, true, new Set([skyMesh]));
+  assert.equal(solidMat.wireframe, true);
+  assert.equal(preWireMat.wireframe, true);
+  assert.equal(skyMat.wireframe, false);
+
+  applyWireframeModeToObjectRoot(root, false, new Set([skyMesh]));
+  assert.equal(solidMat.wireframe, false);
+  assert.equal(preWireMat.wireframe, true);
+});
+

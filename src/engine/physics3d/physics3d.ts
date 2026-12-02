@@ -3827,7 +3827,10 @@ export function createSimulation3DState(
             heB.z,
             solW.rx ?? 0,
             solW.ry ?? 0,
-            solW.rz ?? 0
+            solW.rz ?? 0,
+            body.source.physics3d?.shape === 'box' || body.source.physics3d?.shape === 'sphere'
+              ? body.source.physics3d.shape
+              : 'capsule'
           );
           if (obbRes.collided) {
             body.t3.x += obbRes.dx;

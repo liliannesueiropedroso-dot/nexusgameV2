@@ -31,6 +31,7 @@ import { sharedAudioEngine } from '../../engine/audio/audioEngine';
 import { fitCameraToViewport } from '../../engine/camera/camera2d';
 import { resolveZoom2D } from '../../engine/camera/smartCamera2d';
 import { screenToStage } from '../../engine/core/math';
+import { buildObjectMap, getWorldTransform3D } from '../../engine/core/sceneGraph';
 import { shouldAutoShowTouchControls } from '../../engine/input/touchAutoDetect';
 import type {
   AudioBusSettings,
@@ -2020,10 +2021,13 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                       y: Math.max(0.1, Math.abs(objState.t3.sy) * 0.5),
                       z: Math.max(0.2, Math.abs(objState.t3.sz) * 0.5),
                     };
+              const capRad = Math.max(0.04, Math.min(he.x, he.z));
               const cGeo = disposer.trackGeometry(
                 shape === 'sphere'
                   ? new THREE.SphereGeometry(Math.max(he.x, he.y, he.z), 12, 8)
-                  : new THREE.BoxGeometry(he.x * 2, he.y * 2, he.z * 2)
+                  : shape === 'capsule'
+                    ? new THREE.CapsuleGeometry(capRad, Math.max(0.01, he.y * 2 - capRad * 2), 6, 12)
+                    : new THREE.BoxGeometry(he.x * 2, he.y * 2, he.z * 2)
               );
               const cEdges = disposer.trackGeometry(new THREE.EdgesGeometry(cGeo));
               const cMat = disposer.trackMaterial(
@@ -2173,13 +2177,28 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                     });
                     hasSkelOnly = mCnt === 0 && bCnt > 0;
                   }
-                  if (hasSkelOnly) {
-                    const skel = new THREE.SkeletonHelper(loaded.root);
-                    holder.add(skel);
-                  }
                   holder.add(loaded.root);
                   mountedRoot = loaded.root;
                   loadedRoots.set(targetObj.id, loaded.root);
+                  if (hasSkelOnly) {
+                    holder.position.set(targetState.t3.x, targetState.t3.y, targetState.t3.z);
+                    holder.rotation.set(
+                      THREE.MathUtils.degToRad(targetState.t3.rx),
+                      THREE.MathUtils.degToRad(targetState.t3.ry),
+                      THREE.MathUtils.degToRad(targetState.t3.rz),
+                      targetObj.vehicle?.enabled ? 'YXZ' : 'XYZ'
+                    );
+                    holder.scale.set(
+                      safeScaleComponent3D(targetState.t3.sx),
+                      safeScaleComponent3D(targetState.t3.sy),
+                      safeScaleComponent3D(targetState.t3.sz)
+                    );
+                    worldGroup.updateMatrixWorld(true);
+                    const skel = new THREE.SkeletonHelper(loaded.root);
+                    disposer.trackGeometry(skel.geometry);
+                    disposer.trackMaterial(skel.material);
+                    worldGroup.add(skel);
+                  }
                   if (targetObj.optimization?.lodEnabled && targetObj.optimization.lodAssetId) {
                     const lodBlob = assetBlobs.get(targetObj.optimization.lodAssetId);
                     if (lodBlob) {
@@ -2466,7 +2485,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             if (obj.physics3d?.enabled !== false && !isTerrain) {
               const shape = obj.physics3d?.shape ?? 'box';
               if (shape === 'mesh_exact' || m3.shape === 'arch') {
-                const tri = buildWorldTrimeshData(obj);
+                const prevObjMap = buildObjectMap(targetScene.objects);
+                const worldT = obj.parentId ? getWorldTransform3D(obj, prevObjMap) : objState.t3;
+                const tri = buildWorldTrimeshData({ ...obj, transform3d: worldT });
                 if (tri && tri.triangles.length >= 9) {
                   const wGeo = disposer.trackGeometry(new THREE.BufferGeometry());
                   wGeo.setAttribute('position', new THREE.BufferAttribute(tri.triangles, 3));
@@ -2487,10 +2508,13 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                         y: Math.max(0.1, Math.abs(objState.t3.sy) * 0.5),
                         z: Math.max(0.2, Math.abs(objState.t3.sz) * 0.5),
                       };
+                const capRad = Math.max(0.04, Math.min(he.x, he.z));
                 const cGeo = disposer.trackGeometry(
                   shape === 'sphere'
                     ? new THREE.SphereGeometry(Math.max(he.x, he.y, he.z), 12, 8)
-                    : new THREE.BoxGeometry(he.x * 2, he.y * 2, he.z * 2)
+                    : shape === 'capsule'
+                      ? new THREE.CapsuleGeometry(capRad, Math.max(0.01, he.y * 2 - capRad * 2), 6, 12)
+                      : new THREE.BoxGeometry(he.x * 2, he.y * 2, he.z * 2)
                 );
                 const cEdges = disposer.trackGeometry(new THREE.EdgesGeometry(cGeo));
                 const cMat = disposer.trackMaterial(
@@ -2607,10 +2631,22 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         }
       }
 
-      // Vincular jerarquía 3D padre-hijo real en el grafo Three.js + registrar boneSockets
+      // Vincular jerarquía 3D padre-hijo real en el grafo Three.js + inicializar transformaciones + registrar boneSockets
       for (const objState of sim3d.objects) {
         const node = nodeMap3d.get(objState.id);
         if (!node) continue;
+        node.position.set(objState.t3.x, objState.t3.y, objState.t3.z);
+        node.rotation.set(
+          THREE.MathUtils.degToRad(objState.t3.rx),
+          THREE.MathUtils.degToRad(objState.t3.ry),
+          THREE.MathUtils.degToRad(objState.t3.rz),
+          objState.source.vehicle?.enabled ? 'YXZ' : 'XYZ'
+        );
+        node.scale.set(
+          safeScaleComponent3D(objState.t3.sx),
+          safeScaleComponent3D(objState.t3.sy),
+          safeScaleComponent3D(objState.t3.sz)
+        );
         const pid = objState.source.parentId;
         if (pid && pid !== objState.id && nodeMap3d.has(pid)) {
           nodeMap3d.get(pid)!.add(node);
@@ -2625,6 +2661,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           worldGroup.add(node);
         }
       }
+      worldGroup.updateMatrixWorld(true);
     };
 
     switch3dSceneRef.current = (idOrName: string) => {
@@ -3105,10 +3142,22 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         if (pendingBoneSockets.length > 0) {
           for (let i = pendingBoneSockets.length - 1; i >= 0; i--) {
             const bs = pendingBoneSockets[i];
-            const parentRoot = loadedRoots.get(bs.parentId) ?? meshBindings.get(bs.parentId);
+            const parentState = sim3d.objects.find((o) => o.id === bs.parentId);
+            if (!parentState) {
+              pendingBoneSockets.splice(i, 1);
+              continue;
+            }
+            const isParentGlb = parentState.source.mesh3d?.shape === 'glb' && Boolean(parentState.source.mesh3d?.glbAssetId);
+            const parentRoot = isParentGlb
+              ? loadedRoots.get(bs.parentId)
+              : loadedRoots.get(bs.parentId) ?? meshBindings.get(bs.parentId);
             const childNode = meshBindings.get(bs.childId);
             const targetBoneName = bs.obj.boneSocket?.boneName;
-            if (parentRoot && childNode && targetBoneName) {
+            if (!targetBoneName) {
+              pendingBoneSockets.splice(i, 1);
+              continue;
+            }
+            if (parentRoot && childNode) {
               const foundBone = findBoneObjectInRoot(parentRoot, targetBoneName);
               if (foundBone) {
                 foundBone.add(childNode);
@@ -3126,8 +3175,8 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                   safeScaleComponent3D(sc.y),
                   safeScaleComponent3D(sc.z)
                 );
+                pendingBoneSockets.splice(i, 1);
               }
-              pendingBoneSockets.splice(i, 1);
             }
           }
         }
@@ -3287,19 +3336,32 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                 cNode.visible = objState.visible;
                 if (cNode.userData.isWorldBake) continue;
                 const off = (cNode.userData.colOffset as { x: number; y: number; z: number } | undefined) ?? { x: 0, y: 0, z: 0 };
-                scratchEuler.set(
-                  THREE.MathUtils.degToRad(objState.t3.rx),
-                  THREE.MathUtils.degToRad(objState.t3.ry),
-                  THREE.MathUtils.degToRad(objState.t3.rz),
-                  objState.source.vehicle?.enabled || sim3d.getMountedActorId?.() === objState.id ? 'YXZ' : 'XYZ'
-                );
-                scratchVec.set(off.x, off.y, off.z).applyEuler(scratchEuler);
-                cNode.position.set(
-                  objState.t3.x + scratchVec.x,
-                  objState.t3.y + scratchVec.y,
-                  objState.t3.z + scratchVec.z
-                );
-                cNode.rotation.copy(scratchEuler);
+                if (mesh && objState.source.parentId) {
+                  mesh.updateWorldMatrix(true, false);
+                  mesh.getWorldPosition(scratchScale);
+                  mesh.getWorldQuaternion(scratchQuat);
+                  scratchVec.set(off.x, off.y, off.z).applyQuaternion(scratchQuat);
+                  cNode.position.set(
+                    scratchScale.x + scratchVec.x,
+                    scratchScale.y + scratchVec.y,
+                    scratchScale.z + scratchVec.z
+                  );
+                  cNode.quaternion.copy(scratchQuat);
+                } else {
+                  scratchEuler.set(
+                    THREE.MathUtils.degToRad(objState.t3.rx),
+                    THREE.MathUtils.degToRad(objState.t3.ry),
+                    THREE.MathUtils.degToRad(objState.t3.rz),
+                    objState.source.vehicle?.enabled || sim3d.getMountedActorId?.() === objState.id ? 'YXZ' : 'XYZ'
+                  );
+                  scratchVec.set(off.x, off.y, off.z).applyEuler(scratchEuler);
+                  cNode.position.set(
+                    objState.t3.x + scratchVec.x,
+                    objState.t3.y + scratchVec.y,
+                    objState.t3.z + scratchVec.z
+                  );
+                  cNode.rotation.copy(scratchEuler);
+                }
                 cNode.scale.set(1, 1, 1);
               }
             }

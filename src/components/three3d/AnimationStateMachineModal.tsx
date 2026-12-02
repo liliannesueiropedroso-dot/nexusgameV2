@@ -1,5 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeftRight, Film, GitBranch, Play, Plus, RotateCcw, Trash2, Upload, X, Zap } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  Compass,
+  Film,
+  GitBranch,
+  Hand,
+  MousePointer2,
+  Play,
+  Plus,
+  RotateCcw,
+  Trash2,
+  Upload,
+  X,
+  Zap,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import type {
   AnimationFrameEvent,
   AnimationStateMachineConfig,
@@ -94,6 +110,11 @@ export const AnimationStateMachineModal: React.FC<AnimationStateMachineModalProp
   const [discoveredClips, setDiscoveredClips] = useState<string[]>([]);
   const [importingClip, setImportingClip] = useState(false);
   const [anyNodePos, setAnyNodePos] = useState<{ x: number; y: number }>({ x: 235, y: 58 });
+  const [canvasTool, setCanvasTool] = useState<'select' | 'hand'>('select');
+  const [canvasPan, setCanvasPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [canvasZoom, setCanvasZoom] = useState<number>(1);
+  const [isPanningCanvas, setIsPanningCanvas] = useState(false);
+  const [spacePanHeld, setSpacePanHeld] = useState(false);
   const [simRunning, setSimRunning] = useState(false);
   const [simState, setSimState] = useState<AnimFSMRuntimeState>({
     currentStateId: config.initialStateId,
@@ -104,6 +125,13 @@ export const AnimationStateMachineModal: React.FC<AnimationStateMachineModalProp
   const [simLabel, setSimLabel] = useState('Reposo');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const panDragRef = useRef<{
+    startX: number;
+    startY: number;
+    panX: number;
+    panY: number;
+  } | null>(null);
+
   const dragRef = useRef<{
     id: string;
     startX: number;
@@ -113,6 +141,51 @@ export const AnimationStateMachineModal: React.FC<AnimationStateMachineModalProp
   } | null>(null);
 
   const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (!open) {
+      setSpacePanHeld(false);
+      panDragRef.current = null;
+      dragRef.current = null;
+      setIsPanningCanvas(false);
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) {
+        return;
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setSpacePanHeld(true);
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'v') {
+        setCanvasTool('select');
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'h') {
+        setCanvasTool('hand');
+      } else if (e.key === 'Escape') {
+        setCanvasTool('select');
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpacePanHeld(false);
+    };
+    const onBlurOrUp = () => {
+      panDragRef.current = null;
+      dragRef.current = null;
+      setIsPanningCanvas(false);
+      setSpacePanHeld(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('pointerup', onBlurOrUp);
+    window.addEventListener('blur', onBlurOrUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('pointerup', onBlurOrUp);
+      window.removeEventListener('blur', onBlurOrUp);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
@@ -496,19 +569,193 @@ export const AnimationStateMachineModal: React.FC<AnimationStateMachineModalProp
         </header>
 
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          {/* Grafo visual */}
-          <div className="relative flex-1 overflow-hidden bg-[#101015]">
+          {/* Grafo visual con Pan / Mano y Zoom */}
+          <div
+            data-canvas-bg="1"
+            onPointerDown={(e) => {
+              const targetEl = e.target as HTMLElement | null;
+              if (
+                !targetEl ||
+                targetEl.closest(
+                  'button, input, select, textarea, a, label, [data-fsm-toolbar="1"], [data-fsm-simbar="1"]'
+                )
+              ) {
+                return;
+              }
+              const isBgClick =
+                targetEl === e.currentTarget ||
+                targetEl.dataset?.canvasBg === '1' ||
+                targetEl.tagName.toLowerCase() === 'svg';
+              if (canvasTool === 'hand' || e.button === 1 || e.button === 2 || spacePanHeld || (e.button === 0 && isBgClick)) {
+                e.preventDefault();
+                (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                panDragRef.current = {
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  panX: canvasPan.x,
+                  panY: canvasPan.y,
+                };
+                setIsPanningCanvas(true);
+              }
+            }}
+            onContextMenu={(e) => e.preventDefault()}
+            onPointerMove={(e) => {
+              const p = panDragRef.current;
+              if (!p) return;
+              setCanvasPan({
+                x: Math.round(p.panX + (e.clientX - p.startX)),
+                y: Math.round(p.panY + (e.clientY - p.startY)),
+              });
+            }}
+            onPointerUp={(e) => {
+              if (panDragRef.current) {
+                panDragRef.current = null;
+                setIsPanningCanvas(false);
+                if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) {
+                  (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+                }
+              }
+            }}
+            onPointerCancel={(e) => {
+              if (panDragRef.current) {
+                panDragRef.current = null;
+                setIsPanningCanvas(false);
+                if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) {
+                  (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+                }
+              }
+            }}
+            onWheel={(e) => {
+              e.preventDefault();
+              const factor = e.deltaY < 0 ? 1.1 : 0.9;
+              setCanvasZoom((prevZ) => {
+                const nextZ = Math.max(0.4, Math.min(1.85, Number((prevZ * factor).toFixed(2))));
+                return nextZ;
+              });
+            }}
+            className={`relative flex-1 overflow-hidden bg-[#101015] ${
+              isPanningCanvas
+                ? 'cursor-grabbing'
+                : canvasTool === 'hand' || spacePanHeld
+                  ? 'cursor-grab'
+                  : 'cursor-default'
+            }`}
+          >
             <div
+              data-canvas-bg="1"
               className="pointer-events-none absolute inset-0 opacity-20"
               style={{
                 backgroundImage:
                   'radial-gradient(#3f3f4e 1px, transparent 1px)',
-                backgroundSize: '20px 20px',
+                backgroundSize: `${Math.max(8, 20 * canvasZoom)}px ${Math.max(8, 20 * canvasZoom)}px`,
+                backgroundPosition: `${canvasPan.x}px ${canvasPan.y}px`,
               }}
             />
 
-            <div className="absolute left-3 right-3 top-3 z-10 flex flex-wrap items-center justify-between gap-1.5 pointer-events-none">
+            <div
+              data-fsm-toolbar="1"
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute left-3 right-3 top-3 z-20 flex flex-wrap items-center justify-between gap-1.5 pointer-events-none"
+            >
               <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
+                <div className="inline-flex items-center rounded border border-[#323240] bg-[#181822] p-0.5">
+                  <button
+                    type="button"
+                    aria-pressed={canvasTool === 'select'}
+                    onClick={() => {
+                      panDragRef.current = null;
+                      setIsPanningCanvas(false);
+                      setCanvasTool('select');
+                    }}
+                    title="Herramienta Seleccionar / Mover tarjetas (V)"
+                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      canvasTool === 'select'
+                        ? 'bg-violet-600 text-white'
+                        : 'text-zinc-300 hover:bg-[#252532] hover:text-white'
+                    }`}
+                  >
+                    <MousePointer2 className="h-3.5 w-3.5" />
+                    <span>Seleccionar</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={canvasTool === 'hand'}
+                    onClick={() => {
+                      dragRef.current = null;
+                      setCanvasTool('hand');
+                    }}
+                    title="Mano para desplazar el lienzo (H · también clic derecho/medio o Espacio + arrastrar)"
+                    aria-label="Mano para desplazar el lienzo"
+                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      canvasTool === 'hand'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-zinc-300 hover:bg-[#252532] hover:text-white'
+                    }`}
+                  >
+                    <Hand className="h-3.5 w-3.5" />
+                    <span>Mano</span>
+                  </button>
+                </div>
+                <div className="inline-flex items-center gap-1 rounded border border-[#323240] bg-[#181822] px-1.5 py-0.5 text-[11px] text-zinc-200">
+                  <button
+                    type="button"
+                    onClick={() => setCanvasZoom((z) => Math.max(0.4, Number((z - 0.15).toFixed(2))))}
+                    title="Alejar lienzo"
+                    aria-label="Alejar lienzo"
+                    className="rounded p-0.5 text-zinc-300 hover:bg-[#2a2a38] hover:text-white"
+                  >
+                    <ZoomOut className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="min-w-[38px] text-center font-mono text-[10px]">
+                    {Math.round(canvasZoom * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCanvasZoom((z) => Math.min(1.85, Number((z + 0.15).toFixed(2))))}
+                    title="Acercar lienzo"
+                    aria-label="Acercar lienzo"
+                    className="rounded p-0.5 text-zinc-300 hover:bg-[#2a2a38] hover:text-white"
+                  >
+                    <ZoomIn className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      panDragRef.current = null;
+                      setIsPanningCanvas(false);
+                      if (draft.states.length > 0) {
+                        let minX = Infinity;
+                        let maxX = -Infinity;
+                        let minY = Infinity;
+                        let maxY = -Infinity;
+                        for (const st of draft.states) {
+                          if (st.x < minX) minX = st.x;
+                          if (st.x + 176 > maxX) maxX = st.x + 176;
+                          if (st.y < minY) minY = st.y;
+                          if (st.y + 96 > maxY) maxY = st.y + 96;
+                        }
+                        if (minX >= 0 && maxX <= 680 && minY >= 0 && maxY <= 420) {
+                          setCanvasPan({ x: 0, y: 0 });
+                        } else {
+                          const cx = (minX + maxX) * 0.5;
+                          const cy = (minY + maxY) * 0.5;
+                          setCanvasPan({
+                            x: Math.round(320 - cx),
+                            y: Math.round(220 - cy),
+                          });
+                        }
+                      } else {
+                        setCanvasPan({ x: 0, y: 0 });
+                      }
+                      setCanvasZoom(1);
+                    }}
+                    title="Centrar vista del grafo"
+                    className="inline-flex items-center gap-1 rounded border border-[#343444] bg-[#22222d] px-1.5 py-0.5 text-[10px] font-semibold text-zinc-200 hover:border-violet-400 hover:text-white"
+                  >
+                    <Compass className="h-3 w-3" />
+                    <span>Centrar</span>
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={addState}
@@ -574,289 +821,323 @@ export const AnimationStateMachineModal: React.FC<AnimationStateMachineModalProp
               </div>
             </div>
 
-            {/* Líneas y flechas curvas SVG animadas entre nodos */}
-            <svg className="absolute inset-0 h-full w-full">
-              <defs>
-                <marker
-                  id="nx-anim-arrow"
-                  markerWidth="8"
-                  markerHeight="8"
-                  refX="7"
-                  refY="4"
-                  orient="auto"
-                >
-                  <path d="M0,0 L8,4 L0,8 Z" fill="#a78bfa" />
-                </marker>
-                <marker
-                  id="nx-anim-arrow-sel"
-                  markerWidth="8"
-                  markerHeight="8"
-                  refX="7"
-                  refY="4"
-                  orient="auto"
-                >
-                  <path d="M0,0 L8,4 L0,8 Z" fill="#34d399" />
-                </marker>
-                <marker
-                  id="nx-anim-arrow-any"
-                  markerWidth="8"
-                  markerHeight="8"
-                  refX="7"
-                  refY="4"
-                  orient="auto"
-                >
-                  <path d="M0,0 L8,4 L0,8 Z" fill="#f59e0b" />
-                </marker>
-              </defs>
-
-              {/* Flecha Entry -> Estado inicial */}
-              {(() => {
-                const initNode = draft.states.find((s) => s.id === draft.initialStateId);
-                if (!initNode) return null;
-                const ex1 = 56;
-                const ey1 = 80;
-                const ex2 = initNode.x + 12;
-                const ey2 = initNode.y + 24;
-                return (
-                  <path
-                    d={`M ${ex1} ${ey1} L ${ex2} ${ey2}`}
-                    fill="none"
-                    stroke="#10b981"
-                    strokeWidth={2}
-                    markerEnd="url(#nx-anim-arrow-sel)"
-                  />
-                );
-              })()}
-
-              {draft.transitions.map((tr) => {
-                const isAny = tr.fromStateId === '*';
-                const from = isAny
-                  ? { x: anyNodePos.x, y: anyNodePos.y }
-                  : draft.states.find((s) => s.id === tr.fromStateId);
-                const to = draft.states.find((s) => s.id === tr.toStateId);
-                if (!from || !to) return null;
-
-                const x1 = from.x + (isAny ? 70 : 84);
-                const y1 = from.y + (isAny ? 22 : 32);
-                const x2 = to.x + 84;
-                const y2 = to.y + 32;
-                const dx = x2 - x1;
-                const dy = y2 - y1;
-                const dist = Math.max(1, Math.hypot(dx, dy));
-                const nx = -dy / dist;
-                const ny = dx / dist;
-
-                const hasReverse =
-                  !isAny &&
-                  draft.transitions.some(
-                    (other) => other.fromStateId === tr.toStateId && other.toStateId === tr.fromStateId
-                  );
-                const curveOffset = hasReverse ? 46 : isAny ? 22 : 12;
-                const cx = (x1 + x2) * 0.5 + nx * curveOffset;
-                const cy = (y1 + y2) * 0.5 + ny * curveOffset;
-
-                const pad = 28;
-                const tx2 = x2 - (dx / dist) * pad;
-                const ty2 = y2 - (dy / dist) * pad;
-
-                const lx = 0.25 * x1 + 0.5 * cx + 0.25 * tx2;
-                const ly = 0.25 * y1 + 0.5 * cy + 0.25 * ty2;
-                const isSel = selectedTransitionId === tr.id;
-
-                return (
-                  <g
-                    key={tr.id}
-                    className="cursor-pointer"
-                    onClick={() => setSelectedTransitionId(tr.id)}
+            {/* Capa desplazable/escalable del grafo (SVG + Entry + Any State + Tarjetas) */}
+            <div
+              data-canvas-bg="1"
+              className="absolute left-0 top-0"
+              style={{
+                width: '4000px',
+                height: '4000px',
+                transform: `translate(${canvasPan.x}px, ${canvasPan.y}px) scale(${canvasZoom})`,
+                transformOrigin: '0 0',
+              }}
+            >
+              {/* Líneas y flechas curvas SVG animadas entre nodos */}
+              <svg
+                data-canvas-bg="1"
+                className="absolute left-0 top-0 overflow-visible"
+                width={4000}
+                height={4000}
+              >
+                <defs>
+                  <marker
+                    id="nx-anim-arrow"
+                    markerWidth="8"
+                    markerHeight="8"
+                    refX="7"
+                    refY="4"
+                    orient="auto"
                   >
+                    <path d="M0,0 L8,4 L0,8 Z" fill="#a78bfa" />
+                  </marker>
+                  <marker
+                    id="nx-anim-arrow-sel"
+                    markerWidth="8"
+                    markerHeight="8"
+                    refX="7"
+                    refY="4"
+                    orient="auto"
+                  >
+                    <path d="M0,0 L8,4 L0,8 Z" fill="#34d399" />
+                  </marker>
+                  <marker
+                    id="nx-anim-arrow-any"
+                    markerWidth="8"
+                    markerHeight="8"
+                    refX="7"
+                    refY="4"
+                    orient="auto"
+                  >
+                    <path d="M0,0 L8,4 L0,8 Z" fill="#f59e0b" />
+                  </marker>
+                </defs>
+
+                {/* Flecha Entry -> Estado inicial */}
+                {(() => {
+                  const initNode = draft.states.find((s) => s.id === draft.initialStateId);
+                  if (!initNode) return null;
+                  const ex1 = 56;
+                  const ey1 = 80;
+                  const ex2 = initNode.x + 12;
+                  const ey2 = initNode.y + 24;
+                  return (
                     <path
-                      d={`M ${x1} ${y1} Q ${cx} ${cy} ${tx2} ${ty2}`}
+                      d={`M ${ex1} ${ey1} L ${ex2} ${ey2}`}
                       fill="none"
-                      stroke={isSel ? '#34d399' : isAny ? '#f59e0b' : '#8b5cf6'}
-                      strokeWidth={isSel ? 2.5 : 2}
-                      strokeDasharray="7 5"
-                      markerEnd={
-                        isSel
-                          ? 'url(#nx-anim-arrow-sel)'
-                          : isAny
-                            ? 'url(#nx-anim-arrow-any)'
-                            : 'url(#nx-anim-arrow)'
-                      }
-                    >
-                      <animate
-                        attributeName="stroke-dashoffset"
-                        from="24"
-                        to="0"
-                        dur="0.85s"
-                        repeatCount="indefinite"
-                      />
-                    </path>
-                    <rect
-                      x={lx - 54}
-                      y={ly - 10}
-                      width={108}
-                      height={20}
-                      rx={4}
-                      fill={isSel ? '#0f2920' : isAny ? '#261b0c' : '#181822'}
-                      stroke={isSel ? '#34d399' : isAny ? '#d97706' : '#4c1d95'}
+                      stroke="#10b981"
+                      strokeWidth={2}
+                      markerEnd="url(#nx-anim-arrow-sel)"
                     />
-                    <text
-                      x={lx}
-                      y={ly + 3.5}
-                      textAnchor="middle"
-                      fontSize="9.5"
-                      fill={isSel ? '#a7f3d0' : isAny ? '#fde68a' : '#ddd6fe'}
-                      fontFamily="monospace"
+                  );
+                })()}
+
+                {draft.transitions.map((tr) => {
+                  const isAny = tr.fromStateId === '*';
+                  const from = isAny
+                    ? { x: anyNodePos.x, y: anyNodePos.y }
+                    : draft.states.find((s) => s.id === tr.fromStateId);
+                  const to = draft.states.find((s) => s.id === tr.toStateId);
+                  if (!from || !to) return null;
+
+                  const x1 = from.x + (isAny ? 70 : 84);
+                  const y1 = from.y + (isAny ? 22 : 32);
+                  const x2 = to.x + 84;
+                  const y2 = to.y + 32;
+                  const dx = x2 - x1;
+                  const dy = y2 - y1;
+                  const dist = Math.max(1, Math.hypot(dx, dy));
+                  const nx = -dy / dist;
+                  const ny = dx / dist;
+
+                  const hasReverse =
+                    !isAny &&
+                    draft.transitions.some(
+                      (other) => other.fromStateId === tr.toStateId && other.toStateId === tr.fromStateId
+                    );
+                  const curveOffset = hasReverse ? 46 : isAny ? 22 : 12;
+                  const cx = (x1 + x2) * 0.5 + nx * curveOffset;
+                  const cy = (y1 + y2) * 0.5 + ny * curveOffset;
+
+                  const pad = 28;
+                  const tx2 = x2 - (dx / dist) * pad;
+                  const ty2 = y2 - (dy / dist) * pad;
+
+                  const lx = 0.25 * x1 + 0.5 * cx + 0.25 * tx2;
+                  const ly = 0.25 * y1 + 0.5 * cy + 0.25 * ty2;
+                  const isSel = selectedTransitionId === tr.id;
+
+                  return (
+                    <g
+                      key={tr.id}
+                      className="cursor-pointer"
+                      onPointerDown={(e) => {
+                        if (canvasTool !== 'hand' && !spacePanHeld) e.stopPropagation();
+                      }}
+                      onClick={() => setSelectedTransitionId(tr.id)}
                     >
-                      {tr.conditionExpr.slice(0, 17)}
-                    </text>
-                  </g>
+                      <path
+                        d={`M ${x1} ${y1} Q ${cx} ${cy} ${tx2} ${ty2}`}
+                        fill="none"
+                        stroke={isSel ? '#34d399' : isAny ? '#f59e0b' : '#8b5cf6'}
+                        strokeWidth={isSel ? 2.5 : 2}
+                        strokeDasharray="7 5"
+                        markerEnd={
+                          isSel
+                            ? 'url(#nx-anim-arrow-sel)'
+                            : isAny
+                              ? 'url(#nx-anim-arrow-any)'
+                              : 'url(#nx-anim-arrow)'
+                        }
+                      >
+                        <animate
+                          attributeName="stroke-dashoffset"
+                          from="24"
+                          to="0"
+                          dur="0.85s"
+                          repeatCount="indefinite"
+                        />
+                      </path>
+                      <rect
+                        x={lx - 54}
+                        y={ly - 10}
+                        width={108}
+                        height={20}
+                        rx={4}
+                        fill={isSel ? '#0f2920' : isAny ? '#261b0c' : '#181822'}
+                        stroke={isSel ? '#34d399' : isAny ? '#d97706' : '#4c1d95'}
+                      />
+                      <text
+                        x={lx}
+                        y={ly + 3.5}
+                        textAnchor="middle"
+                        fontSize="9.5"
+                        fill={isSel ? '#a7f3d0' : isAny ? '#fde68a' : '#ddd6fe'}
+                        fontFamily="monospace"
+                      >
+                        {tr.conditionExpr.slice(0, 17)}
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+
+              {/* Nodo virtual Entry */}
+              <div
+                style={{ left: '16px', top: '64px' }}
+                className="pointer-events-none absolute flex items-center gap-1 rounded-full border border-emerald-500/60 bg-emerald-950/80 px-2.5 py-1 text-[10px] font-bold text-emerald-300 shadow"
+              >
+                <Play className="h-2.5 w-2.5 fill-current" />
+                <span>Entry</span>
+              </div>
+
+              {/* Nodo virtual Any State arrastrable */}
+              <div
+                style={{ left: `${anyNodePos.x}px`, top: `${anyNodePos.y}px` }}
+                onPointerDown={(e) => {
+                  if (canvasTool === 'hand' || spacePanHeld || e.button === 1) return;
+                  e.stopPropagation();
+                  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                  dragRef.current = {
+                    id: '__any__',
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    nodeX: anyNodePos.x,
+                    nodeY: anyNodePos.y,
+                  };
+                }}
+                onPointerMove={(e) => {
+                  const d = dragRef.current;
+                  if (!d || d.id !== '__any__') return;
+                  e.stopPropagation();
+                  setAnyNodePos({
+                    x: Math.round(d.nodeX + (e.clientX - d.startX) / canvasZoom),
+                    y: Math.round(d.nodeY + (e.clientY - d.startY) / canvasZoom),
+                  });
+                }}
+                onPointerUp={(e) => {
+                  if (dragRef.current?.id === '__any__') dragRef.current = null;
+                  if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) {
+                    (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+                  }
+                }}
+                className={`absolute flex select-none items-center gap-1.5 rounded-lg border border-amber-500/60 bg-[#2a1f10] px-3 py-1.5 text-[11px] font-bold text-amber-200 shadow-lg ${
+                  canvasTool === 'hand' || spacePanHeld ? 'cursor-grab' : 'cursor-move'
+                }`}
+              >
+                <Zap className="h-3.5 w-3.5 text-amber-400" />
+                <span>Any State (Global)</span>
+              </div>
+
+              {/* Tarjetas de estado arrastrables */}
+              {draft.states.map((st) => {
+                const isInit = draft.initialStateId === st.id;
+                const isSel = selectedState?.id === st.id;
+                const isSimActive = simRunning && simState.currentStateId === st.id;
+                const linkedAsset = st.assetId ? assets.find((a) => a.id === st.assetId) : null;
+                return (
+                  <div
+                    key={st.id}
+                    style={{ left: `${st.x}px`, top: `${st.y}px` }}
+                    onPointerDown={(e) => {
+                      if (canvasTool === 'hand' || spacePanHeld || e.button === 1) return;
+                      e.stopPropagation();
+                      setSelectedStateId(st.id);
+                      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                      dragRef.current = {
+                        id: st.id,
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        nodeX: st.x,
+                        nodeY: st.y,
+                      };
+                    }}
+                    onPointerMove={(e) => {
+                      const d = dragRef.current;
+                      if (!d || d.id !== st.id) return;
+                      e.stopPropagation();
+                      const nx = Math.round(d.nodeX + (e.clientX - d.startX) / canvasZoom);
+                      const ny = Math.round(d.nodeY + (e.clientY - d.startY) / canvasZoom);
+                      setDraft((prev) => ({
+                        ...prev,
+                        states: prev.states.map((n) =>
+                          n.id === st.id ? { ...n, x: nx, y: ny } : n
+                        ),
+                      }));
+                    }}
+                    onPointerUp={(e) => {
+                      if (dragRef.current?.id === st.id) dragRef.current = null;
+                      if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) {
+                        (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+                      }
+                    }}
+                    className={`absolute w-44 select-none rounded-lg border px-2.5 py-2 shadow-lg transition-colors ${
+                      canvasTool === 'hand' || spacePanHeld ? 'cursor-grab' : 'cursor-move'
+                    } ${
+                      isSimActive
+                        ? 'border-emerald-400 bg-[#142c24] ring-2 ring-emerald-400/70'
+                        : isSel
+                          ? 'border-violet-400 bg-[#25203b] ring-1 ring-violet-400/50'
+                          : 'border-[#333340] bg-[#1b1b24] hover:border-[#4b4b5c]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="truncate text-xs font-bold text-white">{st.name}</span>
+                      <div className="flex items-center gap-1">
+                        {isSimActive && (
+                          <span className="rounded bg-emerald-400 px-1 py-0.5 text-[8px] font-black text-black">
+                            ACTIVO
+                          </span>
+                        )}
+                        {isInit && (
+                          <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
+                            INICIO
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="mt-1 flex items-center gap-1 truncate font-mono text-[10px] text-violet-300">
+                      <Film className="h-3 w-3 shrink-0 text-violet-400" />
+                      <span className="truncate">
+                        {mode === '2d'
+                          ? `${st.clipName} (${st.startFrame ?? 0}..${(st.startFrame ?? 0) + Math.max(0, (st.frameCount ?? 1) - 1)})`
+                          : st.clipName}
+                      </span>
+                    </div>
+                    {linkedAsset && (
+                      <div className="mt-1 truncate rounded bg-emerald-500/10 px-1.5 py-0.5 text-[9px] font-mono text-emerald-300">
+                        ✓ {linkedAsset.filename || linkedAsset.name}
+                      </div>
+                    )}
+                    {(st.triggerKey || st.fromAnyState || st.returnMode === 'smart_locomotion') && (
+                      <div className="mt-1 flex flex-wrap gap-1 text-[8.5px]">
+                        {st.fromAnyState && (
+                          <span className="rounded bg-amber-500/20 px-1 py-0.5 font-bold text-amber-300">
+                            ANY
+                          </span>
+                        )}
+                        {st.triggerKey && (
+                          <span className="rounded bg-sky-500/20 px-1 py-0.5 font-mono font-semibold text-sky-200">
+                            ⌨ {st.triggerKey}
+                          </span>
+                        )}
+                        {st.returnMode === 'smart_locomotion' && (
+                          <span className="rounded bg-emerald-500/20 px-1 py-0.5 font-semibold text-emerald-300">
+                            ↩ Auto-Locomoción
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 );
               })}
-            </svg>
-
-            {/* Nodo virtual Entry */}
-            <div
-              style={{ left: '16px', top: '64px' }}
-              className="pointer-events-none absolute flex items-center gap-1 rounded-full border border-emerald-500/60 bg-emerald-950/80 px-2.5 py-1 text-[10px] font-bold text-emerald-300 shadow"
-            >
-              <Play className="h-2.5 w-2.5 fill-current" />
-              <span>Entry</span>
             </div>
-
-            {/* Nodo virtual Any State arrastrable */}
-            <div
-              style={{ left: `${anyNodePos.x}px`, top: `${anyNodePos.y}px` }}
-              onPointerDown={(e) => {
-                (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-                dragRef.current = {
-                  id: '__any__',
-                  startX: e.clientX,
-                  startY: e.clientY,
-                  nodeX: anyNodePos.x,
-                  nodeY: anyNodePos.y,
-                };
-              }}
-              onPointerMove={(e) => {
-                const d = dragRef.current;
-                if (!d || d.id !== '__any__') return;
-                setAnyNodePos({
-                  x: Math.max(90, Math.round(d.nodeX + (e.clientX - d.startX))),
-                  y: Math.max(48, Math.round(d.nodeY + (e.clientY - d.startY))),
-                });
-              }}
-              onPointerUp={(e) => {
-                if (dragRef.current?.id === '__any__') dragRef.current = null;
-                if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) {
-                  (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-                }
-              }}
-              className="absolute flex cursor-move select-none items-center gap-1.5 rounded-lg border border-amber-500/60 bg-[#2a1f10] px-3 py-1.5 text-[11px] font-bold text-amber-200 shadow-lg"
-            >
-              <Zap className="h-3.5 w-3.5 text-amber-400" />
-              <span>Any State (Global)</span>
-            </div>
-
-            {/* Tarjetas de estado arrastrables */}
-            {draft.states.map((st) => {
-              const isInit = draft.initialStateId === st.id;
-              const isSel = selectedState?.id === st.id;
-              const isSimActive = simRunning && simState.currentStateId === st.id;
-              const linkedAsset = st.assetId ? assets.find((a) => a.id === st.assetId) : null;
-              return (
-                <div
-                  key={st.id}
-                  style={{ left: `${st.x}px`, top: `${st.y}px` }}
-                  onPointerDown={(e) => {
-                    setSelectedStateId(st.id);
-                    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-                    dragRef.current = {
-                      id: st.id,
-                      startX: e.clientX,
-                      startY: e.clientY,
-                      nodeX: st.x,
-                      nodeY: st.y,
-                    };
-                  }}
-                  onPointerMove={(e) => {
-                    const d = dragRef.current;
-                    if (!d || d.id !== st.id) return;
-                    const nx = Math.max(16, Math.round(d.nodeX + (e.clientX - d.startX)));
-                    const ny = Math.max(52, Math.round(d.nodeY + (e.clientY - d.startY)));
-                    setDraft((prev) => ({
-                      ...prev,
-                      states: prev.states.map((n) =>
-                        n.id === st.id ? { ...n, x: nx, y: ny } : n
-                      ),
-                    }));
-                  }}
-                  onPointerUp={(e) => {
-                    if (dragRef.current?.id === st.id) dragRef.current = null;
-                    if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) {
-                      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-                    }
-                  }}
-                  className={`absolute w-44 cursor-move select-none rounded-lg border px-2.5 py-2 shadow-lg transition-colors ${
-                    isSimActive
-                      ? 'border-emerald-400 bg-[#142c24] ring-2 ring-emerald-400/70'
-                      : isSel
-                        ? 'border-violet-400 bg-[#25203b] ring-1 ring-violet-400/50'
-                        : 'border-[#333340] bg-[#1b1b24] hover:border-[#4b4b5c]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="truncate text-xs font-bold text-white">{st.name}</span>
-                    <div className="flex items-center gap-1">
-                      {isSimActive && (
-                        <span className="rounded bg-emerald-400 px-1 py-0.5 text-[8px] font-black text-black">
-                          ACTIVO
-                        </span>
-                      )}
-                      {isInit && (
-                        <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
-                          INICIO
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="mt-1 flex items-center gap-1 truncate font-mono text-[10px] text-violet-300">
-                    <Film className="h-3 w-3 shrink-0 text-violet-400" />
-                    <span className="truncate">
-                      {mode === '2d'
-                        ? `${st.clipName} (${st.startFrame ?? 0}..${(st.startFrame ?? 0) + Math.max(0, (st.frameCount ?? 1) - 1)})`
-                        : st.clipName}
-                    </span>
-                  </div>
-                  {linkedAsset && (
-                    <div className="mt-1 truncate rounded bg-emerald-500/10 px-1.5 py-0.5 text-[9px] font-mono text-emerald-300">
-                      ✓ {linkedAsset.filename || linkedAsset.name}
-                    </div>
-                  )}
-                  {(st.triggerKey || st.fromAnyState || st.returnMode === 'smart_locomotion') && (
-                    <div className="mt-1 flex flex-wrap gap-1 text-[8.5px]">
-                      {st.fromAnyState && (
-                        <span className="rounded bg-amber-500/20 px-1 py-0.5 font-bold text-amber-300">
-                          ANY
-                        </span>
-                      )}
-                      {st.triggerKey && (
-                        <span className="rounded bg-sky-500/20 px-1 py-0.5 font-mono font-semibold text-sky-200">
-                          ⌨ {st.triggerKey}
-                        </span>
-                      )}
-                      {st.returnMode === 'smart_locomotion' && (
-                        <span className="rounded bg-emerald-500/20 px-1 py-0.5 font-semibold text-emerald-300">
-                          ↩ Auto-Locomoción
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
 
             {/* Barra inferior: Simulador de estados en vivo */}
-            <div className="absolute bottom-2.5 left-3 right-3 z-10 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#2c2c38] bg-[#14141b]/95 px-2.5 py-1.5 backdrop-blur">
+            <div
+              data-fsm-simbar="1"
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute bottom-2.5 left-3 right-3 z-10 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#2c2c38] bg-[#14141b]/95 px-2.5 py-1.5 backdrop-blur"
+            >
               <div className="flex items-center gap-1.5 text-[10px]">
                 <span className="font-bold uppercase tracking-wide text-emerald-300">
                   Simulador en vivo:

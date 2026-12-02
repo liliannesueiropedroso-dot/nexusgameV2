@@ -46,6 +46,7 @@ import {
 } from '../three3d/BoneSocketStudioModal';
 import { UvMaterialEditorModal } from '../three3d/UvMaterialEditorModal';
 import { extractModelBoneNames } from '../../engine/three3d/modelLoader';
+import { syncPhysicsColliderWithScale } from '../../engine/three3d/multiTransform';
 import {
   COLLISION_LAYERS,
   OBJECT_TYPE_LABELS,
@@ -3375,10 +3376,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         (obj.type === 'container' && Boolean(obj.transform3d))) && (() => {
         const t3 = obj.transform3d ?? { x: 0, y: 0.5, z: 0, rx: 0, ry: 0, rz: 0, sx: 1, sy: 1, sz: 1 };
         const patchT3 = (patch: Partial<NonNullable<GameObjectData['transform3d']>>) =>
-          onUpdateObject(obj.id, (prev) => ({
-            ...prev,
-            transform3d: { ...t3, ...patch },
-          }));
+          onUpdateObject(obj.id, (prev) => {
+            const baseT3 = prev.transform3d ?? t3;
+            const nextT3 = { ...baseT3, ...patch };
+            const nextPhysics = syncPhysicsColliderWithScale(prev, nextT3);
+            return {
+              ...prev,
+              transform3d: nextT3,
+              ...(nextPhysics ? { physics3d: nextPhysics } : {}),
+            };
+          });
         return (
           <InspectorSection title="Transformación 3D (X / Y / Z)">
             <div className="space-y-1.5">

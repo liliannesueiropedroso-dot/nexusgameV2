@@ -1572,6 +1572,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     var world = new PIXI.Container();
     var bgRect = new PIXI.Graphics();
     var sceneRoot = new PIXI.Container();
+    var ambientOverlay2D = new PIXI.Graphics();
     var lightCanvas = document.createElement('canvas');
     lightCanvas.width = Math.max(64, stageW);
     lightCanvas.height = Math.max(64, stageH);
@@ -1581,107 +1582,273 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     lightSprite.blendMode = 'add';
     lightSprite.visible = false;
     var singleLightCanvas = document.createElement('canvas');
+    singleLightCanvas.width = lightCanvas.width;
+    singleLightCanvas.height = lightCanvas.height;
     var fxGraphics = new PIXI.Graphics();
     var particleSpriteContainer = new PIXI.Container();
     var transitionGraphics = new PIXI.Graphics();
     world.addChild(bgRect);
     world.addChild(sceneRoot);
+    world.addChild(ambientOverlay2D);
     world.addChild(lightSprite);
     world.addChild(fxGraphics);
     world.addChild(particleSpriteContainer);
     world.addChild(transitionGraphics);
     app.stage.addChild(world);
 
-    function renderLighting2DExport(sim) {
+    function parseHexRgb2DExport(hex) {
+      var clean = String(hex || '#fde68a').trim().replace(/^#/, '');
+      if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+        return {
+          r: parseInt(clean.slice(0, 2), 16),
+          g: parseInt(clean.slice(2, 4), 16),
+          b: parseInt(clean.slice(4, 6), 16),
+        };
+      }
+      if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+        return {
+          r: parseInt(clean[0] + clean[0], 16),
+          g: parseInt(clean[1] + clean[1], 16),
+          b: parseInt(clean[2] + clean[2], 16),
+        };
+      }
+      return { r: 253, g: 230, b: 138 };
+    }
+
+    function computeLightFalloffAlphaExport(normalizedDist, intensity, softness) {
+      var t = Math.max(0, Math.min(1, normalizedDist));
+      var soft = Math.max(0.05, Math.min(1, softness));
+      var power = 1.2 + soft * 1.4;
+      var falloff = Math.pow(1 - t, power);
+      var clampedIntensity = Math.max(0, Math.min(4, intensity));
+      return Math.max(0, Math.min(1, falloff * Math.min(1, clampedIntensity * 0.65)));
+    }
+
+    function getOccluderWorldCornersExport(occ) {
+      var ax = occ.anchorX !== undefined ? occ.anchorX : 0.5;
+      var ay = occ.anchorY !== undefined ? occ.anchorY : 0.5;
+      var l = -occ.width * ax;
+      var r = occ.width * (1 - ax);
+      var t = -occ.height * ay;
+      var b = occ.height * (1 - ay);
+      var rad = ((occ.rotationDeg || 0) * Math.PI) / 180;
+      var cos = Math.cos(rad);
+      var sin = Math.sin(rad);
+      return [
+        { x: occ.x + l * cos - t * sin, y: occ.y + l * sin + t * cos },
+        { x: occ.x + r * cos - t * sin, y: occ.y + r * sin + t * cos },
+        { x: occ.x + r * cos - b * sin, y: occ.y + r * sin + b * cos },
+        { x: occ.x + l * cos - b * sin, y: occ.y + l * sin + b * cos },
+      ];
+    }
+
+    function compute2DShadowPolygonsExport(lightPos, radius, occluders) {
+      var quads = [];
+      var safeRadius = Math.max(16, radius);
+      var shadowReach = safeRadius * 1.35;
+      for (var oi = 0; oi < occluders.length; oi++) {
+        var occ = occluders[oi];
+        if (occ.width <= 1 || occ.height <= 1) continue;
+        var dxCenter = occ.x - lightPos.x;
+        var dyCenter = occ.y - lightPos.y;
+        var distCenter = Math.hypot(dxCenter, dyCenter);
+        var halfDiag = Math.hypot(occ.width, occ.height) * 0.5;
+        if (distCenter > safeRadius + halfDiag || distCenter < 1) continue;
+        var corners = getOccluderWorldCornersExport(occ);
+        var minX = Math.min(corners[0].x, corners[1].x, corners[2].x, corners[3].x);
+        var maxX = Math.max(corners[0].x, corners[1].x, corners[2].x, corners[3].x);
+        var minY = Math.min(corners[0].y, corners[1].y, corners[2].y, corners[3].y);
+        var maxY = Math.max(corners[0].y, corners[1].y, corners[2].y, corners[3].y);
+        if (lightPos.x > minX + 1 && lightPos.x < maxX - 1 && lightPos.y > minY + 1 && lightPos.y < maxY - 1) {
+          continue;
+        }
+        for (var i = 0; i < 4; i++) {
+          var c1 = corners[i];
+          var c2 = corners[(i + 1) % 4];
+          var ex = c2.x - c1.x;
+          var ey = c2.y - c1.y;
+          var nx = ey;
+          var ny = -ex;
+          var midX = (c1.x + c2.x) * 0.5 - lightPos.x;
+          var midY = (c1.y + c2.y) * 0.5 - lightPos.y;
+          if (nx * midX + ny * midY <= 0) continue;
+          var d1 = Math.hypot(c1.x - lightPos.x, c1.y - lightPos.y) || 1;
+          var d2 = Math.hypot(c2.x - lightPos.x, c2.y - lightPos.y) || 1;
+          var ext1x = lightPos.x + ((c1.x - lightPos.x) / d1) * shadowReach;
+          var ext1y = lightPos.y + ((c1.y - lightPos.y) / d1) * shadowReach;
+          var ext2x = lightPos.x + ((c2.x - lightPos.x) / d2) * shadowReach;
+          var ext2y = lightPos.y + ((c2.y - lightPos.y) / d2) * shadowReach;
+          quads.push([c1.x, c1.y, c2.x, c2.y, ext2x, ext2y, ext1x, ext1y]);
+        }
+      }
+      return quads;
+    }
+
+    function renderLighting2DExport(sim, renderZoom2d) {
       var objMap2 = new Map();
       (sim.scene.objects || []).forEach(function (o) { objMap2.set(o.id, o); });
       var lights = (sim.scene.objects || []).filter(function (o) { return isWorldVisible2D(o, objMap2) && o.type === 'light_2d' && o.light2d; });
+      var lightingCfg = sim.scene.lighting;
+      var hasCustomLighting = lights.length > 0 || Boolean(lightingCfg && ((lightingCfg.ambientIntensity !== undefined && lightingCfg.ambientIntensity < 0.98) || lightingCfg.smartBounce));
+      if (!hasCustomLighting) {
+        ambientOverlay2D.clear();
+        lightSprite.visible = false;
+        return;
+      }
+
+      var ambientIntensity = lightingCfg && lightingCfg.ambientIntensity !== undefined ? Number(lightingCfg.ambientIntensity) : (lights.length > 0 ? 0.45 : 1);
+      var ambientColor = (lightingCfg && lightingCfg.ambientColor) || '#090d1a';
+      var darkness = Math.max(0, Math.min(0.88, 1 - ambientIntensity));
+      ambientOverlay2D.clear();
+      if (darkness > 0.02) {
+        ambientOverlay2D.rect(0, 0, stageW, stageH);
+        ambientOverlay2D.fill({ color: parseColor(ambientColor, 0x090d1a), alpha: darkness });
+      }
+
       if (lights.length === 0 || !lightCtx) {
         lightSprite.visible = false;
         return;
       }
-      lightSprite.visible = true;
-      lightCtx.globalCompositeOperation = 'source-over';
-      lightCtx.clearRect(0, 0, lightCanvas.width, lightCanvas.height);
-      var occluders = (sim.scene.objects || []).filter(function (o) {
-        return isWorldVisible2D(o, objMap2) && o.type !== 'light_2d' && ((o.colliders && o.colliders.some(function (c) { return !c.isTrigger; })) || (o.components && o.components.some(function (c) { return c.enabled && c.type === 'solid'; })));
-      });
+
+      var safeZoom = Math.max(0.25, Number(renderZoom2d) || 1);
+      var rawViewW = stageW / safeZoom;
+      var rawViewH = stageH / safeZoom;
+      var viewW = Math.max(64, Math.min(2048, Math.round(rawViewW)));
+      var viewH = Math.max(64, Math.min(2048, Math.round(rawViewH)));
+      if (lightCanvas.width !== viewW || lightCanvas.height !== viewH) {
+        lightCanvas.width = viewW;
+        lightCanvas.height = viewH;
+        singleLightCanvas.width = viewW;
+        singleLightCanvas.height = viewH;
+        if (lightTexture) {
+          lightTexture.destroy(true);
+        }
+        lightTexture = PIXI.Texture.from(lightCanvas);
+        lightSprite.texture = lightTexture;
+      }
       var sCtx = singleLightCanvas.getContext('2d');
+      if (!sCtx) {
+        lightSprite.visible = false;
+        return;
+      }
+
+      var bufScaleX = viewW / rawViewW;
+      var bufScaleY = viewH / rawViewH;
+      var viewX = sim.cameraPos.x;
+      var viewY = sim.cameraPos.y;
+
+      lightCtx.save();
+      lightCtx.setTransform(1, 0, 0, 1, 0, 0);
+      lightCtx.globalCompositeOperation = 'source-over';
+      lightCtx.clearRect(0, 0, viewW, viewH);
+      lightCtx.restore();
+
+      var anyShadowCasting = lights.some(function (lo) { return Boolean(lo.light2d && lo.light2d.castShadows); });
+      var occluders = anyShadowCasting
+        ? (sim.scene.objects || [])
+            .filter(function (o) {
+              return isWorldVisible2D(o, objMap2) && o.type !== 'light_2d' && Boolean(o.components && o.components.some(function (c) { return c.enabled && c.type === 'solid'; }));
+            })
+            .map(function (occ) {
+              var owt = occ.parentId ? getWorldTransform2D(occ, objMap2) : occ.transform;
+              return {
+                x: owt.x,
+                y: owt.y,
+                width: Math.abs(owt.width * owt.scaleX),
+                height: Math.abs(owt.height * owt.scaleY),
+                rotationDeg: owt.rotation || 0,
+                anchorX: owt.anchorX !== undefined ? owt.anchorX : 0.5,
+                anchorY: owt.anchorY !== undefined ? owt.anchorY : 0.5,
+              };
+            })
+        : [];
+
+      var stops = [0, 0.14, 0.28, 0.45, 0.62, 0.78, 0.9, 1];
       lights.forEach(function (lObj) {
         var cfg = lObj.light2d;
         var lw = lObj.parentId ? getWorldTransform2D(lObj, objMap2) : lObj.transform;
-        var radius = Math.max(10, Number(cfg.radius || 220));
-        var intensity = Math.max(0, Math.min(3, Number(cfg.intensity !== undefined ? cfg.intensity : 1)));
-        var softness = Math.max(0, Math.min(1, Number(cfg.softness !== undefined ? cfg.softness : 0.7)));
-        if (intensity <= 0.001) return;
-        var hex = String(cfg.color || '#fef08a').replace('#', '');
-        var fullHex = hex.length === 3 ? hex.split('').map(function (c) { return c + c; }).join('') : hex;
-        var nHex = parseInt(fullHex, 16) || 0xfef08a;
-        var cr = (nHex >> 16) & 255, cg = (nHex >> 8) & 255, cb = nHex & 255;
-        var cx = lw.x - sim.cameraPos.x, cy = lw.y - sim.cameraPos.y;
-        var dia = Math.ceil(radius * 2) + 4;
-        if (singleLightCanvas.width !== dia || singleLightCanvas.height !== dia) {
-          singleLightCanvas.width = dia; singleLightCanvas.height = dia;
-        } else if (sCtx) {
-          sCtx.globalCompositeOperation = 'source-over';
-          sCtx.clearRect(0, 0, dia, dia);
-        }
-        if (!sCtx) return;
-        var lc = dia * 0.5;
+        var lx = lw.x;
+        var ly = lw.y;
+        var radius = Math.max(16, Number(cfg.radius) || 280);
+        var intensity = Math.max(0, Number(cfg.intensity !== undefined ? cfg.intensity : 1));
+        if (intensity <= 0.005) return;
+        var softness = Math.max(0.05, Math.min(1, Number(cfg.softness !== undefined ? cfg.softness : 0.65)));
+        var rgb = parseHexRgb2DExport(cfg.color);
+        var localX = lx - viewX;
+        var localY = ly - viewY;
+
         sCtx.save();
-        if (cfg.kind === 'spot') {
-          var dirRad = ((Number(cfg.directionDeg || 0) + (lw.rotation || 0)) * Math.PI) / 180;
-          var coneRad = Math.max(0.15, ((Number(cfg.coneAngleDeg || cfg.angleDeg || 60) * 0.5) * Math.PI) / 180);
-          sCtx.beginPath(); sCtx.moveTo(lc, lc);
-          sCtx.arc(lc, lc, radius, dirRad - coneRad, dirRad + coneRad);
-          sCtx.closePath(); sCtx.clip();
+        sCtx.setTransform(1, 0, 0, 1, 0, 0);
+        sCtx.globalCompositeOperation = 'source-over';
+        sCtx.clearRect(0, 0, viewW, viewH);
+        sCtx.setTransform(bufScaleX, 0, 0, bufScaleY, 0, 0);
+
+        var grad = sCtx.createRadialGradient(localX, localY, 0, localX, localY, radius);
+        for (var si = 0; si < stops.length; si++) {
+          var st = stops[si];
+          var al = computeLightFalloffAlphaExport(st, intensity, softness);
+          grad.addColorStop(st, 'rgba(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ',' + al.toFixed(4) + ')');
         }
-        var grad = sCtx.createRadialGradient(lc, lc, 0, lc, lc, radius);
-        var coreStop = Math.max(0.02, Math.min(0.95, 1 - softness));
-        var midStop = Math.max(coreStop + 0.01, Math.min(0.98, coreStop + (1 - coreStop) * 0.55));
-        var maxAlpha = Math.min(0.88, intensity * 0.48);
-        grad.addColorStop(0, 'rgba(' + cr + ',' + cg + ',' + cb + ',' + maxAlpha + ')');
-        grad.addColorStop(coreStop, 'rgba(' + cr + ',' + cg + ',' + cb + ',' + (maxAlpha * 0.85) + ')');
-        grad.addColorStop(midStop, 'rgba(' + cr + ',' + cg + ',' + cb + ',' + (maxAlpha * 0.35) + ')');
-        grad.addColorStop(1, 'rgba(' + cr + ',' + cg + ',' + cb + ',0)');
         sCtx.fillStyle = grad;
-        sCtx.fillRect(0, 0, dia, dia);
-        sCtx.restore();
-        if (cfg.castShadows) {
-          sCtx.save();
-          sCtx.globalCompositeOperation = 'destination-out';
-          sCtx.fillStyle = 'rgba(0,0,0,0.92)';
-          occluders.forEach(function (occ) {
-            var owt = occ.parentId ? getWorldTransform2D(occ, objMap2) : occ.transform;
-            var ow = Math.abs(owt.width * owt.scaleX), oh = Math.abs(owt.height * owt.scaleY);
-            var ox = owt.x - ow * (owt.anchorX || 0.5) - sim.cameraPos.x;
-            var oy = owt.y - oh * (owt.anchorY || 0.5) - sim.cameraPos.y;
-            var corners = [[ox, oy], [ox + ow, oy], [ox + ow, oy + oh], [ox, oy + oh]];
-            var minA = Infinity, maxA = -Infinity, cP1 = corners[0], cP2 = corners[0];
-            var refA = Math.atan2(oy + oh * 0.5 - cy, ox + ow * 0.5 - cx);
-            corners.forEach(function (pt) {
-              var a = Math.atan2(Math.sin(Math.atan2(pt[1] - cy, pt[0] - cx) - refA), Math.cos(Math.atan2(pt[1] - cy, pt[0] - cx) - refA));
-              if (a < minA) { minA = a; cP1 = pt; }
-              if (a > maxA) { maxA = a; cP2 = pt; }
-            });
-            if (Math.hypot(ox + ow * 0.5 - cx, oy + oh * 0.5 - cy) <= radius * 1.15) {
-              var ext = radius * 2;
-              var l1x = cP1[0] - cx + lc, l1y = cP1[1] - cy + lc, l2x = cP2[0] - cx + lc, l2y = cP2[1] - cy + lc;
-              var ang1 = refA + minA, ang2 = refA + maxA;
+        if (cfg.kind === 'spot') {
+          var angDeg = cfg.angleDeg !== undefined ? Number(cfg.angleDeg) : (cfg.coneAngleDeg !== undefined ? Number(cfg.coneAngleDeg) : 55);
+          var halfRad = (Math.max(5, Math.min(170, angDeg || 55)) * 0.5 * Math.PI) / 180;
+          var dirRad = ((Number(cfg.directionDeg || 0) + (lw.rotation || 0)) * Math.PI) / 180;
+          sCtx.beginPath();
+          sCtx.moveTo(localX, localY);
+          sCtx.arc(localX, localY, radius, dirRad - halfRad, dirRad + halfRad);
+          sCtx.closePath();
+          sCtx.fill();
+        } else {
+          sCtx.beginPath();
+          sCtx.arc(localX, localY, radius, 0, Math.PI * 2);
+          sCtx.fill();
+        }
+
+        if (lightingCfg && lightingCfg.smartBounce && (lightingCfg.bounceIntensity !== undefined ? lightingCfg.bounceIntensity : 0.3) > 0.05) {
+          var bounceI = lightingCfg.bounceIntensity !== undefined ? Number(lightingCfg.bounceIntensity) : 0.3;
+          var bounceR = radius * 1.28;
+          var bounceAlpha = Math.min(0.16, 0.09 * bounceI * intensity);
+          var bGrad = sCtx.createRadialGradient(localX, localY, 0, localX, localY, bounceR);
+          bGrad.addColorStop(0, 'rgba(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ',' + bounceAlpha.toFixed(4) + ')');
+          bGrad.addColorStop(1, 'rgba(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ',0)');
+          sCtx.fillStyle = bGrad;
+          sCtx.beginPath();
+          sCtx.arc(localX, localY, bounceR, 0, Math.PI * 2);
+          sCtx.fill();
+        }
+
+        if (cfg.castShadows && occluders.length > 0) {
+          var shadowQuads = compute2DShadowPolygonsExport({ x: lx, y: ly }, radius, occluders);
+          if (shadowQuads.length > 0) {
+            sCtx.globalCompositeOperation = 'destination-out';
+            sCtx.fillStyle = 'rgba(0, 0, 0, 0.92)';
+            for (var qi = 0; qi < shadowQuads.length; qi++) {
+              var p = shadowQuads[qi];
               sCtx.beginPath();
-              sCtx.moveTo(l1x, l1y);
-              sCtx.lineTo(l1x + Math.cos(ang1) * ext, l1y + Math.sin(ang1) * ext);
-              sCtx.lineTo(l2x + Math.cos(ang2) * ext, l2y + Math.sin(ang2) * ext);
-              sCtx.lineTo(l2x, l2y);
+              sCtx.moveTo(p[0] - viewX, p[1] - viewY);
+              sCtx.lineTo(p[2] - viewX, p[3] - viewY);
+              sCtx.lineTo(p[4] - viewX, p[5] - viewY);
+              sCtx.lineTo(p[6] - viewX, p[7] - viewY);
               sCtx.closePath();
               sCtx.fill();
             }
-          });
-          sCtx.restore();
+          }
         }
-        lightCtx.drawImage(singleLightCanvas, cx - lc, cy - lc);
+        sCtx.restore();
+
+        lightCtx.save();
+        lightCtx.setTransform(1, 0, 0, 1, 0, 0);
+        lightCtx.globalCompositeOperation = 'lighter';
+        lightCtx.drawImage(singleLightCanvas, 0, 0);
+        lightCtx.restore();
       });
+
       lightTexture.source.update();
+      lightSprite.position.set(0, 0);
+      lightSprite.width = stageW;
+      lightSprite.height = stageH;
+      lightSprite.visible = true;
     }
 
     var baseWorldPos = { x: 0, y: 0 };
@@ -5322,7 +5489,6 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       var renderZoom2d = resolveZoom2DExport(sim.scene.cameraConfig);
       sceneRoot.scale.set(renderZoom2d, renderZoom2d);
       sceneRoot.position.set(-sim.cameraPos.x * renderZoom2d, -sim.cameraPos.y * renderZoom2d);
-      lightSprite.scale.set(renderZoom2d, renderZoom2d);
       fxGraphics.scale.set(renderZoom2d, renderZoom2d);
 
       sim.scene.objects.forEach(function (obj) {
@@ -5494,7 +5660,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
           if (r > 0) { fxGraphics.roundRect(bx + 1, by + 1, Math.max(2, (bw - 2) * r), 4, 1); fxGraphics.fill({ color: parseColor(hpC.config.fillColor, 0x22c55e), alpha: 1 }); }
         }
       });
-      renderLighting2DExport(sim);
+      renderLighting2DExport(sim, renderZoom2d);
 
       transitionGraphics.clear();
       if (sim.screenFlash) {

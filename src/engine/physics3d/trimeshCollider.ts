@@ -270,7 +270,7 @@ export function resolveBodyVsTrimesh(
   hz: number,
   trimesh: WorldTrimeshData
 ): TrimeshResolutionResult {
-  const r = Math.max(0.12, Math.min(hx, hz));
+  const r = Math.max(0.04, Math.min(hx, hz));
   // Broadphase AABB rápida
   if (
     centerX + hx < trimesh.minX ||
@@ -361,11 +361,20 @@ export function resolveBodyVsTrimesh(
             }
           }
 
-          // Subida suave de escalones (stairs): si la esfera inferior choca con un peldaño bajo
+          // Subida suave de escalones (stairs): únicamente cuando el vértice superior del triángulo
+          // está dentro del alcance del escalón (evita trepar paredes verticales cuando se achica el colisionador)
           const bottomY = curY - hy;
-          const stepH = Math.min(maxTy, _closest.y) - bottomY;
-          if (isBottomSphere && ny < 0.45 && ny > -0.2 && stepH > 0.01 && stepH <= maxStepUp && !steppedUp) {
-            curY += stepH + 0.015;
+          const triTopH = maxTy - bottomY;
+          if (
+            isBottomSphere &&
+            ny < 0.45 &&
+            ny > -0.2 &&
+            triTopH > 0.01 &&
+            triTopH <= maxStepUp &&
+            maxTy - minTy <= maxStepUp + 0.12 &&
+            !steppedUp
+          ) {
+            curY += triTopH + 0.015;
             collided = true;
             hitFloor = true;
             steppedUp = true;
@@ -405,8 +414,8 @@ export function resolveBodyVsTrimesh(
 }
 
 /**
- * Resuelve colisión exacta entre una cápsula vertical dinámica y una caja estática OBB rotada (rx, ry, rz grados Euler XYZ).
- * Permite paredes en cualquier ángulo sin atravesar esquinas ni quedarse pegado.
+ * Resuelve colisión exacta entre un cuerpo dinámico (`capsule`, `box` o `sphere`) y una caja estática OBB rotada (rx, ry, rz grados Euler XYZ).
+ * Permite paredes en cualquier ángulo sin atravesar esquinas ni trepar paredes cuando el jugador ajusta manualmente su colisionador.
  */
 export function resolveBodyVsOBB3D(
   centerX: number,
@@ -423,9 +432,9 @@ export function resolveBodyVsOBB3D(
   boxHz: number,
   rxDeg: number,
   ryDeg: number,
-  rzDeg: number
+  rzDeg: number,
+  bodyShape: 'box' | 'capsule' | 'sphere' = 'capsule'
 ): TrimeshResolutionResult {
-  const r = Math.max(0.12, Math.min(hx, hz));
   // Broadphase rápida por esfera envolvente del OBB
   const boxBoundR = Math.hypot(boxHx, boxHy, boxHz);
   const bodyBoundR = Math.hypot(hx, hy, hz);
@@ -457,9 +466,100 @@ export function resolveBodyVsOBB3D(
   const m21 = sx * cz + cx * sy * sz;
   const m22 = cx * cy;
 
-  const capOffset = Math.max(0, hy - r);
-  const sampleOffsets = capOffset > 0.05 ? [-capOffset, 0, capOffset] : [0];
+  // Para colisionadores 'box', resolver SAT exacto 3D AABB(hx,hy,hz) vs OBB(boxHx,boxHy,boxHz)
+  if (bodyShape === 'box') {
+    const uxX = m00, uxY = m10, uxZ = m20;
+    const uyX = m01, uyY = m11, uyZ = m21;
+    const uzX = m02, uzY = m12, uzZ = m22;
+    const relX = centerX - boxCx;
+    const relY = centerY - boxCy;
+    const relZ = centerZ - boxCz;
+
+    let bestPen = Infinity;
+    let bestNx = 0;
+    let bestNy = 0;
+    let bestNz = 0;
+
+    const testAxis = (ax: number, ay: number, az: number, isEdgeCross: boolean): boolean => {
+      const lenSq = ax * ax + ay * ay + az * az;
+      if (lenSq < 1e-8) return true;
+      const invLen = 1 / Math.sqrt(lenSq);
+      const nx = ax * invLen;
+      const ny = ay * invLen;
+      const nz = az * invLen;
+      const rA = hx * Math.abs(nx) + hy * Math.abs(ny) + hz * Math.abs(nz);
+      const dU = nx * uxX + ny * uxY + nz * uxZ;
+      const dV = nx * uyX + ny * uyY + nz * uyZ;
+      const dW = nx * uzX + ny * uzY + nz * uzZ;
+      const rB = boxHx * Math.abs(dU) + boxHy * Math.abs(dV) + boxHz * Math.abs(dW);
+      const dist = relX * nx + relY * ny + relZ * nz;
+      const pen = rA + rB - Math.abs(dist);
+      if (pen <= 0) return false;
+      const weightedPen = isEdgeCross ? pen * 1.02 : pen;
+      const bestWeighted = bestPen;
+      if (weightedPen < bestWeighted) {
+        bestPen = pen;
+        const sign = dist < 0 ? -1 : 1;
+        bestNx = nx * sign;
+        bestNy = ny * sign;
+        bestNz = nz * sign;
+      }
+      return true;
+    };
+
+    if (!testAxis(1, 0, 0, false)) return { dx: 0, dy: 0, dz: 0, wallNx: 0, wallNz: 0, collided: false, hitFloor: false, hitCeiling: false, hitWall: false };
+    if (!testAxis(0, 1, 0, false)) return { dx: 0, dy: 0, dz: 0, wallNx: 0, wallNz: 0, collided: false, hitFloor: false, hitCeiling: false, hitWall: false };
+    if (!testAxis(0, 0, 1, false)) return { dx: 0, dy: 0, dz: 0, wallNx: 0, wallNz: 0, collided: false, hitFloor: false, hitCeiling: false, hitWall: false };
+    if (!testAxis(uxX, uxY, uxZ, false)) return { dx: 0, dy: 0, dz: 0, wallNx: 0, wallNz: 0, collided: false, hitFloor: false, hitCeiling: false, hitWall: false };
+    if (!testAxis(uyX, uyY, uyZ, false)) return { dx: 0, dy: 0, dz: 0, wallNx: 0, wallNz: 0, collided: false, hitFloor: false, hitCeiling: false, hitWall: false };
+    if (!testAxis(uzX, uzY, uzZ, false)) return { dx: 0, dy: 0, dz: 0, wallNx: 0, wallNz: 0, collided: false, hitFloor: false, hitCeiling: false, hitWall: false };
+
+    // 9 ejes de producto cruz ei x uj
+    const obbAxes = [
+      [uxX, uxY, uxZ],
+      [uyX, uyY, uyZ],
+      [uzX, uzY, uzZ],
+    ];
+    for (let j = 0; j < 3; j++) {
+      const [bx, by, bz] = obbAxes[j];
+      if (!testAxis(0, -bz, by, true)) return { dx: 0, dy: 0, dz: 0, wallNx: 0, wallNz: 0, collided: false, hitFloor: false, hitCeiling: false, hitWall: false };
+      if (!testAxis(bz, 0, -bx, true)) return { dx: 0, dy: 0, dz: 0, wallNx: 0, wallNz: 0, collided: false, hitFloor: false, hitCeiling: false, hitWall: false };
+      if (!testAxis(-by, bx, 0, true)) return { dx: 0, dy: 0, dz: 0, wallNx: 0, wallNz: 0, collided: false, hitFloor: false, hitCeiling: false, hitWall: false };
+    }
+
+    if (!Number.isFinite(bestPen) || bestPen <= 0) {
+      return { dx: 0, dy: 0, dz: 0, wallNx: 0, wallNz: 0, collided: false, hitFloor: false, hitCeiling: false, hitWall: false };
+    }
+
+    const dx = bestNx * bestPen;
+    const dy = bestNy * bestPen;
+    const dz = bestNz * bestPen;
+    const hitFloor = bestNy > 0.55;
+    const hitCeiling = bestNy < -0.55;
+    const hitWall = !hitFloor && !hitCeiling;
+    const wLen = Math.hypot(bestNx, bestNz);
+    return {
+      dx,
+      dy,
+      dz,
+      wallNx: hitWall && wLen > 1e-5 ? bestNx / wLen : 0,
+      wallNz: hitWall && wLen > 1e-5 ? bestNz / wLen : 0,
+      collided: true,
+      hitFloor,
+      hitCeiling,
+      hitWall,
+    };
+  }
+
+  const r = bodyShape === 'sphere'
+    ? Math.max(0.04, Math.max(hx, hy, hz))
+    : Math.max(0.04, Math.min(hx, hz));
+  const capOffset = bodyShape === 'sphere' ? 0 : Math.max(0, hy - r);
+  const sampleOffsets = capOffset > 0.02 ? [-capOffset, 0, capOffset] : [0];
   const rSq = r * r;
+  const obbProjectedHalfY =
+    Math.abs(m10) * boxHx + Math.abs(m11) * boxHy + Math.abs(m12) * boxHz;
+  const obbWorldTopY = boxCy + obbProjectedHalfY;
 
   let curX = centerX;
   let curY = centerY;
@@ -524,9 +624,27 @@ export function resolveBodyVsOBB3D(
       }
 
       // Normal local -> mundo (R * ln)
-      const wnx = m00 * lnx + m01 * lny + m02 * lnz;
-      const wny = m10 * lnx + m11 * lny + m12 * lnz;
-      const wnz = m20 * lnx + m21 * lny + m22 * lnz;
+      let wnx = m00 * lnx + m01 * lny + m02 * lnz;
+      let wny = m10 * lnx + m11 * lny + m12 * lnz;
+      let wnz = m20 * lnx + m21 * lny + m22 * lnz;
+
+      // Evitar que la esfera superior o la base de una cápsula achicada trepe una pared alta
+      // en lugar de deslizarse lateralmente contra ella
+      const feetY = curY - hy;
+      const isUprightWall = Math.abs(rxDeg) < 3 && Math.abs(rzDeg) < 3 && obbWorldTopY - feetY > 0.45;
+      if (isUprightWall && wny > 0.25 && (sIdx > 0 || wny < 0.92)) {
+        const horizLen = Math.hypot(wnx, wnz);
+        if (horizLen > 1e-4) {
+          wnx /= horizLen;
+          wnz /= horizLen;
+          wny = 0;
+          const horizPen = Math.min(
+            pen / Math.max(0.25, horizLen),
+            r * 0.95
+          );
+          pen = horizPen;
+        }
+      }
 
       curX += wnx * pen;
       curY += wny * pen;

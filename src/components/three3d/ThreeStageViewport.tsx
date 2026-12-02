@@ -57,10 +57,16 @@ import { performCsgOperation } from '../../engine/three3d/csgOperations';
 import { buildModularGeometry } from '../../engine/three3d/geometryBuilders';
 import {
   applyGroupPivotTransformDelta,
+  applyWireframeModeToObjectRoot,
   captureMultiTransformSnapshot,
+  computeBox3WithoutSkeletonHelpers,
+  computeCameraViewPresetPose,
   computeFocusCameraPose,
   doesBox3IntersectScreenRect,
+  hasCameraRotatedAwayFromDirection,
   resolveMultiTransformTargetIds,
+  syncPhysicsColliderWithScale,
+  type CameraViewPreset3D,
   type MultiTransformSnapshot,
 } from '../../engine/three3d/multiTransform';
 import {
@@ -260,6 +266,8 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
   const [showNavMesh, setShowNavMesh] = useState(true);
   const [showColliders, setShowColliders] = useState(false);
   const [showPhysicsGizmos, setShowPhysicsGizmos] = useState(false);
+  const [wireframeMode, setWireframeMode] = useState(false);
+  const [cameraViewPreset, setCameraViewPreset] = useState<CameraViewPreset3D>('free');
   const [editColliderZone, setEditColliderZone] = useState(false);
   const [faceScaleEnabled, setFaceScaleEnabled] = useState(true);
   const [brushMode, setBrushMode] = useState<ViewportBrushMode>('gizmo');
@@ -267,6 +275,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
   const [paintChannel, setPaintChannel] = useState<0 | 1 | 2 | 3>(0);
   const [activeSplineId, setActiveSplineId] = useState<string | null>(null);
   const [splineWidth, setSplineWidth] = useState<number>(4.5);
+  const [glbLoadRevision, setGlbLoadRevision] = useState(0);
   const [marqueeRect, setMarqueeRect] = useState<{
     left: number;
     top: number;
@@ -276,6 +285,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
 
   const isDraggingGizmoRef = useRef(false);
   const justFinishedDragRef = useRef(false);
+  const presetViewDirRef = useRef<{ x: number; y: number; z: number } | null>(null);
   const faceDragRef = useRef<FaceHandleDragState | null>(null);
   const marqueeDragRef = useRef<{
     startX: number;
@@ -398,7 +408,11 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     const orbit = new OrbitControls(camera, renderer.domElement);
     orbit.enableDamping = !isSoftwareGl;
     orbit.dampingFactor = 0.08;
+    orbit.rotateSpeed = 0.95;
+    orbit.panSpeed = 0.9;
+    orbit.zoomSpeed = 1.05;
     orbit.minDistance = 0.08;
+    orbit.maxDistance = 320;
     orbit.target.set(0, 0.5, 0);
 
     const transformControls = new TransformControls(camera, renderer.domElement);
@@ -496,7 +510,21 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       });
     };
 
-    orbit.addEventListener('change', requestRender);
+    const handleOrbitChange = () => {
+      if (
+        presetViewDirRef.current &&
+        hasCameraRotatedAwayFromDirection(
+          presetViewDirRef.current,
+          camera.position,
+          orbit.target
+        )
+      ) {
+        presetViewDirRef.current = null;
+        setCameraViewPreset('free');
+      }
+      requestRender();
+    };
+    orbit.addEventListener('change', handleOrbitChange);
 
     // Sincronización TransformControls <-> Objetos Nexus
     let dragBaseline: GameObjectData[] | null = null;
@@ -600,24 +628,47 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
 
       const targetId = attached.userData?.nexusObjectId as string | undefined;
       if (!targetId) return;
-      const nextObjects = latestRef.current.scene.objects.map((o) =>
-        o.id === targetId
-          ? {
-              ...o,
-              transform3d: {
-                x: Number(attached.position.x.toFixed(3)),
-                y: Number(attached.position.y.toFixed(3)),
-                z: Number(attached.position.z.toFixed(3)),
-                rx: Number(THREE.MathUtils.radToDeg(attached.rotation.x).toFixed(1)),
-                ry: Number(THREE.MathUtils.radToDeg(attached.rotation.y).toFixed(1)),
-                rz: Number(THREE.MathUtils.radToDeg(attached.rotation.z).toFixed(1)),
-                sx: Number(Math.max(0.05, attached.scale.x).toFixed(3)),
-                sy: Number(Math.max(0.05, attached.scale.y).toFixed(3)),
-                sz: Number(Math.max(0.05, attached.scale.z).toFixed(3)),
-              },
-            }
-          : o
-      );
+      const nextObjects = latestRef.current.scene.objects.map((o) => {
+        if (o.id !== targetId) return o;
+        if (o.boneSocket?.boneName && o.parentId) {
+          const baseT = o.transform3d ?? DEFAULT_T3D;
+          const bScX = safeScaleComponent3D(baseT.sx);
+          const bScY = safeScaleComponent3D(baseT.sy);
+          const bScZ = safeScaleComponent3D(baseT.sz);
+          return {
+            ...o,
+            boneSocket: {
+              ...o.boneSocket,
+              offsetX: Number(attached.position.x.toFixed(3)),
+              offsetY: Number(attached.position.y.toFixed(3)),
+              offsetZ: Number(attached.position.z.toFixed(3)),
+              rotX: Number(THREE.MathUtils.radToDeg(attached.rotation.x).toFixed(1)),
+              rotY: Number(THREE.MathUtils.radToDeg(attached.rotation.y).toFixed(1)),
+              rotZ: Number(THREE.MathUtils.radToDeg(attached.rotation.z).toFixed(1)),
+              scaleX: Number((Math.max(0.01, Math.abs(attached.scale.x)) / Math.abs(bScX)).toFixed(3)),
+              scaleY: Number((Math.max(0.01, Math.abs(attached.scale.y)) / Math.abs(bScY)).toFixed(3)),
+              scaleZ: Number((Math.max(0.01, Math.abs(attached.scale.z)) / Math.abs(bScZ)).toFixed(3)),
+            },
+          };
+        }
+        const nextT3d = {
+          x: Number(attached.position.x.toFixed(3)),
+          y: Number(attached.position.y.toFixed(3)),
+          z: Number(attached.position.z.toFixed(3)),
+          rx: Number(THREE.MathUtils.radToDeg(attached.rotation.x).toFixed(1)),
+          ry: Number(THREE.MathUtils.radToDeg(attached.rotation.y).toFixed(1)),
+          rz: Number(THREE.MathUtils.radToDeg(attached.rotation.z).toFixed(1)),
+          sx: Number(Math.max(0.05, attached.scale.x).toFixed(3)),
+          sy: Number(Math.max(0.05, attached.scale.y).toFixed(3)),
+          sz: Number(Math.max(0.05, attached.scale.z).toFixed(3)),
+        };
+        const nextPhysics = syncPhysicsColliderWithScale(o, nextT3d);
+        return {
+          ...o,
+          transform3d: nextT3d,
+          ...(nextPhysics ? { physics3d: nextPhysics } : {}),
+        };
+      });
       if (commit) latestRef.current.onCommitObjectsChange(nextObjects);
       else latestRef.current.onPreviewObjectsChange(nextObjects);
     };
@@ -871,7 +922,13 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       const mode = latestRef.current.brushMode;
 
       // Comprobar primero si se pulsó una cara del sistema Roblox "Escalar por Caras"
-      if (e.button === 0 && mode === 'gizmo' && ctx && ctx.facePickables.length > 0) {
+      if (
+        e.button === 0 &&
+        mode === 'gizmo' &&
+        latestRef.current.activeTool !== 'pan' &&
+        ctx &&
+        ctx.facePickables.length > 0
+      ) {
         const r = renderer.domElement.getBoundingClientRect();
         _ndc.x = ((e.clientX - r.left) / Math.max(1, r.width)) * 2 - 1;
         _ndc.y = -((e.clientY - r.top) / Math.max(1, r.height)) * 2 + 1;
@@ -996,20 +1053,22 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           grp.position.copy(nextPos);
           grp.scale[fDrag.axis] = nextS;
         }
-        const previewObjects = fDrag.initialObjects.map((o) =>
-          o.id === fDrag.objectId && o.transform3d
-            ? {
-                ...o,
-                transform3d: {
-                  ...o.transform3d,
-                  x: Number(nextPos.x.toFixed(3)),
-                  y: Number(nextPos.y.toFixed(3)),
-                  z: Number(nextPos.z.toFixed(3)),
-                  [fDrag.axis === 'x' ? 'sx' : fDrag.axis === 'y' ? 'sy' : 'sz']: nextS,
-                },
-              }
-            : o
-        );
+        const previewObjects = fDrag.initialObjects.map((o) => {
+          if (o.id !== fDrag.objectId || !o.transform3d) return o;
+          const nextT3d = {
+            ...o.transform3d,
+            x: Number(nextPos.x.toFixed(3)),
+            y: Number(nextPos.y.toFixed(3)),
+            z: Number(nextPos.z.toFixed(3)),
+            [fDrag.axis === 'x' ? 'sx' : fDrag.axis === 'y' ? 'sy' : 'sz']: nextS,
+          };
+          const nextPhysics = syncPhysicsColliderWithScale(o, nextT3d);
+          return {
+            ...o,
+            transform3d: nextT3d,
+            ...(nextPhysics ? { physics3d: nextPhysics } : {}),
+          };
+        });
         latestRef.current.onPreviewObjectsChange(previewObjects);
         requestRender();
         return;
@@ -1158,9 +1217,35 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       }
     };
 
+    const unlockOrbitOnLostPointer = () => {
+      if (marqueeDragRef.current) {
+        marqueeDragRef.current = null;
+        setMarqueeRect(null);
+      }
+      if (faceDragRef.current) {
+        const finished = faceDragRef.current;
+        faceDragRef.current = null;
+        if (finished.changed) {
+          latestRef.current.onCommitObjectsChange(latestRef.current.scene.objects);
+        }
+      }
+      if (isDraggingGizmoRef.current) {
+        isDraggingGizmoRef.current = false;
+      }
+      isBrushPainting = false;
+      brushWorkingObjects = null;
+      if (!orbit.enabled) {
+        orbit.enabled = true;
+        requestRender();
+      }
+    };
+
     renderer.domElement.addEventListener('pointerdown', onPointerDown, true);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointerup', unlockOrbitOnLostPointer);
+    window.addEventListener('pointercancel', unlockOrbitOnLostPointer);
+    window.addEventListener('blur', unlockOrbitOnLostPointer);
 
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -1230,6 +1315,10 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       renderer.domElement.removeEventListener('pointerdown', onPointerDown, true);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointerup', unlockOrbitOnLostPointer);
+      window.removeEventListener('pointercancel', unlockOrbitOnLostPointer);
+      window.removeEventListener('blur', unlockOrbitOnLostPointer);
+      orbit.removeEventListener('change', handleOrbitChange);
       orbit.dispose();
       transformControls.dispose();
       disposer.disposeAll(renderer);
@@ -1443,6 +1532,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     }
     const isMultiSelectionVisual = selectedIds.length > 1 || highlightedIdSet.size > 1;
     const selectionHighlightColor = isMultiSelectionVisual ? '#f59e0b' : '#38bdf8';
+    const pendingSkeletonHelpers: THREE.Object3D[] = [];
 
     // Construir cada objeto 3D de la escena
     for (const obj of scene.objects) {
@@ -1565,7 +1655,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
                   const entryDisposer = new ResourceDisposer();
                   entryDisposer.trackObject3D(loaded.root);
                   glbCache.set(targetKey, { scene: loaded.root, clipNames: loaded.clipNames, disposer: entryDisposer });
-                  requestRender();
+                  setGlbLoadRevision((r) => r + 1);
                 }).catch(() => {});
               }
             }
@@ -1661,11 +1751,14 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
                 }
               });
               group.add(clone);
-              const showBonesOnThis =
-                highlightedIdSet.has(obj.id) ||
-                scene.objects.some((ch) => ch.parentId === obj.id && highlightedIdSet.has(ch.id) && Boolean(ch.boneSocket?.boneName));
-              if ((boneCount > 0 && meshCount === 0) || (boneCount > 0 && showBonesOnThis)) {
-                group.add(new THREE.SkeletonHelper(clone));
+              const showBonesOnSocketChild = scene.objects.some(
+                (ch) =>
+                  ch.parentId === obj.id &&
+                  highlightedIdSet.has(ch.id) &&
+                  Boolean(ch.boneSocket?.boneName)
+              );
+              if (boneCount > 0 && (meshCount === 0 || showBonesOnSocketChild)) {
+                pendingSkeletonHelpers.push(clone);
               }
             }
           } else {
@@ -1702,7 +1795,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
                     );
                     latestRef.current.onPreviewObjectsChange(updated);
                   }
-                  requestRender();
+                  setGlbLoadRevision((r) => r + 1);
                 })
                 .catch(() => {});
             }
@@ -2004,19 +2097,30 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       }
     }
 
+    // Actualizar matrices mundiales tras armar jerarquía antes de crear SkeletonHelpers y colisionadores
+    objectsRoot.updateMatrixWorld(true);
+    for (const skelRoot of pendingSkeletonHelpers) {
+      const skelHelper = new THREE.SkeletonHelper(skelRoot);
+      disposer.trackGeometry(skelHelper.geometry);
+      disposer.trackMaterial(skelHelper.material);
+      collidersRoot.add(skelHelper);
+    }
+
     // Visualización de colisionadores 3D inteligentes (`mesh_exact`) y estándar (`box`/`sphere`/`capsule`)
     let colliderEditProxy: THREE.Object3D | null = null;
     if (showColliders) {
+      const sceneObjMap = buildObjectMap(scene.objects);
       for (const obj of scene.objects) {
         if (!obj.visible || (obj.type !== 'mesh_3d' && !(obj.type === 'container' && obj.physics3d?.enabled)) || obj.physics3d?.enabled === false) continue;
-        const t = obj.transform3d ?? DEFAULT_T3D;
+        const localT = obj.transform3d ?? DEFAULT_T3D;
+        const t = obj.parentId ? getWorldTransform3D(obj, sceneObjMap) : localT;
         const shape = obj.physics3d?.shape ?? 'box';
         const isExactShape =
           shape === 'mesh_exact' ||
           obj.mesh3d?.shape === 'arch' ||
           obj.mesh3d?.shape === 'stairs';
         if (isExactShape) {
-          let tri = buildWorldTrimeshData(obj);
+          let tri = buildWorldTrimeshData({ ...obj, transform3d: t });
           if (!tri && obj.mesh3d?.shape === 'glb') {
             const grp = ctx.objectMap.get(obj.id);
             if (grp) {
@@ -2044,11 +2148,12 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
             z: Math.max(0.2, Math.abs(t.sz) * 0.5),
           };
           const radSph = obj.physics3d?.radius ?? Math.max(he.x, he.y, he.z);
+          const capRad = Math.max(0.04, Math.min(he.x, he.z));
           const colGeom = disposer.trackGeometry(
             shape === 'sphere'
               ? new THREE.SphereGeometry(radSph, 12, 8)
               : shape === 'capsule'
-                ? new THREE.CapsuleGeometry(Math.min(he.x, he.z), Math.max(0.2, he.y * 2 - Math.min(he.x, he.z) * 2), 6, 12)
+                ? new THREE.CapsuleGeometry(capRad, Math.max(0.01, he.y * 2 - capRad * 2), 6, 12)
                 : new THREE.BoxGeometry(he.x * 2, he.y * 2, he.z * 2)
           );
           const colEdges = disposer.trackGeometry(new THREE.EdgesGeometry(colGeom));
@@ -2549,21 +2654,67 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     }
 
     requestRender();
-  }, [scene, selectedIds, assetBlobs, showGrid, showNavMesh, showColliders, showPhysicsGizmos, activeSplineId, editColliderZone, activeTool, faceScaleEnabled, brushMode]);
+  }, [scene, selectedIds, assetBlobs, glbLoadRevision, showGrid, showNavMesh, showColliders, showPhysicsGizmos, activeSplineId, editColliderZone, activeTool, faceScaleEnabled, brushMode]);
+
+  // Aplicar modo Alambre (Wireframe) instantáneamente sobre los modelos y terreno sin reconstruir escena
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx) return;
+    const skip = ctx.skyMesh ? new Set<THREE.Object3D>([ctx.skyMesh]) : undefined;
+    applyWireframeModeToObjectRoot(ctx.objectsRoot, wireframeMode, skip);
+    ctx.requestRender();
+  }, [wireframeMode, scene, glbLoadRevision]);
 
   // Cambiar modo de TransformControls / OrbitControls según herramienta o pincel activo
   useEffect(() => {
     const ctx = threeRef.current;
     if (!ctx) return;
+    const isPanTool = activeTool === 'pan';
     if (editColliderZone && activeTool === 'rotate') {
       ctx.transformControls.setMode('translate');
     } else {
       ctx.transformControls.setMode(mapToolToTransformMode(activeTool));
     }
+    ctx.transformControls.enabled = brushMode === 'gizmo' && !isPanTool;
+    ctx.transformControls.getHelper().visible = brushMode === 'gizmo' && !isPanTool;
+    ctx.faceHandlesRoot.visible = brushMode === 'gizmo' && !isPanTool;
+    if (!isDraggingGizmoRef.current && !faceDragRef.current && !marqueeDragRef.current) {
+      ctx.orbit.enabled = true;
+    }
     ctx.orbit.mouseButtons.LEFT =
       brushMode === 'gizmo' ? THREE.MOUSE.ROTATE : (null as unknown as THREE.MOUSE);
+    ctx.orbit.mouseButtons.RIGHT =
+      brushMode === 'gizmo' ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
+    ctx.orbit.mouseButtons.MIDDLE = THREE.MOUSE.DOLLY;
     ctx.requestRender();
   }, [activeTool, brushMode, editColliderZone]);
+
+  const applyCameraViewPreset = (preset: CameraViewPreset3D) => {
+    const ctx = threeRef.current;
+    if (!ctx) return;
+    const nextPos = computeCameraViewPresetPose(
+      preset,
+      ctx.orbit.target,
+      ctx.camera.position
+    );
+    ctx.camera.position.set(nextPos.x, nextPos.y, nextPos.z);
+    if (preset === 'free') {
+      presetViewDirRef.current = null;
+      setCameraViewPreset('free');
+    } else {
+      presetViewDirRef.current = {
+        x: nextPos.x - ctx.orbit.target.x,
+        y: nextPos.y - ctx.orbit.target.y,
+        z: nextPos.z - ctx.orbit.target.z,
+      };
+      setCameraViewPreset(preset);
+    }
+    const prevDamp = ctx.orbit.enableDamping;
+    ctx.orbit.enableDamping = false;
+    ctx.orbit.update();
+    ctx.orbit.enableDamping = prevDamp;
+    ctx.requestRender();
+  };
 
   const focusOnSelection = () => {
     const ctx = threeRef.current;
@@ -2589,8 +2740,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     for (const id of expandIds) {
       const node = ctx.objectMap.get(id);
       if (!node) continue;
-      node.updateWorldMatrix(true, true);
-      tempBox.setFromObject(node);
+      computeBox3WithoutSkeletonHelpers(node, tempBox);
       if (!tempBox.isEmpty()) {
         worldBox.union(tempBox);
       }
@@ -2900,6 +3050,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
 
   return (
     <div
+      onContextMenu={(e) => e.preventDefault()}
       className={`relative flex-1 overflow-hidden bg-[#0e1118] select-none ${
         brushMode === 'box_select' ? 'cursor-crosshair' : ''
       }`}
@@ -2908,6 +3059,8 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       <div
         ref={hostRef}
         data-testid="nexus-3d-stage-host"
+        data-camera-preset={cameraViewPreset}
+        data-wireframe={wireframeMode ? '1' : '0'}
         className="h-full w-full"
       />
 
@@ -3314,6 +3467,67 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
         )}
 
         <span className="mx-0.5 h-4 w-px bg-[#303647]" aria-hidden="true" />
+
+        <div
+          className="inline-flex items-center rounded border border-[#2f3548] bg-[#10131d] p-0.5"
+          role="group"
+          aria-label="Vistas rápidas del editor 3D"
+        >
+          <button
+            type="button"
+            onClick={() => applyCameraViewPreset('free')}
+            aria-pressed={cameraViewPreset === 'free'}
+            title="Vista 3D normal (cualquier rotación con el ratón vuelve aquí automáticamente)"
+            className={`rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
+              cameraViewPreset === 'free'
+                ? 'bg-sky-600/35 text-sky-200'
+                : 'text-zinc-400 hover:bg-[#1e2332] hover:text-zinc-100'
+            }`}
+          >
+            3D
+          </button>
+          <button
+            type="button"
+            onClick={() => applyCameraViewPreset('top')}
+            aria-pressed={cameraViewPreset === 'top'}
+            title="Vista desde arriba (planta). Al rotar vuelve a vista 3D normal"
+            className={`rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
+              cameraViewPreset === 'top'
+                ? 'bg-sky-600/35 text-sky-200 ring-1 ring-sky-500/50'
+                : 'text-zinc-400 hover:bg-[#1e2332] hover:text-zinc-100'
+            }`}
+          >
+            Arriba
+          </button>
+          <button
+            type="button"
+            onClick={() => applyCameraViewPreset('side')}
+            aria-pressed={cameraViewPreset === 'side'}
+            title="Vista lateral. Al rotar vuelve a vista 3D normal"
+            className={`rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
+              cameraViewPreset === 'side'
+                ? 'bg-sky-600/35 text-sky-200 ring-1 ring-sky-500/50'
+                : 'text-zinc-400 hover:bg-[#1e2332] hover:text-zinc-100'
+            }`}
+          >
+            Lateral
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setWireframeMode((w) => !w)}
+          aria-pressed={wireframeMode}
+          title="Modo Alambre / Malla: inspecciona la topología y polígonos para optimizar el mapa 3D"
+          className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium ${
+            wireframeMode
+              ? 'bg-amber-600/30 text-amber-200 ring-1 ring-amber-500/60'
+              : 'text-zinc-400 hover:bg-[#232838] hover:text-zinc-100'
+          }`}
+        >
+          <Box className="h-3.5 w-3.5" />
+          <span>Alambre</span>
+        </button>
 
         <button
           type="button"

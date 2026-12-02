@@ -649,12 +649,12 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
   }
 
   function resolveBodyVsTrimesh(cx, cy, cz, hx, hy, hz, tm) {
-    var r = Math.max(0.12, Math.min(hx, hz));
+    var r = Math.max(0.04, Math.min(hx, hz));
     if (cx + hx < tm.minX || cx - hx > tm.maxX || cy + hy < tm.minY || cy - hy > tm.maxY || cz + hz < tm.minZ || cz - hz > tm.maxZ) {
       return { dx: 0, dy: 0, dz: 0, wallNx: 0, wallNz: 0, collided: false, hitFloor: false, hitCeiling: false, hitWall: false };
     }
     var capOff = Math.max(0, hy - r);
-    var offs = capOff > 0.05 ? [-capOff, 0, capOff] : [0];
+    var offs = capOff > 0.02 ? [-capOff, 0, capOff] : [0];
     var tris = tm.triangles, rSq = r * r;
     var curX = cx, curY = cy, curZ = cz;
     var maxStepUp = Math.min(0.45, hy * 0.75);
@@ -692,9 +692,9 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
               if (cl > 1e-6) { nx = crx / cl; ny = cry / cl; nz = crz / cl; }
             }
             var bottomY = curY - hy;
-            var stepH = Math.min(maxTy, _triClosest.y) - bottomY;
-            if (isBottomSphere && ny < 0.45 && ny > -0.2 && stepH > 0.01 && stepH <= maxStepUp && !steppedUp) {
-              curY += stepH + 0.015;
+            var triTopH = maxTy - bottomY;
+            if (isBottomSphere && ny < 0.45 && ny > -0.2 && triTopH > 0.01 && triTopH <= maxStepUp && (maxTy - minTy) <= maxStepUp + 0.12 && !steppedUp) {
+              curY += triTopH + 0.015;
               collided = true;
               hitFloor = true;
               steppedUp = true;
@@ -714,8 +714,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     return { dx: curX - cx, dy: curY - cy, dz: curZ - cz, wallNx: wLen > 1e-5 ? accWNx / wLen : 0, wallNz: wLen > 1e-5 ? accWNz / wLen : 0, collided: collided, hitFloor: hitFloor, hitCeiling: hitCeiling, hitWall: hitWall };
   }
 
-  function resolveBodyVsOBB3D(cx, cy, cz, hx, hy, hz, bcx, bcy, bcz, bhx, bhy, bhz, rxD, ryD, rzD) {
-    var r = Math.max(0.12, Math.min(hx, hz));
+  function resolveBodyVsOBB3D(cx, cy, cz, hx, hy, hz, bcx, bcy, bcz, bhx, bhy, bhz, rxD, ryD, rzD, bodyShape) {
     var maxD = Math.hypot(bhx, bhy, bhz) + Math.hypot(hx, hy, hz) + 0.05;
     if ((cx - bcx) * (cx - bcx) + (cy - bcy) * (cy - bcy) + (cz - bcz) * (cz - bcz) > maxD * maxD) {
       return { dx: 0, dy: 0, dz: 0, wallNx: 0, wallNz: 0, collided: false, hitFloor: false, hitCeiling: false, hitWall: false };
@@ -725,7 +724,59 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     var m00 = cY * cZ, m01 = -cY * sZ, m02 = sY;
     var m10 = cX * sZ + sX * sY * cZ, m11 = cX * cZ - sX * sY * sZ, m12 = -sX * cY;
     var m20 = sX * sZ - cX * sY * cZ, m21 = sX * cZ + cX * sY * sZ, m22 = cX * cY;
-    var capOff = Math.max(0, hy - r), offs = capOff > 0.05 ? [-capOff, 0, capOff] : [0], rSq = r * r;
+    if (bodyShape === 'box') {
+      var uxX = m00, uxY = m10, uxZ = m20;
+      var uyX = m01, uyY = m11, uyZ = m21;
+      var uzX = m02, uzY = m12, uzZ = m22;
+      var relX = cx - bcx, relY = cy - bcy, relZ = cz - bcz;
+      var bestPen = Infinity, bestNx = 0, bestNy = 0, bestNz = 0;
+      function testSatAxis(ax, ay, az, isEdge) {
+        var lSq = ax * ax + ay * ay + az * az;
+        if (lSq < 1e-8) return true;
+        var inv = 1 / Math.sqrt(lSq);
+        var nx = ax * inv, ny = ay * inv, nz = az * inv;
+        var rA = hx * Math.abs(nx) + hy * Math.abs(ny) + hz * Math.abs(nz);
+        var dU = nx * uxX + ny * uxY + nz * uxZ;
+        var dV = nx * uyX + ny * uyY + nz * uyZ;
+        var dW = nx * uzX + ny * uzY + nz * uzZ;
+        var rB = bhx * Math.abs(dU) + bhy * Math.abs(dV) + bhz * Math.abs(dW);
+        var dist = relX * nx + relY * ny + relZ * nz;
+        var pen = rA + rB - Math.abs(dist);
+        if (pen <= 0) return false;
+        if ((isEdge ? pen * 1.02 : pen) < bestPen) {
+          bestPen = pen;
+          var sg = dist < 0 ? -1 : 1;
+          bestNx = nx * sg; bestNy = ny * sg; bestNz = nz * sg;
+        }
+        return true;
+      }
+      if (!testSatAxis(1, 0, 0, false) || !testSatAxis(0, 1, 0, false) || !testSatAxis(0, 0, 1, false) ||
+          !testSatAxis(uxX, uxY, uxZ, false) || !testSatAxis(uyX, uyY, uyZ, false) || !testSatAxis(uzX, uzY, uzZ, false)) {
+        return { dx: 0, dy: 0, dz: 0, wallNx: 0, wallNz: 0, collided: false, hitFloor: false, hitCeiling: false, hitWall: false };
+      }
+      var oAxes = [[uxX, uxY, uxZ], [uyX, uyY, uyZ], [uzX, uzY, uzZ]];
+      for (var aj = 0; aj < 3; aj++) {
+        var oAx = oAxes[aj];
+        if (!testSatAxis(0, -oAx[2], oAx[1], true) || !testSatAxis(oAx[2], 0, -oAx[0], true) || !testSatAxis(-oAx[1], oAx[0], 0, true)) {
+          return { dx: 0, dy: 0, dz: 0, wallNx: 0, wallNz: 0, collided: false, hitFloor: false, hitCeiling: false, hitWall: false };
+        }
+      }
+      if (!Number.isFinite(bestPen) || bestPen <= 0) {
+        return { dx: 0, dy: 0, dz: 0, wallNx: 0, wallNz: 0, collided: false, hitFloor: false, hitCeiling: false, hitWall: false };
+      }
+      var satFloor = bestNy > 0.55, satCeil = bestNy < -0.55, satWall = !satFloor && !satCeil;
+      var satWLen = Math.hypot(bestNx, bestNz);
+      return {
+        dx: bestNx * bestPen, dy: bestNy * bestPen, dz: bestNz * bestPen,
+        wallNx: satWall && satWLen > 1e-5 ? bestNx / satWLen : 0,
+        wallNz: satWall && satWLen > 1e-5 ? bestNz / satWLen : 0,
+        collided: true, hitFloor: satFloor, hitCeiling: satCeil, hitWall: satWall
+      };
+    }
+    var r = bodyShape === 'sphere' ? Math.max(0.04, Math.max(hx, hy, hz)) : Math.max(0.04, Math.min(hx, hz));
+    var capOff = bodyShape === 'sphere' ? 0 : Math.max(0, hy - r);
+    var offs = capOff > 0.02 ? [-capOff, 0, capOff] : [0], rSq = r * r;
+    var obbWorldTopY = bcy + Math.abs(m10) * bhx + Math.abs(m11) * bhy + Math.abs(m12) * bhz;
     var curX = cx, curY = cy, curZ = cz, collided = false, hitFloor = false, hitCeiling = false, hitWall = false, accWNx = 0, accWNz = 0;
     for (var pass = 0; pass < 2; pass++) {
       for (var sIdx = 0; sIdx < offs.length; sIdx++) {
@@ -747,6 +798,14 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           pen = mf + r;
         }
         var wnx = m00 * lnx + m01 * lny + m02 * lnz, wny = m10 * lnx + m11 * lny + m12 * lnz, wnz = m20 * lnx + m21 * lny + m22 * lnz;
+        var feetY = curY - hy;
+        if (Math.abs(rxD || 0) < 3 && Math.abs(rzD || 0) < 3 && obbWorldTopY - feetY > 0.45 && wny > 0.25 && (sIdx > 0 || wny < 0.92)) {
+          var hLen = Math.hypot(wnx, wnz);
+          if (hLen > 1e-4) {
+            wnx /= hLen; wnz /= hLen; wny = 0;
+            pen = Math.min(pen / Math.max(0.25, hLen), r * 0.95);
+          }
+        }
         curX += wnx * pen; curY += wny * pen; curZ += wnz * pen; collided = true;
         if (wny > 0.55) hitFloor = true; else if (wny < -0.55) hitCeiling = true; else { hitWall = true; accWNx += wnx * pen; accWNz += wnz * pen; }
       }
@@ -3337,6 +3396,10 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       var vehicleSims = new Map();
 
       function attachNode3D(src, node) {
+        var tInit = src.transform3d || { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, sx: 1, sy: 1, sz: 1 };
+        node.position.set(tInit.x || 0, tInit.y || 0, tInit.z || 0);
+        node.rotation.set((tInit.rx || 0) * DEG2RAD, (tInit.ry || 0) * DEG2RAD, (tInit.rz || 0) * DEG2RAD, src.vehicle && src.vehicle.enabled ? 'YXZ' : 'XYZ');
+        node.scale.set(safeScale3D(tInit.sx !== undefined ? tInit.sx : 1), safeScale3D(tInit.sy !== undefined ? tInit.sy : 1), safeScale3D(tInit.sz !== undefined ? tInit.sz : 1));
         nodeMap3d.set(src.id, node);
         var pid = src.parentId;
         if (pid && pid !== src.id && nodeMap3d.has(pid)) nodeMap3d.get(pid).add(node);
@@ -3576,9 +3639,15 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
                     }
                   }
                 });
-                if (meshCnt === 0 && boneCnt > 0) grp.add(new THREE.SkeletonHelper(loaded.root));
                 grp.add(loaded.root);
                 loadedRoots3D.set(src.id, loaded.root);
+                if (meshCnt === 0 && boneCnt > 0) {
+                  grp.position.set(t3.x, t3.y, t3.z);
+                  grp.rotation.set(t3.rx * DEG2RAD, t3.ry * DEG2RAD, t3.rz * DEG2RAD);
+                  grp.scale.set(safeScale3D(t3.sx), safeScale3D(t3.sy), safeScale3D(t3.sz));
+                  worldGroup.updateMatrixWorld(true);
+                  worldGroup.add(new THREE.SkeletonHelper(loaded.root));
+                }
                 if (src.optimization && src.optimization.lodEnabled && src.optimization.lodAssetId && (assetMap.has(src.optimization.lodAssetId) || OFFLINE_ASSETS[src.optimization.lodAssetId])) {
                   loadModel3DAsset(src.optimization.lodAssetId, 1.0, function (lodRes) {
                     if (cancelledGlb) { disposeObject3DTree3D(lodRes.root); return; }
@@ -6067,7 +6136,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
                 var isTri = sP3d.shape === 'mesh_exact' || (sm3 && (sm3.shape === 'arch' || sm3.shape === 'stairs' || (sm3.shape === 'ramp' && Math.abs((sw.ry || 0) % 360) > 1)));
                 if (isTri) {
                   var tri = trimeshCache.get(s.id);
-                  if (tri === undefined) { tri = buildWorldTrimeshForObject(s); trimeshCache.set(s.id, tri); }
+                  if (tri === undefined) { tri = buildWorldTrimeshForObject({ source: s.source, t3: sw }); trimeshCache.set(s.id, tri); }
                   if (tri) {
                     var tres = resolveBodyVsTrimesh(bCx, bCy, bCz, ax, ay, az, tri);
                     if (tres.collided) {
@@ -6096,7 +6165,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
                   }
                   return;
                 }
-                var ores = resolveBodyVsOBB3D(bCx, bCy, bCz, ax, ay, az, sCx, sCy, sCz, bx, by, bz, sw.rx || 0, sw.ry || 0, sw.rz || 0);
+                var ores = resolveBodyVsOBB3D(bCx, bCy, bCz, ax, ay, az, sCx, sCy, sCz, bx, by, bz, sw.rx || 0, sw.ry || 0, sw.rz || 0, (b.source.physics3d && b.source.physics3d.shape) || 'capsule');
                 if (ores.collided) {
                   b.t3.x += ores.dx; b.t3.y += ores.dy; b.t3.z += ores.dz;
                   if (ores.hitFloor) { if (b.vy < 0) b.vy = 0; b.isGrounded = true; }
@@ -6453,10 +6522,20 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         if (pendingBoneSockets3D.length > 0) {
           for (var bsi = pendingBoneSockets3D.length - 1; bsi >= 0; bsi--) {
             var bs = pendingBoneSockets3D[bsi];
-            var pRoot = loadedRoots3D.get(bs.parentId) || nodeMap3d.get(bs.parentId);
+            var pObjState = objs.find(function (o) { return o.id === bs.parentId; });
+            if (!pObjState) {
+              pendingBoneSockets3D.splice(bsi, 1);
+              continue;
+            }
+            var isPGlb = pObjState.source.mesh3d && pObjState.source.mesh3d.shape === 'glb' && Boolean(pObjState.source.mesh3d.glbAssetId);
+            var pRoot = isPGlb ? loadedRoots3D.get(bs.parentId) : (loadedRoots3D.get(bs.parentId) || nodeMap3d.get(bs.parentId));
             var cNode = meshBindings.get(bs.childId);
             var bName = bs.obj.boneSocket && bs.obj.boneSocket.boneName;
-            if (pRoot && cNode && bName) {
+            if (!bName) {
+              pendingBoneSockets3D.splice(bsi, 1);
+              continue;
+            }
+            if (pRoot && cNode) {
               var foundBone = findBoneObjectInRoot3D(pRoot, bName);
               if (foundBone) {
                 foundBone.add(cNode);
@@ -6466,8 +6545,8 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
                 cNode.rotation.set((sck.rotX || 0) * DEG2RAD, (sck.rotY || 0) * DEG2RAD, (sck.rotZ || 0) * DEG2RAD);
                 var bSc = resolveBoneSocketScale3D(bs.obj.transform3d || { sx: 1, sy: 1, sz: 1 }, sck);
                 cNode.scale.set(bSc.x, bSc.y, bSc.z);
+                pendingBoneSockets3D.splice(bsi, 1);
               }
-              pendingBoneSockets3D.splice(bsi, 1);
             }
           }
         }

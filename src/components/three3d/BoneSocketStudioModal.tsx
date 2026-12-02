@@ -650,7 +650,7 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
         if (blob) {
           try {
             const loaded = await loadModel3DFromBlob(blob, assetMeta?.format ?? assetMeta?.name, {
-              normalizeSize: m3.glbNodePath ? false : 0.45,
+              normalizeSize: m3.glbNodePath ? false : 1.0,
             });
             if (disposed) {
               disposer.trackObject3D(loaded.root);
@@ -716,7 +716,7 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
         if (blob) {
           try {
             const loaded = await loadModel3DFromBlob(blob, assetMeta?.format ?? assetMeta?.name, {
-              normalizeSize: 0.45,
+              normalizeSize: 1.0,
             });
             disposer.trackObject3D(loaded.root);
             if (!disposed) itemHolder.add(loaded.root);

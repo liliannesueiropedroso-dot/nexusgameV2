@@ -291,14 +291,116 @@ export function applyGroupPivotTransformDelta(params: {
   return objects.map((obj) => {
     const nextT3d = updates.get(obj.id);
     if (!nextT3d) return obj;
+    const mergedT3d = {
+      ...(obj.transform3d ?? DEFAULT_T3D),
+      ...nextT3d,
+    };
+    const nextPhysics = syncPhysicsColliderWithScale(obj, mergedT3d);
     return {
       ...obj,
-      transform3d: {
-        ...(obj.transform3d ?? DEFAULT_T3D),
-        ...nextT3d,
-      },
+      transform3d: mergedT3d,
+      ...(nextPhysics ? { physics3d: nextPhysics } : {}),
     };
   });
+}
+
+function safeScaleVal(val: number | undefined, fallback = 1): number {
+  const n = typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+  if (Math.abs(n) < 1e-4) return n < 0 ? -1e-4 : 1e-4;
+  return n;
+}
+
+/**
+ * Escala proporcionalmente `physics3d.halfExtents`, `offset` y `radius` cuando cambia la escala 3D (`sx`/`sy`/`sz`)
+ * del objeto, evitando desincronización entre la malla visual y el colisionador en Editor, Preview y Exportación.
+ */
+export function syncPhysicsColliderWithScale(
+  prevObj: GameObjectData,
+  nextTransform: Transform3D
+): GameObjectData['physics3d'] {
+  const p3d = prevObj.physics3d;
+  if (!p3d) return undefined;
+  const prevT = prevObj.transform3d ?? DEFAULT_T3D;
+  const psx = Math.abs(safeScaleVal(prevT.sx, 1));
+  const psy = Math.abs(safeScaleVal(prevT.sy, 1));
+  const psz = Math.abs(safeScaleVal(prevT.sz, 1));
+  const nsx = Math.abs(safeScaleVal(nextTransform.sx, 1));
+  const nsy = Math.abs(safeScaleVal(nextTransform.sy, 1));
+  const nsz = Math.abs(safeScaleVal(nextTransform.sz, 1));
+
+  const rx = nsx / psx;
+  const ry = nsy / psy;
+  const rz = nsz / psz;
+
+  if (Math.abs(rx - 1) < 1e-5 && Math.abs(ry - 1) < 1e-5 && Math.abs(rz - 1) < 1e-5) {
+    return p3d;
+  }
+
+  return {
+    ...p3d,
+    halfExtents: p3d.halfExtents
+      ? {
+          x: Number(Math.max(0.05, p3d.halfExtents.x * rx).toFixed(3)),
+          y: Number(Math.max(0.05, p3d.halfExtents.y * ry).toFixed(3)),
+          z: Number(Math.max(0.05, p3d.halfExtents.z * rz).toFixed(3)),
+        }
+      : p3d.halfExtents,
+    offset: p3d.offset
+      ? {
+          x: Number((p3d.offset.x * rx).toFixed(3)),
+          y: Number((p3d.offset.y * ry).toFixed(3)),
+          z: Number((p3d.offset.z * rz).toFixed(3)),
+        }
+      : p3d.offset,
+    radius:
+      typeof p3d.radius === 'number' && Number.isFinite(p3d.radius)
+        ? Number(Math.max(0.05, p3d.radius * Math.max(rx, ry, rz)).toFixed(3))
+        : p3d.radius,
+  };
+}
+
+function isSkeletonHelperNode(obj: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if ((cur as THREE.Object3D & { isSkeletonHelper?: boolean }).isSkeletonHelper) {
+      return true;
+    }
+    cur = cur.parent;
+  }
+  return false;
+}
+
+/**
+ * Calcula la caja envolvente mundial de un Object3D ignorando SkeletonHelper y líneas auxiliares,
+ * de modo que Enfocar (F) y el recuadro de selección apunten siempre al modelo real.
+ */
+export function computeBox3WithoutSkeletonHelpers(
+  root: THREE.Object3D,
+  outBox = new THREE.Box3()
+): THREE.Box3 {
+  outBox.makeEmpty();
+  root.updateWorldMatrix(true, true);
+  const meshBox = new THREE.Box3();
+  const worldMat = new THREE.Matrix4();
+
+  root.traverse((ch) => {
+    if (isSkeletonHelperNode(ch)) return;
+    if ((ch as THREE.Line).isLine || (ch as THREE.LineSegments).isLineSegments) return;
+    const mesh = ch as THREE.Mesh;
+    if (mesh.isMesh && mesh.geometry) {
+      if (!mesh.geometry.boundingBox) {
+        mesh.geometry.computeBoundingBox();
+      }
+      if (mesh.geometry.boundingBox && !mesh.geometry.boundingBox.isEmpty()) {
+        meshBox.copy(mesh.geometry.boundingBox);
+        worldMat.copy(mesh.matrixWorld);
+        meshBox.applyMatrix4(worldMat);
+        outBox.union(meshBox);
+      }
+    }
+  });
+
+  return outBox;
 }
 
 /**
@@ -440,3 +542,108 @@ export function computeFocusCameraPose(
     },
   };
 }
+
+export type CameraViewPreset3D = 'free' | 'top' | 'side';
+
+/**
+ * Calcula la posición de cámara para cambiar rápidamente entre vista Superior (Arriba),
+ * Lateral o Normal (3D) conservando la distancia actual respecto al objetivo de órbita.
+ */
+export function computeCameraViewPresetPose(
+  preset: CameraViewPreset3D,
+  orbitTarget: { x: number; y: number; z: number },
+  camPos: { x: number; y: number; z: number }
+): { x: number; y: number; z: number } {
+  const dist = Math.max(
+    2.5,
+    Math.hypot(
+      camPos.x - orbitTarget.x,
+      camPos.y - orbitTarget.y,
+      camPos.z - orbitTarget.z
+    )
+  );
+  if (preset === 'top') {
+    // Pequeño desplazamiento +Z para evitar bloqueo polar exacto en OrbitControls (phi = 0)
+    return {
+      x: Number(orbitTarget.x.toFixed(4)),
+      y: Number((orbitTarget.y + dist).toFixed(4)),
+      z: Number((orbitTarget.z + Math.max(0.004, dist * 0.001)).toFixed(4)),
+    };
+  }
+  if (preset === 'side') {
+    return {
+      x: Number((orbitTarget.x + dist).toFixed(4)),
+      y: Number((orbitTarget.y + Math.max(0.05, dist * 0.02)).toFixed(4)),
+      z: Number(orbitTarget.z.toFixed(4)),
+    };
+  }
+  return {
+    x: Number((orbitTarget.x + dist * 0.62).toFixed(4)),
+    y: Number((orbitTarget.y + dist * 0.48).toFixed(4)),
+    z: Number((orbitTarget.z + dist * 0.65).toFixed(4)),
+  };
+}
+
+/**
+ * Detecta si la cámara ha rotado fuera de una dirección fija (Arriba/Lateral).
+ * Zoom y desplazamiento lateral (Pan) conservan la dirección, por lo que solo devuelve
+ * true cuando el usuario orbita/rota la cámara.
+ */
+export function hasCameraRotatedAwayFromDirection(
+  presetDir: { x: number; y: number; z: number },
+  camPos: { x: number; y: number; z: number },
+  orbitTarget: { x: number; y: number; z: number },
+  dotThreshold = 0.996
+): boolean {
+  const pLen = Math.hypot(presetDir.x, presetDir.y, presetDir.z);
+  const dx = camPos.x - orbitTarget.x;
+  const dy = camPos.y - orbitTarget.y;
+  const dz = camPos.z - orbitTarget.z;
+  const cLen = Math.hypot(dx, dy, dz);
+  if (pLen < 1e-5 || cLen < 1e-5) return false;
+  const dot = (presetDir.x / pLen) * (dx / cLen) + (presetDir.y / pLen) * (dy / cLen) + (presetDir.z / pLen) * (dz / cLen);
+  return dot < dotThreshold;
+}
+
+/**
+ * Activa o restaura el modo alambre (wireframe) sobre los modelos y terreno dentro de `root`,
+ * respetando helpers, líneas de selección, domo de cielo y estado original de cada material.
+ */
+export function applyWireframeModeToObjectRoot(
+  root: THREE.Object3D,
+  enabled: boolean,
+  skipSubtrees?: Set<THREE.Object3D>
+): number {
+  let updatedMaterials = 0;
+  const visit = (node: THREE.Object3D) => {
+    if (skipSubtrees && skipSubtrees.has(node)) return;
+    if (isSkeletonHelperNode(node)) return;
+    if (!((node as THREE.Line).isLine || (node as THREE.LineSegments).isLineSegments)) {
+      const mesh = node as THREE.Mesh;
+      if (mesh.isMesh && mesh.material) {
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const mat of mats) {
+          if (!mat || typeof mat !== 'object') continue;
+          const wireMat = mat as THREE.Material & { wireframe?: boolean };
+          if (!('wireframe' in wireMat)) continue;
+          mat.userData = mat.userData || {};
+          if (mat.userData.__origWireframe === undefined) {
+            mat.userData.__origWireframe = Boolean(wireMat.wireframe);
+          }
+          const nextWire = enabled ? true : Boolean(mat.userData.__origWireframe);
+          if (wireMat.wireframe !== nextWire) {
+            wireMat.wireframe = nextWire;
+            mat.needsUpdate = true;
+            updatedMaterials++;
+          }
+        }
+      }
+    }
+    for (const child of node.children) {
+      visit(child);
+    }
+  };
+  visit(root);
+  return updatedMaterials;
+}
+
