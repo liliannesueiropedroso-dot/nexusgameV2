@@ -55,6 +55,7 @@ import { getBehaviorEntry } from '../components/behaviorRegistry';
 import { PersistenceStore } from '../wiring/persistenceStore';
 import { PortalBridge } from '../wiring/portalBridge';
 import { EngineWiringSystem } from '../wiring/wiringEngine';
+import { isObjectEffectivelyVisible } from './visibilityHibernation';
 
 export const FIXED_DT = 1 / 60;
 
@@ -206,6 +207,7 @@ export interface SimulationState {
   dynamicWidgets?: Array<{ id: string; html: string; x: number; y: number; css?: string; visible: boolean }>;
   wiringSys?: EngineWiringSystem;
   cameraFollowOverrideId?: string | null;
+  cameraScriptLocked?: boolean;
   pendingDialogueId?: string | null;
   pendingLocale?: I18nLocale | null;
   tileDamageZones?: Array<{ left: number; right: number; top: number; bottom: number; dps: number }>;
@@ -272,7 +274,7 @@ function collectSolidBoxes(
 ): SolidBox[] {
   const boxes: SolidBox[] = [];
   for (const obj of objects) {
-    if (!obj.visible) continue;
+    if (!isObjectEffectivelyVisible(obj, objectMap)) continue;
     const hasSolid = obj.components.some((c) => c.enabled && c.type === 'solid');
     const isStaticBody = obj.rigidbody?.bodyType === 'static';
     if (!hasSolid && !isStaticBody) continue;
@@ -671,6 +673,7 @@ export function createSimulationState(
     dynamicWidgets: [],
     wiringSys,
     cameraFollowOverrideId: null,
+    cameraScriptLocked: false,
   };
 }
 
@@ -1567,22 +1570,50 @@ function build2DScriptApi(
   return {
     dt,
     time: state.elapsed,
-    findByName: (name) => {
-      const f = state.scene.objects.find((o) => o.visible && o.name === name);
+    findByName: (name, includeHidden = true) => {
+      const f = state.scene.objects.find(
+        (o) => (includeHidden || isObjectEffectivelyVisible(o, objectMap)) && o.name === name
+      );
       return f ? build2DObjectHandle(f, state, objectMap, {}, input) : null;
     },
-    findById: (id) => {
+    findById: (id, includeHidden = true) => {
       const f = objectMap.get(id);
-      return f && f.visible ? build2DObjectHandle(f, state, objectMap, {}, input) : null;
+      return f && (includeHidden || isObjectEffectivelyVisible(f, objectMap))
+        ? build2DObjectHandle(f, state, objectMap, {}, input)
+        : null;
     },
-    findByTag: (tag) =>
+    findByTag: (tag, includeHidden = false) =>
       state.scene.objects
-        .filter((o) => o.visible && o.tags?.includes(tag))
+        .filter((o) => (includeHidden || isObjectEffectivelyVisible(o, objectMap)) && o.tags?.includes(tag))
         .map((o) => build2DObjectHandle(o, state, objectMap, {}, input)),
-    getAll: () =>
+    getAll: (includeHidden = false) =>
       state.scene.objects
-        .filter((o) => o.visible)
+        .filter((o) => includeHidden || isObjectEffectivelyVisible(o, objectMap))
         .map((o) => build2DObjectHandle(o, state, objectMap, {}, input)),
+    show: (nameOrId) => {
+      const f = objectMap.get(nameOrId) ?? state.scene.objects.find((o) => o.name === nameOrId);
+      if (!f) return null;
+      f.visible = true;
+      return build2DObjectHandle(f, state, objectMap, {}, input);
+    },
+    hide: (nameOrId) => {
+      const f = objectMap.get(nameOrId) ?? state.scene.objects.find((o) => o.name === nameOrId);
+      if (!f) return null;
+      f.visible = false;
+      const b = state.bodies.get(f.id);
+      if (b) { b.vx = 0; b.vy = 0; }
+      return build2DObjectHandle(f, state, objectMap, {}, input);
+    },
+    setVisible: (nameOrId, visible) => {
+      const f = objectMap.get(nameOrId) ?? state.scene.objects.find((o) => o.name === nameOrId);
+      if (!f) return null;
+      f.visible = Boolean(visible);
+      if (!f.visible) {
+        const b = state.bodies.get(f.id);
+        if (b) { b.vx = 0; b.vy = 0; }
+      }
+      return build2DObjectHandle(f, state, objectMap, {}, input);
+    },
     spawnPrefab: (nameOrId, x = 640, y = 360) => {
       const pf = Array.from(state.prefabMap.values()).find(
         (p) => p.id === nameOrId || p.name === nameOrId
@@ -1766,20 +1797,24 @@ function build2DScriptApi(
         if (followObj && state.scene.cameraConfig) {
           state.scene.cameraConfig.followObjectId = followObj.id;
         }
+        state.cameraScriptLocked = false;
       },
       getForward: () => ({ x: 1, y: 0, z: 0 }),
       getRight: () => ({ x: 1, y: 0, z: 0 }),
       setPosition: (x, y) => {
         if (Number.isFinite(x)) state.cameraPos.x = x;
         if (Number.isFinite(y)) state.cameraPos.y = y;
+        state.cameraScriptLocked = true;
       },
       lookAt: (x, y) => {
         if (Number.isFinite(x)) state.cameraPos.x = x - state.stage.width * 0.5;
         if (Number.isFinite(y)) state.cameraPos.y = y - state.stage.height * 0.5;
+        state.cameraScriptLocked = true;
       },
       blendTo: (opts) => {
         if (opts.x !== undefined) state.cameraPos.x = opts.x;
         if (opts.y !== undefined) state.cameraPos.y = opts.y;
+        state.cameraScriptLocked = true;
       },
     },
     scene: {
@@ -2329,7 +2364,7 @@ export function stepSimulation(
   // Localizar jugadores (cualquier controlador jugable)
   const players: GameObjectData[] = [];
   for (const obj of objects) {
-    if (!obj.visible) continue;
+    if (!isObjectEffectivelyVisible(obj, objectMap)) continue;
     const isPlayer = obj.components.some(
       (c) =>
         c.enabled &&
@@ -2353,7 +2388,7 @@ export function stepSimulation(
     }
     if (!solidObjectsCache) {
       solidObjectsCache = objects.filter(
-        (o) => o.visible && o.components.some((c) => c.enabled && c.type === 'solid')
+        (o) => isObjectEffectivelyVisible(o, objectMap) && o.components.some((c) => c.enabled && c.type === 'solid')
       );
     }
     return { nav: gridNav2dCache, solidObjs: solidObjectsCache };
@@ -2361,7 +2396,7 @@ export function stepSimulation(
 
   // 1. Tweens + Comportamientos autónomos + Proyectiles
   for (const obj of objects) {
-    if (!obj.visible) continue;
+    if (!isObjectEffectivelyVisible(obj, objectMap)) continue;
     applyObjectTweens(obj, dt, state.tweenStates);
 
     const body = state.bodies.get(obj.id);
@@ -3186,6 +3221,10 @@ export function stepSimulation(
       const t = Math.min(1, tw.elapsed / Math.max(0.01, tw.duration));
       const ease = 1 - Math.pow(1 - t, 2);
       const target = objectMap.get(tw.targetId);
+      if (target && !isObjectEffectivelyVisible(target, objectMap)) {
+        activeTweens.push(tw);
+        continue;
+      }
       if (target) {
         for (const [k, toVal] of Object.entries(tw.to)) {
           const fromVal = tw.from[k] ?? toVal;
@@ -3227,7 +3266,7 @@ export function stepSimulation(
 
     // 5b-2. onStart para cada binding en objetos (incluidos prefabs recién generados)
     for (const obj of [...objects]) {
-      if (!obj.visible) continue;
+      if (!isObjectEffectivelyVisible(obj, objectMap)) continue;
       for (const b of obj.scriptBindings ?? []) {
         if (!b.enabled) continue;
         const e = state.compiledScripts.get(b.scriptId);
@@ -3252,7 +3291,7 @@ export function stepSimulation(
     // 5b-3. Colisiones 2D onCollisionEnter simétricas para objetos con scriptBindings
     const nextScriptPairs = new Set<string>();
     const scriptColliderObjects = objects.filter(
-      (o) => o.visible && o.type !== 'ui_widget'
+      (o) => isObjectEffectivelyVisible(o, objectMap) && o.type !== 'ui_widget'
     );
     const hasCollisionHooks = scriptColliderObjects.some((o) =>
       (o.scriptBindings ?? []).some((b) => {
@@ -3354,7 +3393,7 @@ export function stepSimulation(
 
     // 5b-5. onUpdate y onClick por objeto
     for (const obj of [...objects]) {
-      if (!obj.visible) continue;
+      if (!isObjectEffectivelyVisible(obj, objectMap)) continue;
       for (const b of obj.scriptBindings ?? []) {
         if (!b.enabled) continue;
         const e = state.compiledScripts.get(b.scriptId);
@@ -3432,7 +3471,7 @@ export function stepSimulation(
   if (players.length > 0) {
     const playerCols = players.map((p) => getWorldColliders(p, objectMap));
     for (const obj of objects) {
-      if (!obj.visible || collisionHandledIds.has(obj.id)) continue;
+      if (!isObjectEffectivelyVisible(obj, objectMap) || collisionHandledIds.has(obj.id)) continue;
       const col = obj.components.find(
         (c) =>
           c.enabled &&
@@ -3549,7 +3588,7 @@ export function stepSimulation(
       state.cameraPos.x = seqCameraPose.posX - state.stage.width * 0.5 + seqShake2D.x;
       state.cameraPos.y = seqCameraPose.posY - state.stage.height * 0.5 + seqShake2D.y;
     }
-  } else {
+  } else if (!state.cameraScriptLocked) {
     const camStep = stepSmartCamera2D({
       camCfg: state.scene.cameraConfig,
       stage: state.stage,

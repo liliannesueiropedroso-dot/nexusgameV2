@@ -157,3 +157,123 @@ export function evaluateBoneSocketVisibility(
       return defaultVisible;
   }
 }
+
+const _wsParent = new THREE.Vector3();
+const _wsBone = new THREE.Vector3();
+
+function safePositiveScale(v: number, fallback = 1): number {
+  if (!Number.isFinite(v)) return fallback;
+  const av = Math.abs(v);
+  return av < 1e-4 ? fallback : av;
+}
+
+/**
+ * Calcula el factor de compensación para que un accesorio hijo de un hueso
+ * mantenga su tamaño real en metros aunque el esqueleto interno del GLB/FBX
+ * esté escalado a cm (0.01) o normalizado por `normalizeModelRoot3D` (ej. 0.0055).
+ */
+export function computeBoneRigCompensationFromScales(
+  parentWorldScale: { x: number; y: number; z: number },
+  boneWorldScale: { x: number; y: number; z: number }
+): { x: number; y: number; z: number } {
+  const px = safePositiveScale(parentWorldScale.x, 1);
+  const py = safePositiveScale(parentWorldScale.y, 1);
+  const pz = safePositiveScale(parentWorldScale.z, 1);
+
+  const bx = Math.abs(boneWorldScale.x);
+  const by = Math.abs(boneWorldScale.y);
+  const bz = Math.abs(boneWorldScale.z);
+
+  const relX = Number.isFinite(bx) && bx > 1e-5 ? bx / px : 1;
+  const relY = Number.isFinite(by) && by > 1e-5 ? by / py : 1;
+  const relZ = Number.isFinite(bz) && bz > 1e-5 ? bz / pz : 1;
+
+  const clampComp = (rel: number) =>
+    Math.max(0.001, Math.min(2000, 1 / Math.max(1e-4, rel)));
+
+  return {
+    x: clampComp(relX),
+    y: clampComp(relY),
+    z: clampComp(relZ),
+  };
+}
+
+export function computeBoneRigCompensation(
+  parentRoot: THREE.Object3D,
+  boneObj: THREE.Object3D
+): { x: number; y: number; z: number } {
+  parentRoot.updateMatrixWorld(true);
+  boneObj.updateMatrixWorld(true);
+  parentRoot.getWorldScale(_wsParent);
+  boneObj.getWorldScale(_wsBone);
+  return computeBoneRigCompensationFromScales(
+    { x: _wsParent.x, y: _wsParent.y, z: _wsParent.z },
+    { x: _wsBone.x, y: _wsBone.y, z: _wsBone.z }
+  );
+}
+
+export function detachFromBoneCompensator(childNode: THREE.Object3D): void {
+  const oldParent = childNode.parent;
+  if (oldParent && oldParent.userData?.isBoneRigCompensator) {
+    oldParent.remove(childNode);
+    if (oldParent.children.length === 0 && oldParent.parent) {
+      oldParent.parent.remove(oldParent);
+    }
+  }
+}
+
+export function attachChildToBoneCompensated(
+  parentRoot: THREE.Object3D,
+  boneObj: THREE.Object3D,
+  childNode: THREE.Object3D,
+  childTransform?: Pick<Transform3D, 'sx' | 'sy' | 'sz'> | null,
+  sock?: BoneSocketAttachment3D | null
+): THREE.Group {
+  const existingComp =
+    childNode.parent && childNode.parent.userData?.isBoneRigCompensator
+      ? (childNode.parent as THREE.Group)
+      : (childNode.userData._boneCompensatorGroup as THREE.Group | undefined);
+
+  let compGroup: THREE.Group;
+  if (existingComp) {
+    compGroup = existingComp;
+    if (compGroup.parent !== boneObj) {
+      compGroup.parent?.remove(compGroup);
+      boneObj.add(compGroup);
+    }
+  } else {
+    compGroup = new THREE.Group();
+    compGroup.name = '__nexusBoneCompensator__';
+    compGroup.userData.isBoneRigCompensator = true;
+    boneObj.add(compGroup);
+  }
+
+  childNode.userData._boneCompensatorGroup = compGroup;
+  const comp = computeBoneRigCompensation(parentRoot, boneObj);
+  compGroup.position.set(0, 0, 0);
+  compGroup.rotation.set(0, 0, 0);
+  compGroup.scale.set(comp.x, comp.y, comp.z);
+
+  if (childNode.parent !== compGroup) {
+    compGroup.add(childNode);
+  }
+
+  childNode.userData.boneAttached = true;
+  if (sock) {
+    childNode.position.set(sock.offsetX ?? 0, sock.offsetY ?? 0, sock.offsetZ ?? 0);
+    childNode.rotation.set(
+      THREE.MathUtils.degToRad(sock.rotX ?? 0),
+      THREE.MathUtils.degToRad(sock.rotY ?? 0),
+      THREE.MathUtils.degToRad(sock.rotZ ?? 0)
+    );
+  }
+  const sc = resolveBoneSocketScale(childTransform ?? { sx: 1, sy: 1, sz: 1 }, sock);
+  childNode.scale.set(
+    safePositiveScale(sc.x, 1),
+    safePositiveScale(sc.y, 1),
+    safePositiveScale(sc.z, 1)
+  );
+  compGroup.updateMatrixWorld(true);
+  return compGroup;
+}
+

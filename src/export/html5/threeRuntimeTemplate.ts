@@ -1808,15 +1808,27 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     }
     var camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, 450);
 
-    function resizeRenderer() {
-      var w = stageWrap.clientWidth || window.innerWidth;
-      var h = stageWrap.clientHeight || window.innerHeight;
+    var lastBufW3D = 0, lastBufH3D = 0, lastBufDpr3D = currentActiveDpr3D;
+    function resizeRenderer(forceRenderNow) {
+      var w = Math.max(100, Math.round(stageWrap.clientWidth || window.innerWidth));
+      var h = Math.max(100, Math.round(stageWrap.clientHeight || window.innerHeight));
+      var dprChanged = Math.abs(currentActiveDpr3D - lastBufDpr3D) >= 0.05;
+      if (w === lastBufW3D && h === lastBufH3D && !dprChanged) return;
+      lastBufW3D = w;
+      lastBufH3D = h;
+      if (dprChanged) {
+        lastBufDpr3D = currentActiveDpr3D;
+        webgl.setPixelRatio(currentActiveDpr3D);
+      }
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       webgl.setSize(w, h);
+      if (forceRenderNow && activeSim) {
+        webgl.render(threeScene, camera);
+      }
     }
-    resizeRenderer();
-    window.addEventListener('resize', resizeRenderer);
+    resizeRenderer(false);
+    window.addEventListener('resize', function () { resizeRenderer(true); });
 
     var compiledScripts = new Map();
     (gameData.scripts || []).forEach(function (sc) {
@@ -2892,6 +2904,82 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         y: safeScale3D((isFinite(t3.sy) ? t3.sy : 1) * (isFinite(by) ? by : 1)),
         z: safeScale3D((isFinite(t3.sz) ? t3.sz : 1) * (isFinite(bz) ? bz : 1))
       };
+    }
+
+    function attachChildToBoneCompensated3D(parentOuterRoot, boneObj, childNode, t3, sock) {
+      if (parentOuterRoot && typeof parentOuterRoot.updateMatrixWorld === 'function') {
+        parentOuterRoot.updateMatrixWorld(true);
+      }
+      if (boneObj && typeof boneObj.updateMatrixWorld === 'function') {
+        boneObj.updateMatrixWorld(true);
+      }
+      var wsP = new THREE.Vector3(1, 1, 1);
+      var wsB = new THREE.Vector3(1, 1, 1);
+      if (parentOuterRoot && typeof parentOuterRoot.getWorldScale === 'function') {
+        parentOuterRoot.getWorldScale(wsP);
+      }
+      if (boneObj && typeof boneObj.getWorldScale === 'function') {
+        boneObj.getWorldScale(wsB);
+      }
+      var px = isFinite(wsP.x) && Math.abs(wsP.x) > 1e-4 ? Math.abs(wsP.x) : 1;
+      var py = isFinite(wsP.y) && Math.abs(wsP.y) > 1e-4 ? Math.abs(wsP.y) : 1;
+      var pz = isFinite(wsP.z) && Math.abs(wsP.z) > 1e-4 ? Math.abs(wsP.z) : 1;
+      var relX = isFinite(wsB.x) && Math.abs(wsB.x) > 1e-5 ? Math.abs(wsB.x) / px : 1;
+      var relY = isFinite(wsB.y) && Math.abs(wsB.y) > 1e-5 ? Math.abs(wsB.y) / py : 1;
+      var relZ = isFinite(wsB.z) && Math.abs(wsB.z) > 1e-5 ? Math.abs(wsB.z) / pz : 1;
+      var compX = Math.max(0.001, Math.min(2000, 1 / Math.max(1e-4, relX)));
+      var compY = Math.max(0.001, Math.min(2000, 1 / Math.max(1e-4, relY)));
+      var compZ = Math.max(0.001, Math.min(2000, 1 / Math.max(1e-4, relZ)));
+      var compGroup = null;
+      for (var ci = 0; ci < boneObj.children.length; ci++) {
+        if (boneObj.children[ci] && boneObj.children[ci].userData && (boneObj.children[ci].userData.__nexusBoneCompensator || boneObj.children[ci].userData.isBoneRigCompensator)) {
+          compGroup = boneObj.children[ci];
+          break;
+        }
+      }
+      if (!compGroup) {
+        compGroup = new THREE.Group();
+        compGroup.name = '__nexusBoneCompensator__';
+        compGroup.userData.__nexusBoneCompensator = true;
+        compGroup.userData.isBoneRigCompensator = true;
+        boneObj.add(compGroup);
+      }
+      compGroup.position.set(0, 0, 0);
+      compGroup.rotation.set(0, 0, 0);
+      compGroup.scale.set(compX, compY, compZ);
+      if (childNode.parent !== compGroup) compGroup.add(childNode);
+      var sk = sock || {};
+      childNode.position.set(sk.offsetX || 0, sk.offsetY || 0, sk.offsetZ || 0);
+      childNode.rotation.set((sk.rotX || 0) * DEG2RAD, (sk.rotY || 0) * DEG2RAD, (sk.rotZ || 0) * DEG2RAD);
+      var bSc = resolveBoneSocketScale3D(t3 || { sx: 1, sy: 1, sz: 1 }, sk);
+      childNode.scale.set(bSc.x, bSc.y, bSc.z);
+      return compGroup;
+    }
+
+    function isWorldVisible3D(obj, objsOrMap) {
+      var cur = obj;
+      var seen = new Set();
+      var guard = 0;
+      while (cur && !seen.has(cur.id) && guard < 16) {
+        if (!cur.visible) return false;
+        seen.add(cur.id);
+        var pid = cur.source ? cur.source.parentId : cur.parentId;
+        if (!pid) break;
+        if (objsOrMap && typeof objsOrMap.get === 'function') cur = objsOrMap.get(pid);
+        else if (Array.isArray(objsOrMap)) cur = objsOrMap.find(function (x) { return x.id === pid; });
+        else cur = null;
+        guard++;
+      }
+      return true;
+    }
+
+    function setVis3D(obj, vis) {
+      if (!obj) return;
+      var nv = Boolean(vis);
+      obj.visible = nv;
+      if (!nv) {
+        obj.vx = 0; obj.vy = 0; obj.vz = 0;
+      }
     }
 
     function parseCmpVal3D(raw) {
@@ -4037,8 +4125,8 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         set scaleZ(v) { if (Number.isFinite(v)) so.t3.sz = v; },
         get opacity() { return so.source.opacity !== undefined ? so.source.opacity : 1; },
         set opacity(v) { if (Number.isFinite(v)) so.source.opacity = v; },
-        get visible() { return so.visible; },
-        set visible(v) { so.visible = Boolean(v); },
+        get visible() { return activeSim ? isWorldVisible3D(so, activeSim.objects) : so.visible; },
+        set visible(v) { setVis3D(so, v); },
         get isGrounded() { return so.isGrounded; },
         get speed() { return Math.hypot(so.vx, so.vz); },
         data: data || {},
@@ -4097,7 +4185,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           }
           return undefined;
         },
-        destroy: function () { so.visible = false; }
+        destroy: function () { setVis3D(so, false); }
       };
     }
 
@@ -4183,19 +4271,41 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       return {
         dt: dt !== undefined ? dt : FIXED_DT,
         time: activeSim ? activeSim.elapsedTime : 0,
-        findByName: function (name) {
-          var f = activeSim && activeSim.objects.find(function (o) { return o.visible && o.name === name; });
+        findByName: function (name, includeHidden) {
+          var incH = includeHidden !== undefined ? Boolean(includeHidden) : true;
+          var f = activeSim && activeSim.objects.find(function (o) { return (incH || isWorldVisible3D(o, activeSim.objects)) && o.name === name; });
           return f ? makeScriptHandle3D(f, {}) : null;
         },
-        findById: function (id) {
-          var f = activeSim && activeSim.objects.find(function (o) { return o.visible && o.id === id; });
+        findById: function (id, includeHidden) {
+          var incH = includeHidden !== undefined ? Boolean(includeHidden) : true;
+          var f = activeSim && activeSim.objects.find(function (o) { return (incH || isWorldVisible3D(o, activeSim.objects)) && o.id === id; });
           return f ? makeScriptHandle3D(f, {}) : null;
         },
-        findByTag: function (tag) {
-          return activeSim ? activeSim.objects.filter(function (o) { return o.visible && o.tags.indexOf(tag) >= 0; }).map(function (o) { return makeScriptHandle3D(o, {}); }) : [];
+        findByTag: function (tag, includeHidden) {
+          var incH = Boolean(includeHidden);
+          return activeSim ? activeSim.objects.filter(function (o) { return (incH || isWorldVisible3D(o, activeSim.objects)) && o.tags.indexOf(tag) >= 0; }).map(function (o) { return makeScriptHandle3D(o, {}); }) : [];
         },
-        getAll: function () {
-          return activeSim ? activeSim.objects.filter(function (o) { return o.visible; }).map(function (o) { return makeScriptHandle3D(o, {}); }) : [];
+        getAll: function (includeHidden) {
+          var incH = Boolean(includeHidden);
+          return activeSim ? activeSim.objects.filter(function (o) { return incH || isWorldVisible3D(o, activeSim.objects); }).map(function (o) { return makeScriptHandle3D(o, {}); }) : [];
+        },
+        show: function (nameOrId) {
+          var f = activeSim && activeSim.objects.find(function (o) { return o.id === nameOrId || o.name === nameOrId; });
+          if (!f) return null;
+          setVis3D(f, true);
+          return makeScriptHandle3D(f, {});
+        },
+        hide: function (nameOrId) {
+          var f = activeSim && activeSim.objects.find(function (o) { return o.id === nameOrId || o.name === nameOrId; });
+          if (!f) return false;
+          setVis3D(f, false);
+          return true;
+        },
+        setVisible: function (nameOrId, visible) {
+          var f = activeSim && activeSim.objects.find(function (o) { return o.id === nameOrId || o.name === nameOrId; });
+          if (!f) return false;
+          setVis3D(f, visible);
+          return true;
         },
         spawnPrefab: function (nameOrId, x, y, z) {
           if (!activeSim) return null;
@@ -4234,7 +4344,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         },
         destroyById: function (id) {
           var f = activeSim && activeSim.objects.find(function (o) { return o.id === id; });
-          if (f) f.visible = false;
+          if (f) setVis3D(f, false);
         },
         emitEvent: function (n) { if (activeSim && n) activeSim.queuedEvents.push(n); },
         log: function (m) { console.log('[NEXUS 3D Script]', m); },
@@ -4473,7 +4583,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
             var bestT = md, bestObj = null;
             for (var i = 0; i < activeSim.objects.length; i++) {
               var cand = activeSim.objects[i];
-              if (!cand.visible || cand.type !== 'mesh_3d') continue;
+              if (!isWorldVisible3D(cand, activeSim.objects) || cand.type !== 'mesh_3d') continue;
               if (cand.source.mesh3d && (cand.source.mesh3d.shape === 'terrain' || cand.source.mesh3d.shape === 'grass_field')) continue;
               var wh = getWorldT3AndHe(cand, activeSim.objects);
               var hitT = raycastSegmentAabb3D(ox, oy, oz, ndx * md, ndy * md, ndz * md, {
@@ -4752,8 +4862,8 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         audioBuses[ch3] = Math.max(0, Math.min(1, Number(p.volume !== undefined ? p.volume : 0.8)));
         if (currentMusic) currentMusic.gain.gain.value = currentMusic.vol * channelGain('music');
       }
-      else if ((act.type === 'object.destroy' || act.type === 'object.hide') && tgt) tgt.visible = false;
-      else if (act.type === 'object.show' && tgt) tgt.visible = true;
+      else if ((act.type === 'object.destroy' || act.type === 'object.hide') && tgt) setVis3D(tgt, false);
+      else if (act.type === 'object.show' && tgt) setVis3D(tgt, true);
       else if (act.type === 'object.move' && tgt) { tgt.t3.x += Number(p.dx || 0); tgt.t3.y += Number(p.dy || 0); tgt.t3.z += Number(p.dz || 0); trimeshCache.delete(tgt.id); }
       else if (act.type === 'object.teleport' && tgt) { tgt.t3.x = Number(p.x !== undefined ? p.x : tgt.t3.x); tgt.t3.y = Number(p.y !== undefined ? p.y : tgt.t3.y); tgt.t3.z = Number(p.z !== undefined ? p.z : tgt.t3.z); trimeshCache.delete(tgt.id); }
       else if (act.type === 'physics.impulse' && tgt) { tgt.vx += Number(p.ix || 0); tgt.vy += Number(p.iy !== undefined ? p.iy : 7); tgt.vz += Number(p.iz || 0); }
@@ -4982,8 +5092,6 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
               lowFpsStreak3D++;
               if (lowFpsStreak3D >= 4 && currentActiveDpr3D > 1.0) {
                 currentActiveDpr3D = Math.max(1.0, Number((currentActiveDpr3D - 0.25).toFixed(2)));
-                webgl.setPixelRatio(currentActiveDpr3D);
-                resizeRenderer();
                 lowFpsStreak3D = 0;
               }
             } else if (curFps3D >= 58) {
@@ -4991,8 +5099,6 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
               highFpsStreak3D++;
               if (highFpsStreak3D >= 12 && currentActiveDpr3D < maxSceneDpr) {
                 currentActiveDpr3D = Math.min(maxSceneDpr, Number((currentActiveDpr3D + 0.25).toFixed(2)));
-                webgl.setPixelRatio(currentActiveDpr3D);
-                resizeRenderer();
                 highFpsStreak3D = 0;
               }
             } else {
@@ -5001,6 +5107,10 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
             }
           }
         }
+      }
+      if (Math.abs(currentActiveDpr3D - lastBufDpr3D) >= 0.05) {
+        lastBufDpr3D = currentActiveDpr3D;
+        webgl.setPixelRatio(currentActiveDpr3D);
       }
       if (!paused && activeSim) {
         activeSim.elapsedTime += dt;
@@ -5026,6 +5136,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           }
         });
         objs.forEach(function (so) {
+          if (!isWorldVisible3D(so, objs)) return;
           (so.source.scriptBindings || []).forEach(function (b) {
             if (!b.enabled) return;
             var bKey = 'obj:' + so.id + ':' + b.id;
@@ -5041,7 +5152,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         });
         if (!activeSim.started) { activeSim.started = true; runMechanics3D('scene.start'); }
         objs.forEach(function (kfO) {
-          if (!kfO.visible || !kfO.source.tweens || kfO.source.tweens.length === 0) return;
+          if (!isWorldVisible3D(kfO, objs) || !kfO.source.tweens || kfO.source.tweens.length === 0) return;
           kfO.source.tweens.forEach(function (tr) {
             var sk = kfO.id + ':' + tr.id;
             var ts = activeSim.tweenStates3D.get(sk);
@@ -5183,27 +5294,27 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         }
         for (var ti = activeSim.scriptTweens.length - 1; ti >= 0; ti--) {
           var tw = activeSim.scriptTweens[ti];
+          var twObj = objs.find(function (x) { return x.id === tw.targetId; });
+          if (!twObj) { activeSim.scriptTweens.splice(ti, 1); continue; }
+          if (!isWorldVisible3D(twObj, objs)) continue;
           tw.elapsed += dt;
           var tp = Math.min(1, tw.elapsed / Math.max(0.01, tw.duration));
           var te = 1 - Math.pow(1 - tp, 2);
-          var twObj = objs.find(function (x) { return x.id === tw.targetId; });
-          if (twObj) {
-            Object.keys(tw.to).forEach(function (k) {
-              var fv = tw.from[k] !== undefined ? tw.from[k] : 0;
-              var val = fv + (tw.to[k] - fv) * te;
-              if (k === 'x' || k === 'y' || k === 'z' || k === 'rx' || k === 'ry' || k === 'rz') twObj.t3[k] = val;
-              else if (k === 'rotation') twObj.t3.ry = val;
-              else if (k === 'scaleX') twObj.t3.sx = val;
-              else if (k === 'scaleY') twObj.t3.sy = val;
-              else if (k === 'scaleZ') twObj.t3.sz = val;
-              else if (k === 'opacity') twObj.source.opacity = val;
-              else if (k === 'fov') {
-                if (twObj.source.camera3d) twObj.source.camera3d.fov = Math.max(20, Math.min(120, val));
-                else activeSim.cameraState.fov = Math.max(20, Math.min(120, val));
-              }
-            });
-            trimeshCache.delete(twObj.id);
-          }
+          Object.keys(tw.to).forEach(function (k) {
+            var fv = tw.from[k] !== undefined ? tw.from[k] : 0;
+            var val = fv + (tw.to[k] - fv) * te;
+            if (k === 'x' || k === 'y' || k === 'z' || k === 'rx' || k === 'ry' || k === 'rz') twObj.t3[k] = val;
+            else if (k === 'rotation') twObj.t3.ry = val;
+            else if (k === 'scaleX') twObj.t3.sx = val;
+            else if (k === 'scaleY') twObj.t3.sy = val;
+            else if (k === 'scaleZ') twObj.t3.sz = val;
+            else if (k === 'opacity') twObj.source.opacity = val;
+            else if (k === 'fov') {
+              if (twObj.source.camera3d) twObj.source.camera3d.fov = Math.max(20, Math.min(120, val));
+              else activeSim.cameraState.fov = Math.max(20, Math.min(120, val));
+            }
+          });
+          trimeshCache.delete(twObj.id);
           if (tp >= 1) activeSim.scriptTweens.splice(ti, 1);
         }
 
@@ -5261,8 +5372,9 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           stepStreamingContext3D(activeStreamState3D, objs, sAnchor, activeSim.cameraState, getCameraForwardXZ3D(activeSim.cameraState));
         }
 
+        var objMapById3d = new Map(objs.map(function (x) { return [x.id, x]; }));
         var dynamicBodies = objs.filter(function (o) {
-          if (!o.visible || hasParentInScene3d(o)) return false;
+          if (!isWorldVisible3D(o, objMapById3d) || hasParentInScene3d(o)) return false;
           if (activeStreamState3D) {
             var actB = activeStreamState3D.objectActivity.get(o.id) || 'near';
             if (actB === 'far' || actB === 'unloaded') return false;
@@ -5276,7 +5388,6 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           return hasDynamicBehavior3d(o);
         });
         var dynamicIdSet = new Set(dynamicBodies.map(function (b) { return b.id; }));
-        var objMapById3d = new Map(objs.map(function (x) { return [x.id, x]; }));
         function isDescendantOfDynamic3d(x) {
           var pid = x.source && x.source.parentId;
           var guard = 0;
@@ -5292,7 +5403,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         }
         var staticSolids = objs.filter(function (o) {
           if (activeStreamState3D && activeStreamState3D.objectActivity.get(o.id) === 'unloaded') return false;
-          return o.visible && !dynamicIdSet.has(o.id) && !isDescendantOfDynamic3d(o) && !(activeSim.mountedActorId === o.id && activeSim.mountedVehicleId) && o.type === 'mesh_3d' && (!o.source.mesh3d || o.source.mesh3d.shape !== 'grass_field') && (!o.source.physics3d || o.source.physics3d.enabled !== false) && (!o.source.physics3d || o.source.physics3d.bodyType !== 'dynamic');
+          return isWorldVisible3D(o, objMapById3d) && !dynamicIdSet.has(o.id) && !isDescendantOfDynamic3d(o) && !(activeSim.mountedActorId === o.id && activeSim.mountedVehicleId) && o.type === 'mesh_3d' && (!o.source.mesh3d || o.source.mesh3d.shape !== 'grass_field') && (!o.source.physics3d || o.source.physics3d.enabled !== false) && (!o.source.physics3d || o.source.physics3d.bodyType !== 'dynamic');
         });
 
         var aiObsBoxes3D = staticSolids.filter(function (s) {
@@ -5450,7 +5561,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           }
 
           objs.forEach(function (o) {
-            if (!o.visible) return;
+            if (!isWorldVisible3D(o, objMapById3d)) return;
             if (o._prevHp !== undefined && o.hp < o._prevHp) o.alertTimer = Math.max(o.alertTimer || 0, 5.0);
             o._prevHp = o.hp;
             if (o.alertTimer > 0) o.alertTimer = Math.max(0, o.alertTimer - stepDt);
@@ -6183,7 +6294,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
 
           for (var oi = 0; oi < objs.length; oi++) {
             var oa = objs[oi];
-            if (!oa.visible || (oa.type !== 'mesh_3d' && oa.type !== 'container')) continue;
+            if (!isWorldVisible3D(oa, objMapById3d) || (oa.type !== 'mesh_3d' && oa.type !== 'container')) continue;
             var oaScriptCollision = (oa.source.scriptBindings || []).some(function (b) {
               if (!b.enabled) return false;
               var sc = compiledScripts.get(b.scriptId);
@@ -6197,7 +6308,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
             for (var oj = 0; oj < objs.length; oj++) {
               if (oi === oj) continue;
               var ob = objs[oj];
-              if (!ob.visible || (ob.type !== 'mesh_3d' && ob.type !== 'container') || (ob.source.mesh3d && ob.source.mesh3d.shape === 'plane')) continue;
+              if (!isWorldVisible3D(ob, objMapById3d) || (ob.type !== 'mesh_3d' && ob.type !== 'container') || (ob.source.mesh3d && ob.source.mesh3d.shape === 'plane')) continue;
               var wB = getWorldT3(ob, objs);
               var hbx = (ob.source.physics3d && ob.source.physics3d.halfExtents && ob.source.physics3d.halfExtents.x) || Math.max(0.2, Math.abs(wB.sx) * 0.5);
               var hby = (ob.source.physics3d && ob.source.physics3d.halfExtents && ob.source.physics3d.halfExtents.y) || Math.max(0.2, Math.abs(wB.sy) * 0.5);
@@ -6248,7 +6359,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
             }
           });
           objs.forEach(function (o) {
-            if (!o.visible) return;
+            if (!isWorldVisible3D(o, objMapById3d)) return;
             if (activeStreamState3D) {
               var actSc = activeStreamState3D.objectActivity.get(o.id) || 'near';
               if (actSc === 'far' || actSc === 'unloaded') return;
@@ -6289,14 +6400,19 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
 
         var actorPush = playerWorld ? { x: playerWorld.x, y: playerWorld.y, z: playerWorld.z, radius: 0.75 } : null;
         activeSim.softBodySims.forEach(function (sbSim, id) {
-          stepSoftBody(sbSim, dt, function (wx, wz) { return groundHeightAt(objs, wx, wz); }, actorPush);
+          var sbOwner = objMapById3d.get(id);
+          var sbVis = sbOwner ? isWorldVisible3D(sbOwner, objMapById3d) : true;
           var nms = softBodyMeshes.get(id);
+          if (nms) nms.forEach(function (nm) { nm.visible = sbVis; });
+          if (!sbVis) return;
+          stepSoftBody(sbSim, dt, function (wx, wz) { return groundHeightAt(objs, wx, wz); }, actorPush);
           if (nms) nms.forEach(function (nm, ni) { var nd = sbSim.nodes[ni]; if (nd) nm.position.set(nd.x, nd.y, nd.z); });
         });
 
         // Seguir Spline 3D en objetos no-vehículo + Ondas Pooled + Estelas Ribbon detrás de botes y entidades
         objs.forEach(function (so) {
-          if (so.visible && so.source.followSplineId && !(so.source.vehicle && so.source.vehicle.enabled) && currentScene.splines3d) {
+          var soVis = isWorldVisible3D(so, objMapById3d);
+          if (soVis && so.source.followSplineId && !(so.source.vehicle && so.source.vehicle.enabled) && currentScene.splines3d) {
             var sp3 = currentScene.splines3d.find(function (sp) { return sp.id === so.source.followSplineId; });
             if (sp3 && sp3.points && sp3.points.length >= 2) {
               var ct = activeSim.splineProgress.get(so.id) || 0;
@@ -6307,12 +6423,12 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
               so.t3.ry = Math.atan2(spt.tx, spt.tz) / DEG2RAD;
             }
           }
-          if (so.visible && so.source.mesh3d && so.source.mesh3d.shape === 'water' && so.source.mesh3d.waterConfig) {
+          if (soVis && so.source.mesh3d && so.source.mesh3d.shape === 'water' && so.source.mesh3d.waterConfig) {
             var wc3 = so.source.mesh3d.waterConfig;
             var allowSet = wc3.interactingEntities && wc3.interactingEntities.length > 0 ? new Set(wc3.interactingEntities) : null;
             var entTargets = [];
             objs.forEach(function (ent) {
-              if (!ent.visible || ent.id === so.id || (ent.type !== 'mesh_3d' && !(ent.source.vehicle && ent.source.vehicle.enabled))) return;
+              if (!isWorldVisible3D(ent, objMapById3d) || ent.id === so.id || (ent.type !== 'mesh_3d' && !(ent.source.vehicle && ent.source.vehicle.enabled))) return;
               if (allowSet && !allowSet.has(ent.id)) return;
               var spdE = Math.hypot(ent.vx || 0, ent.vz || 0);
               if (!allowSet && spdE < 0.05 && !(ent.source.vehicle && ent.source.vehicle.vehicleKind === 'boat')) return;
@@ -6401,7 +6517,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         }
 
         objs.forEach(function (o) {
-          if (!o.visible) return;
+          if (!isWorldVisible3D(o, objMapById3d)) return;
           if (o.source.animStateMachine && o.source.animStateMachine.states && o.source.animStateMachine.states.length > 0) {
             var motionRef = o;
             if (Math.hypot(o.vx, o.vz) < 0.01 && o.source.parentId) {
@@ -6527,24 +6643,19 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
               pendingBoneSockets3D.splice(bsi, 1);
               continue;
             }
-            var isPGlb = pObjState.source.mesh3d && pObjState.source.mesh3d.shape === 'glb' && Boolean(pObjState.source.mesh3d.glbAssetId);
-            var pRoot = isPGlb ? loadedRoots3D.get(bs.parentId) : (loadedRoots3D.get(bs.parentId) || nodeMap3d.get(bs.parentId));
-            var cNode = meshBindings.get(bs.childId);
+            var pOuter = nodeMap3d.get(bs.parentId) || meshBindings.get(bs.parentId) || loadedRoots3D.get(bs.parentId);
+            var pSearch = loadedRoots3D.get(bs.parentId) || pOuter;
+            var cNode = nodeMap3d.get(bs.childId) || meshBindings.get(bs.childId);
             var bName = bs.obj.boneSocket && bs.obj.boneSocket.boneName;
             if (!bName) {
               pendingBoneSockets3D.splice(bsi, 1);
               continue;
             }
-            if (pRoot && cNode) {
-              var foundBone = findBoneObjectInRoot3D(pRoot, bName);
+            if (pOuter && pSearch && cNode) {
+              var foundBone = findBoneObjectInRoot3D(pSearch, bName);
               if (foundBone) {
-                foundBone.add(cNode);
-                var sck = bs.obj.boneSocket;
+                attachChildToBoneCompensated3D(pOuter, foundBone, cNode, bs.obj.transform3d || { sx: 1, sy: 1, sz: 1 }, bs.obj.boneSocket);
                 cNode.userData.boneAttached = true;
-                cNode.position.set(sck.offsetX || 0, sck.offsetY || 0, sck.offsetZ || 0);
-                cNode.rotation.set((sck.rotX || 0) * DEG2RAD, (sck.rotY || 0) * DEG2RAD, (sck.rotZ || 0) * DEG2RAD);
-                var bSc = resolveBoneSocketScale3D(bs.obj.transform3d || { sx: 1, sy: 1, sz: 1 }, sck);
-                cNode.scale.set(bSc.x, bSc.y, bSc.z);
                 pendingBoneSockets3D.splice(bsi, 1);
               }
             }
@@ -6553,9 +6664,18 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
 
         objs.forEach(function (o) {
           var mesh = meshBindings.get(o.id);
-          var vis = o.visible;
+          var vis = isWorldVisible3D(o, objMapById3d);
           if (vis && o.source && o.source.boneSocket && o.source.boneSocket.visibilityCondition) {
             vis = evaluateBoneSocketVisibility3D(o.source.boneSocket.visibilityCondition, variables, vis);
+          }
+          var lgtObj = lightBindings.get(o.id);
+          if (lgtObj) {
+            lgtObj.visible = vis;
+            if (vis && o.source.light3d) {
+              var lInt = Number(o.source.light3d.intensity);
+              if (Number.isFinite(lInt)) lgtObj.intensity = Math.max(0, lInt);
+              if (o.source.light3d.color) lgtObj.color.set(o.source.light3d.color);
+            }
           }
           if (mesh) {
             if (vis && activeStreamState3D) {
@@ -6985,8 +7105,23 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           }
         }
 
-        if (Math.abs(camera.fov - cs.fov) > 0.05) { camera.fov = cs.fov; camera.updateProjectionMatrix(); }
-        camera.position.set(cs.posX, cs.posY, cs.posZ);
+        var cPosX = Number.isFinite(cs.posX) ? cs.posX : 0;
+        var cPosY = Number.isFinite(cs.posY) ? cs.posY : 6;
+        var cPosZ = Number.isFinite(cs.posZ) ? cs.posZ : 12;
+        var cLookX = Number.isFinite(cs.lookAtX) ? cs.lookAtX : 0;
+        var cLookY = Number.isFinite(cs.lookAtY) ? cs.lookAtY : 1;
+        var cLookZ = Number.isFinite(cs.lookAtZ) ? cs.lookAtZ : 0;
+        var cFov = Number.isFinite(cs.fov) ? Math.max(15, Math.min(120, cs.fov)) : 55;
+        if (Math.hypot(cPosX - cLookX, cPosY - cLookY, cPosZ - cLookZ) < 1e-4) {
+          cPosZ += 0.25;
+          cPosY += 0.1;
+        }
+        cs.posX = cPosX; cs.posY = cPosY; cs.posZ = cPosZ;
+        cs.lookAtX = cLookX; cs.lookAtY = cLookY; cs.lookAtZ = cLookZ;
+        cs.fov = cFov;
+
+        if (Math.abs(camera.fov - cFov) > 0.05) { camera.fov = cFov; camera.updateProjectionMatrix(); }
+        camera.position.set(cPosX, cPosY, cPosZ);
         if (skyRef && skyRef.mesh && skyRef.mesh.visible) {
           skyRef.mesh.position.copy(camera.position);
         }
@@ -6996,7 +7131,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           camera.position.y += (Math.random() - 0.5) * activeSim.shakeIntensity;
           if (skyRef && skyRef.mesh && skyRef.mesh.visible) skyRef.mesh.position.copy(camera.position);
         }
-        camera.lookAt(cs.lookAtX, cs.lookAtY, cs.lookAtZ);
+        camera.lookAt(cLookX, cLookY, cLookZ);
         updateAudioListener3D(camera.position.x, camera.position.y, camera.position.z);
 
         // Barras de vida flotantes proyectadas en DOM

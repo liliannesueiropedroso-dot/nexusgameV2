@@ -2586,8 +2586,14 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         set scaleZ(_v) {},
         get opacity() { return obj.opacity; },
         set opacity(v) { if (Number.isFinite(v)) obj.opacity = v; },
-        get visible() { return obj.visible; },
-        set visible(v) { obj.visible = Boolean(v); },
+        get visible() { return isWorldVisible2D(obj, objMap); },
+        set visible(v) {
+          var nv = Boolean(v);
+          if (obj.visible !== nv) {
+            obj.visible = nv;
+            if (!nv && body) { body.vx = 0; body.vy = 0; }
+          }
+        },
         get isGrounded() { return Boolean(body && body.grounded); },
         get speed() { return body ? Math.hypot(body.vx, body.vy) : 0; },
         data: data,
@@ -2693,19 +2699,48 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       return {
         dt: dt,
         time: sim.elapsed,
-        findByName: function (name) {
-          var f = sim.scene.objects.find(function (o) { return o.visible && o.name === name; });
+        findByName: function (name, includeHidden) {
+          var incH = includeHidden !== undefined ? Boolean(includeHidden) : true;
+          var f = sim.scene.objects.find(function (o) { return (incH || isWorldVisible2D(o, objMap)) && o.name === name; });
           return f ? makeScriptHandle2D(f, sim, objMap, {}) : null;
         },
-        findById: function (id) {
+        findById: function (id, includeHidden) {
+          var incH = includeHidden !== undefined ? Boolean(includeHidden) : true;
           var f = objMap.get(id);
-          return f && f.visible ? makeScriptHandle2D(f, sim, objMap, {}) : null;
+          return f && (incH || isWorldVisible2D(f, objMap)) ? makeScriptHandle2D(f, sim, objMap, {}) : null;
         },
-        findByTag: function (tag) {
-          return sim.scene.objects.filter(function (o) { return o.visible && o.tags && o.tags.indexOf(tag) >= 0; }).map(function (o) { return makeScriptHandle2D(o, sim, objMap, {}); });
+        findByTag: function (tag, includeHidden) {
+          var incH = Boolean(includeHidden);
+          return sim.scene.objects.filter(function (o) { return (incH || isWorldVisible2D(o, objMap)) && o.tags && o.tags.indexOf(tag) >= 0; }).map(function (o) { return makeScriptHandle2D(o, sim, objMap, {}); });
         },
-        getAll: function () {
-          return sim.scene.objects.filter(function (o) { return o.visible; }).map(function (o) { return makeScriptHandle2D(o, sim, objMap, {}); });
+        getAll: function (includeHidden) {
+          var incH = Boolean(includeHidden);
+          return sim.scene.objects.filter(function (o) { return incH || isWorldVisible2D(o, objMap); }).map(function (o) { return makeScriptHandle2D(o, sim, objMap, {}); });
+        },
+        show: function (nameOrId) {
+          var f = objMap.get(nameOrId) || sim.scene.objects.find(function (o) { return o.name === nameOrId; });
+          if (!f) return null;
+          f.visible = true;
+          return makeScriptHandle2D(f, sim, objMap, {});
+        },
+        hide: function (nameOrId) {
+          var f = objMap.get(nameOrId) || sim.scene.objects.find(function (o) { return o.name === nameOrId; });
+          if (!f) return false;
+          f.visible = false;
+          var hb = sim.bodies.get(f.id);
+          if (hb) { hb.vx = 0; hb.vy = 0; }
+          return true;
+        },
+        setVisible: function (nameOrId, visible) {
+          var f = objMap.get(nameOrId) || sim.scene.objects.find(function (o) { return o.name === nameOrId; });
+          if (!f) return false;
+          var nv = Boolean(visible);
+          f.visible = nv;
+          if (!nv) {
+            var hb = sim.bodies.get(f.id);
+            if (hb) { hb.vx = 0; hb.vy = 0; }
+          }
+          return true;
         },
         spawnPrefab: function (nameOrId, x, y) {
           var sx = x !== undefined ? x : stageW * 0.5, sy = y !== undefined ? y : stageH * 0.5;
@@ -2733,7 +2768,14 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
           }
           return null;
         },
-        destroyById: function (id) { var f = objMap.get(id); if (f) f.visible = false; },
+        destroyById: function (id) {
+          var f = objMap.get(id);
+          if (f) {
+            f.visible = false;
+            var hb = sim.bodies.get(f.id);
+            if (hb) { hb.vx = 0; hb.vy = 0; }
+          }
+        },
         emitEvent: function (evn) { if (evn) sim.emittedEvents.push(evn); },
         log: function (m) { console.log('[NEXUS Script]', m); },
         vars: {
@@ -3518,10 +3560,15 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       });
     }
 
-    function collectSolids(sim, damageZones) {
+    function collectSolids(sim, damageZones, objMapArg) {
       var boxes = [];
+      var oMap = objMapArg;
+      if (!oMap) {
+        oMap = new Map();
+        sim.scene.objects.forEach(function (item) { oMap.set(item.id, item); });
+      }
       sim.scene.objects.forEach(function (obj) {
-        if (!obj.visible) return;
+        if (!isWorldVisible2D(obj, oMap)) return;
         var hasSolid = obj.components && obj.components.some(function (c) { return c.enabled && c.type === 'solid'; });
         var isStatic = obj.rigidbody && obj.rigidbody.bodyType === 'static';
         if (!hasSolid && !isStatic) return;
@@ -4669,7 +4716,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       var objMap = new Map();
       sim.scene.objects.forEach(function (o) { objMap.set(o.id, o); });
       var damageZones = [];
-      var solids = collectSolids(sim, damageZones);
+      var solids = collectSolids(sim, damageZones, objMap);
 
       if (sim.pendingWaits.length > 0) {
         var keep = [];
@@ -4685,7 +4732,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       sim.clickedObjectIds = [];
       clickedSet.forEach(function (cid) {
         var btn = objMap.get(cid);
-        if (btn && btn.visible && btn.type === 'ui_button' && btn.uiButton) {
+        if (btn && isWorldVisible2D(btn, objMap) && btn.type === 'ui_button' && btn.uiButton) {
           if (btn.uiButton.clickSoundAssetId) {
             playAudioAsset(btn.uiButton.clickSoundAssetId, btn.uiButton.clickSoundVolume !== undefined ? btn.uiButton.clickSoundVolume : 1, 1, 'ui', false);
           } else if (btn.uiButton.clickSoundPreset !== 'none') {
@@ -4702,7 +4749,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       });
 
       var players = sim.scene.objects.filter(function (o) {
-        return o.visible && o.components && o.components.some(function (c) {
+        return isWorldVisible2D(o, objMap) && o.components && o.components.some(function (c) {
           return c.enabled && (c.type === 'player_platformer' || c.type === 'player_topdown' || c.type === 'movement.platformer_pro' || c.type === 'movement.topdown_8dir' || c.type === 'movement.vehicle_drift');
         });
       });
@@ -4712,7 +4759,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       var jumpReleased = (!input.jump && sim.prevInput.jump) || (!input.up && sim.prevInput.up);
 
       sim.scene.objects.slice().forEach(function (obj) {
-        if (!obj.visible) return;
+        if (!isWorldVisible2D(obj, objMap)) return;
         applyObjectTweens(obj, dt, sim.tweenStates);
         if (obj.type === 'light_2d' && obj.light2d) {
           var lFl = (obj.components || []).find(function (c) { return c.enabled && c.type === 'lighting.flicker'; });
@@ -5001,22 +5048,25 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       if (sim.scriptTweens && sim.scriptTweens.length > 0) {
         var keepTw = [];
         sim.scriptTweens.forEach(function (tw) {
+          var twO = objMap.get(tw.targetId);
+          if (!twO) return;
+          if (!isWorldVisible2D(twO, objMap)) {
+            keepTw.push(tw);
+            return;
+          }
           tw.elapsed += dt;
           var r = Math.min(1, tw.elapsed / tw.duration);
           var ease = 1 - Math.pow(1 - r, 2);
-          var twO = objMap.get(tw.targetId);
-          if (twO) {
-            Object.keys(tw.to).forEach(function (pr) {
-              var sVal = tw.from[pr] !== undefined ? tw.from[pr] : tw.to[pr];
-              var val = sVal + (tw.to[pr] - sVal) * ease;
-              if (pr === 'x') twO.transform.x = val;
-              else if (pr === 'y') twO.transform.y = val;
-              else if (pr === 'rotation' || pr === 'rz') twO.transform.rotation = val;
-              else if (pr === 'scaleX') twO.transform.scaleX = val;
-              else if (pr === 'scaleY') twO.transform.scaleY = val;
-              else if (pr === 'opacity') twO.opacity = Math.max(0, Math.min(1, val));
-            });
-          }
+          Object.keys(tw.to).forEach(function (pr) {
+            var sVal = tw.from[pr] !== undefined ? tw.from[pr] : tw.to[pr];
+            var val = sVal + (tw.to[pr] - sVal) * ease;
+            if (pr === 'x') twO.transform.x = val;
+            else if (pr === 'y') twO.transform.y = val;
+            else if (pr === 'rotation' || pr === 'rz') twO.transform.rotation = val;
+            else if (pr === 'scaleX') twO.transform.scaleX = val;
+            else if (pr === 'scaleY') twO.transform.scaleY = val;
+            else if (pr === 'opacity') twO.opacity = Math.max(0, Math.min(1, val));
+          });
           if (r < 1) keepTw.push(tw);
         });
         sim.scriptTweens = keepTw;
@@ -5039,6 +5089,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       });
 
       sim.scene.objects.slice().forEach(function (obj) {
+        if (!isWorldVisible2D(obj, objMap)) return;
         (obj.scriptBindings || []).forEach(function (b) {
           if (!b.enabled) return;
           var bKey = 'obj:' + obj.id + ':' + b.id;
@@ -5053,7 +5104,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       });
 
       var nextScriptPairs = new Set();
-      var scObjs = sim.scene.objects.filter(function (o) { return o.visible && o.type !== 'ui_widget'; });
+      var scObjs = sim.scene.objects.filter(function (o) { return isWorldVisible2D(o, objMap) && o.type !== 'ui_widget'; });
       var hasColScripts = scObjs.some(function (o) {
         return (o.scriptBindings || []).some(function (b) {
           var ce = b.enabled && compiledScripts2D.get(b.scriptId);
@@ -5114,7 +5165,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       });
 
       sim.scene.objects.slice().forEach(function (obj) {
-        if (!obj.visible || !obj.scriptBindings) return;
+        if (!isWorldVisible2D(obj, objMap) || !obj.scriptBindings) return;
         obj.scriptBindings.forEach(function (b) {
           if (!b.enabled) return;
           var e = compiledScripts2D.get(b.scriptId);
@@ -5161,7 +5212,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       if (players.length > 0) {
         var pBoxes = players.map(getWorldColliders);
         sim.scene.objects.forEach(function (obj) {
-          if (!obj.visible || !obj.components || collisionHandled.has(obj.id)) return;
+          if (!isWorldVisible2D(obj, objMap) || !obj.components || collisionHandled.has(obj.id)) return;
           var col = obj.components.find(function (c) { return c.enabled && (c.type === 'collectible' || c.type === 'arcade.collectible_magnet_target'); });
           if (!col) return;
           var cb = getWorldColliders(obj);
@@ -5181,7 +5232,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       }
 
       sim.scene.objects.forEach(function (obj) {
-        if (!obj.visible) return;
+        if (!isWorldVisible2D(obj, objMap)) return;
         if (obj.type === 'sprite' && obj.sprite && obj.animStateMachine && obj.animStateMachine.states && obj.animStateMachine.states.length > 0) {
           var bodyF = sim.bodies.get(obj.id);
           if (bodyF) {

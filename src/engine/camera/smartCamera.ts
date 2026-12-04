@@ -5,6 +5,7 @@
  */
 
 import type { CameraVolume3D, SmartCameraConfig } from '../core/types';
+import { sanitizeCameraPose3D } from '../runtime/visibilityHibernation';
 
 export interface SmartCameraState {
   activeCameraId: string | null;
@@ -947,4 +948,15 @@ export function stepSmartCamera3D(
     state.lookAtZ = nextLookZ;
     state.fov = nextFov;
   }
+
+  const sanitized = sanitizeCameraPose3D(state);
+  state.posX = sanitized.posX;
+  state.posY = sanitized.posY;
+  state.posZ = sanitized.posZ;
+  state.lookAtX = sanitized.lookAtX;
+  state.lookAtY = sanitized.lookAtY;
+  state.lookAtZ = sanitized.lookAtZ;
+  state.fov = sanitized.fov;
+  if (!Number.isFinite(state.orbitYawDeg)) state.orbitYawDeg = 0;
+  if (!Number.isFinite(state.orbitPitchDeg)) state.orbitPitchDeg = -18;
 }

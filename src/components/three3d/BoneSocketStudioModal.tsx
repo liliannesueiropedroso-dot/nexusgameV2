@@ -7,6 +7,7 @@ import {
   ArrowLeftRight,
   Bone,
   Check,
+  Crosshair,
   Eye,
   EyeOff,
   Maximize2,
@@ -34,22 +35,30 @@ import { getDescendantIds } from '../../engine/core/sceneGraph';
 import type { PrefabDefinition, ProjectAssetMeta } from '../../project/models/project';
 import { buildModularGeometry } from '../../engine/three3d/geometryBuilders';
 import { loadModel3DFromBlob } from '../../engine/three3d/modelLoader';
-import { ResourceDisposer } from '../../engine/three3d/resourceDisposer';
+import { detectSoftwareWebGL, ResourceDisposer } from '../../engine/three3d/resourceDisposer';
 import {
   extractUnpackedNodeVisual,
   safeScaleComponent3D,
 } from '../../engine/three3d/glbSceneUnpacker';
 import {
+  attachChildToBoneCompensated,
   BONE_SOCKET_PRESETS,
+  detachFromBoneCompensator,
   findBoneObjectInRoot,
   matchBonePresetToNames,
   resolveBoneSocketScale,
 } from '../../engine/three3d/boneSocketUtils';
+import {
+  buildEquipmentTemplatePreviewGroup,
+  EQUIPMENT_TEMPLATES,
+  type EquipmentTemplateId,
+} from '../../engine/three3d/equipmentTemplates';
 
 export type BoneSocketSourceSpec =
   | { kind: 'scene_object'; objectId: string }
   | { kind: 'asset_model'; assetId: string }
   | { kind: 'prefab'; prefabId: string }
+  | { kind: 'equipment_template'; templateId: EquipmentTemplateId }
   | {
       kind: 'modular_shape';
       shape: 'box' | 'cylinder' | 'sphere';
@@ -154,6 +163,8 @@ function serializeSpecKey(spec: BoneSocketSourceSpec): string {
       return `asset:${spec.assetId}`;
     case 'prefab':
       return `prefab:${spec.prefabId}`;
+    case 'equipment_template':
+      return `tpl:${spec.templateId}`;
     case 'modular_shape':
       return `mod:${spec.shape}:${spec.isSword ? 'sword' : 'std'}`;
   }
@@ -184,13 +195,11 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
     [targetObject.id, scene.objects]
   );
 
-  // Objetos de escena excluyendo el propio target y su subárbol
   const forbiddenIds = useMemo(
     () => new Set<string>([targetObject.id, ...getDescendantIds(scene.objects, targetObject.id)]),
     [scene.objects, targetObject.id]
   );
 
-  // Candidatos a personaje / esqueleto padre en la escena (incluyendo contenedores GLB desplegados recursivamente)
   const characterCandidates = useMemo(() => {
     return scene.objects.filter((o) => {
       if (forbiddenIds.has(o.id)) return false;
@@ -199,7 +208,6 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
     });
   }, [scene.objects, forbiddenIds]);
 
-  // Candidatos a objeto/arma para anclar cuando el objeto seleccionado es el personaje
   const attachableSceneCandidates = useMemo(() => {
     return scene.objects.filter((o) => {
       if (forbiddenIds.has(o.id)) return false;
@@ -221,7 +229,6 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
     defaultMode
   );
 
-  // Fuente del personaje padre cuando studioMode === 'attach_this_to_parent'
   const initialParentSpec = useMemo<BoneSocketSourceSpec>(() => {
     if (
       targetObject.boneSocket?.parentObjectId &&
@@ -244,7 +251,6 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
     return { kind: 'scene_object', objectId: '' };
   }, [characterCandidates, model3dAssets, skeletonPrefabs, targetObject.boneSocket, targetObject.parentId]);
 
-  // Fuente del objeto/arma hijo cuando studioMode === 'attach_to_this'
   const initialChildSpec = useMemo<BoneSocketSourceSpec>(() => {
     const existingBound = scene.objects.find(
       (o) =>
@@ -255,6 +261,9 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
     if (existingBound) {
       return { kind: 'scene_object', objectId: existingBound.id };
     }
+    if (prefabs[0]) {
+      return { kind: 'prefab', prefabId: prefabs[0].id };
+    }
     const nonGlbProp = attachableSceneCandidates.find((o) => o.mesh3d?.shape !== 'glb');
     if (nonGlbProp) {
       return { kind: 'scene_object', objectId: nonGlbProp.id };
@@ -263,13 +272,10 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
     if (anotherAsset) {
       return { kind: 'asset_model', assetId: anotherAsset.id };
     }
-    if (prefabs[0]) {
-      return { kind: 'prefab', prefabId: prefabs[0].id };
-    }
     if (attachableSceneCandidates[0]) {
       return { kind: 'scene_object', objectId: attachableSceneCandidates[0].id };
     }
-    return { kind: 'modular_shape', shape: 'box', label: 'Espada Modular', isSword: true };
+    return { kind: 'equipment_template', templateId: 'sword' };
   }, [
     attachableSceneCandidates,
     forbiddenIds,
@@ -348,6 +354,18 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
         setCondOp(childObj.boneSocket.visibilityCondition?.operator ?? '==');
         setCondVal(String(childObj.boneSocket.visibilityCondition?.value ?? 'true'));
       }
+    } else if (defaultMode === 'attach_this_to_parent') {
+      setSlotPreset(targetObject.boneSocket?.slotPreset ?? 'custom');
+      setBoneName(targetObject.boneSocket?.boneName ?? '');
+      setOffsetX(targetObject.boneSocket?.offsetX ?? 0);
+      setOffsetY(targetObject.boneSocket?.offsetY ?? 0);
+      setOffsetZ(targetObject.boneSocket?.offsetZ ?? 0);
+      setRotX(targetObject.boneSocket?.rotX ?? 0);
+      setRotY(targetObject.boneSocket?.rotY ?? 0);
+      setRotZ(targetObject.boneSocket?.rotZ ?? 0);
+      setScaleX(targetObject.boneSocket?.scaleX ?? 1);
+      setScaleY(targetObject.boneSocket?.scaleY ?? 1);
+      setScaleZ(targetObject.boneSocket?.scaleZ ?? 1);
     }
   }, [open]);
 
@@ -414,6 +432,14 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
     childBaseScale,
     parentIdForLog:
       activeParentSpec.kind === 'scene_object' ? activeParentSpec.objectId : 'preview_parent',
+    sceneObjects: scene.objects,
+    assets,
+    assetBlobs,
+    prefabs,
+    activeParentSpec,
+    activeChildSpec,
+    parentModelInfo,
+    studioMode,
   });
   stateRef.current = {
     boneName,
@@ -433,20 +459,34 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
     childBaseScale,
     parentIdForLog:
       activeParentSpec.kind === 'scene_object' ? activeParentSpec.objectId : 'preview_parent',
+    sceneObjects: scene.objects,
+    assets,
+    assetBlobs,
+    prefabs,
+    activeParentSpec,
+    activeChildSpec,
+    parentModelInfo,
+    studioMode,
   };
 
   const reattachBoneRef = useRef<((nextBone: string) => void) | null>(null);
   const syncTransformRef = useRef<(() => void) | null>(null);
   const setGizmoModeRef = useRef<((m: 'translate' | 'rotate' | 'scale') => void) | null>(null);
   const setAnimRef = useRef<((clip: string, play: boolean) => void) | null>(null);
+  const loadParentRef = useRef<(() => Promise<void>) | null>(null);
+  const loadChildRef = useRef<(() => Promise<void>) | null>(null);
+  const focusBoneRef = useRef<(() => void) | null>(null);
+  const focusCharacterRef = useRef<(() => void) | null>(null);
 
-  // Montar visor 3D interactivo
+  // Efecto 1: Montar visor 3D WebGL UNA sola vez mientras el modal esté abierto
   useEffect(() => {
     if (!open) return;
     const host = hostRef.current;
     if (!host) return;
 
-    const disposer = new ResourceDisposer();
+    const stageDisposer = new ResourceDisposer();
+    let parentDisposer: ResourceDisposer | null = null;
+    let childDisposer: ResourceDisposer | null = null;
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
@@ -460,16 +500,15 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
     }
     setWebglError(false);
 
-    const gl = renderer.getContext();
-    const dbg = gl?.getExtension('WEBGL_debug_renderer_info');
-    const glName = dbg && gl ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
-    const isSoftware = /swiftshader|llvmpipe|mesa|software/i.test(glName);
+    const isSoftware = detectSoftwareWebGL(renderer);
+    let lastW = Math.max(320, Math.round(host.clientWidth));
+    let lastH = Math.max(280, Math.round(host.clientHeight));
 
     renderer.setPixelRatio(isSoftware ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
-    renderer.setSize(Math.max(320, host.clientWidth), Math.max(280, host.clientHeight));
+    renderer.setSize(lastW, lastH);
 
     host.innerHTML = '';
     host.appendChild(renderer.domElement);
@@ -486,18 +525,14 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
     threeScene.environment = envTarget.texture;
     roomEnv.dispose();
 
-    const camera = new THREE.PerspectiveCamera(
-      42,
-      Math.max(1, host.clientWidth) / Math.max(1, host.clientHeight),
-      0.04,
-      150
-    );
+    const camera = new THREE.PerspectiveCamera(42, lastW / lastH, 0.03, 180);
     camera.position.set(1.5, 1.4, 2.2);
 
     const orbit = new OrbitControls(camera, renderer.domElement);
     orbit.enableDamping = true;
     orbit.dampingFactor = 0.08;
-    orbit.minDistance = 0.1;
+    orbit.minDistance = 0.08;
+    orbit.maxDistance = 40;
     orbit.target.set(0, 0.6, 0);
 
     const gizmo = new TransformControls(camera, renderer.domElement);
@@ -507,11 +542,11 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
     const gizmoHelper = gizmo.getHelper();
     threeScene.add(gizmoHelper);
 
-    threeScene.add(new THREE.HemisphereLight('#bae6fd', '#1e293b', 1.15));
-    const keyLight = new THREE.DirectionalLight('#fff7ed', 2.0);
+    threeScene.add(new THREE.HemisphereLight('#bae6fd', '#1e293b', 1.2));
+    const keyLight = new THREE.DirectionalLight('#fff7ed', 2.05);
     keyLight.position.set(4, 7, 5);
     threeScene.add(keyLight);
-    const rimLight = new THREE.DirectionalLight('#38bdf8', 0.9);
+    const rimLight = new THREE.DirectionalLight('#38bdf8', 0.95);
     rimLight.position.set(-5, 3, -4);
     threeScene.add(rimLight);
 
@@ -521,11 +556,14 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
     const stageRoot = new THREE.Group();
     threeScene.add(stageRoot);
 
+    const charWrapper = new THREE.Group();
+    stageRoot.add(charWrapper);
+
     const boneMarkersGroup = new THREE.Group();
     threeScene.add(boneMarkersGroup);
 
-    const markerGeo = disposer.trackGeometry(new THREE.SphereGeometry(0.026, 12, 10));
-    const markerDefaultMat = disposer.trackMaterial(
+    const markerGeo = stageDisposer.trackGeometry(new THREE.SphereGeometry(0.024, 12, 10));
+    const markerDefaultMat = stageDisposer.trackMaterial(
       new THREE.MeshBasicMaterial({
         color: '#f59e0b',
         depthTest: false,
@@ -533,11 +571,19 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
         opacity: 0.85,
       })
     );
-    const markerActiveMat = disposer.trackMaterial(
+    const markerActiveMat = stageDisposer.trackMaterial(
       new THREE.MeshBasicMaterial({ color: '#22d3ee', depthTest: false })
     );
 
+    // Cruz de referencia en origen del objeto equipado para localizarlo siempre al instante
+    const originAxisGeo = stageDisposer.trackGeometry(new THREE.SphereGeometry(0.018, 8, 6));
+    const originAxisMat = stageDisposer.trackMaterial(
+      new THREE.MeshBasicMaterial({ color: '#38bdf8', depthTest: false })
+    );
+
     let disposed = false;
+    let parentSeq = 0;
+    let childSeq = 0;
     let charRoot: THREE.Object3D | null = null;
     let skelHelper: THREE.SkeletonHelper | null = null;
     let mixer: THREE.AnimationMixer | null = null;
@@ -545,9 +591,36 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
     const actionMap = new Map<string, THREE.AnimationAction>();
     const boneMarkerPairs: Array<{ bone: THREE.Object3D; marker: THREE.Mesh }> = [];
     const itemHolder = new THREE.Group();
+    itemHolder.name = '__studioItemHolder__';
+    stageRoot.add(itemHolder);
 
     const syncItemHolderTransform = () => {
       const s = stateRef.current;
+      if (charRoot && itemHolder.parent?.userData?.isBoneRigCompensator) {
+        const boneObj = s.boneName ? findBoneObjectInRoot(charRoot, s.boneName) : null;
+        if (boneObj) {
+          attachChildToBoneCompensated(
+            charWrapper,
+            boneObj,
+            itemHolder,
+            s.childBaseScale,
+            {
+              parentObjectId: s.parentIdForLog,
+              boneName: s.boneName,
+              offsetX: s.offsetX,
+              offsetY: s.offsetY,
+              offsetZ: s.offsetZ,
+              rotX: s.rotX,
+              rotY: s.rotY,
+              rotZ: s.rotZ,
+              scaleX: s.scaleX,
+              scaleY: s.scaleY,
+              scaleZ: s.scaleZ,
+            }
+          );
+          return;
+        }
+      }
       itemHolder.position.set(s.offsetX, s.offsetY, s.offsetZ);
       itemHolder.rotation.set(
         THREE.MathUtils.degToRad(s.rotX),
@@ -575,17 +648,41 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
     };
 
     const attachItemToBone = (nextBoneName: string) => {
+      const s = stateRef.current;
+      detachFromBoneCompensator(itemHolder);
+
       if (!charRoot) {
         stageRoot.add(itemHolder);
+        syncItemHolderTransform();
+        gizmo.attach(itemHolder);
         return;
       }
+
       const boneObj = nextBoneName ? findBoneObjectInRoot(charRoot, nextBoneName) : null;
       if (boneObj) {
-        boneObj.add(itemHolder);
+        attachChildToBoneCompensated(
+          charWrapper,
+          boneObj,
+          itemHolder,
+          s.childBaseScale,
+          {
+            parentObjectId: s.parentIdForLog,
+            boneName: nextBoneName,
+            offsetX: s.offsetX,
+            offsetY: s.offsetY,
+            offsetZ: s.offsetZ,
+            rotX: s.rotX,
+            rotY: s.rotY,
+            rotZ: s.rotZ,
+            scaleX: s.scaleX,
+            scaleY: s.scaleY,
+            scaleZ: s.scaleZ,
+          }
+        );
       } else {
-        charRoot.add(itemHolder);
+        charWrapper.add(itemHolder);
+        syncItemHolderTransform();
       }
-      syncItemHolderTransform();
       gizmo.attach(itemHolder);
       boneMarkerPairs.forEach(({ bone, marker }) => {
         const isAct = bone === boneObj || (Boolean(nextBoneName) && bone.name === nextBoneName);
@@ -594,8 +691,58 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
       });
     };
 
+    let userAdjustedCamera = false;
+    orbit.addEventListener('start', () => {
+      userAdjustedCamera = true;
+    });
+
+    const frameCameraOnCharacter = (includeAttachments = true) => {
+      stageRoot.updateMatrixWorld(true);
+      const targetGroup = includeAttachments ? stageRoot : charWrapper;
+      const worldBb = new THREE.Box3().setFromObject(targetGroup);
+      const center = new THREE.Vector3(0, 0.75, 0);
+      const size = new THREE.Vector3(1, 1.5, 1);
+      if (!worldBb.isEmpty()) {
+        worldBb.getCenter(center);
+        worldBb.getSize(size);
+      }
+      const fovRad = THREE.MathUtils.degToRad(camera.fov);
+      const fitHeightDist = (size.y * 0.65) / Math.max(0.2, Math.tan(fovRad / 2));
+      const fitWidthDist = (Math.max(size.x, size.z) * 0.75) / Math.max(0.2, Math.tan(fovRad / 2));
+      const radius = Math.max(1.2, fitHeightDist, fitWidthDist, size.length() * 0.78);
+      orbit.target.copy(center);
+      camera.position.set(
+        center.x + radius * 0.68,
+        center.y + radius * 0.28,
+        center.z + radius * 0.85
+      );
+      orbit.update();
+    };
+
+    const frameCameraOnActiveBone = () => {
+      const s = stateRef.current;
+      const boneObj =
+        charRoot && s.boneName ? findBoneObjectInRoot(charRoot, s.boneName) : null;
+      const targetPt = new THREE.Vector3(0, 0.7, 0);
+      if (boneObj) {
+        boneObj.updateMatrixWorld(true);
+        boneObj.getWorldPosition(targetPt);
+      } else {
+        itemHolder.updateMatrixWorld(true);
+        itemHolder.getWorldPosition(targetPt);
+      }
+      const dir = camera.position.clone().sub(orbit.target);
+      if (dir.lengthSq() < 1e-4) dir.set(0.6, 0.35, 0.85);
+      dir.normalize();
+      orbit.target.copy(targetPt);
+      camera.position.copy(targetPt).addScaledVector(dir, 0.72);
+      orbit.update();
+    };
+
     reattachBoneRef.current = attachItemToBone;
     syncTransformRef.current = syncItemHolderTransform;
+    focusBoneRef.current = frameCameraOnActiveBone;
+    focusCharacterRef.current = frameCameraOnCharacter;
     setGizmoModeRef.current = (m) => {
       gizmo.setMode(m);
     };
@@ -636,25 +783,26 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
     gizmo.addEventListener('dragging-changed', onDraggingChanged);
     gizmo.addEventListener('objectChange', onGizmoChange);
 
-    // Construir vista previa de un GameObjectData (arma/accesorio/pieza) dentro de itemHolder
-    const buildVisualFromGameObject = async (gObj: GameObjectData, pool: GameObjectData[]) => {
-      let m3 = gObj.mesh3d;
-      if (!m3 && gObj.type === 'container') {
-        const desc = new Set(getDescendantIds(pool, gObj.id));
-        const firstMesh = pool.find((d) => desc.has(d.id) && Boolean(d.mesh3d));
-        m3 = firstMesh?.mesh3d;
-      }
-      if (m3?.shape === 'glb' && m3.glbAssetId) {
-        const blob = assetBlobs.get(m3.glbAssetId);
-        const assetMeta = assets.find((a) => a.id === m3.glbAssetId);
+    // Construye un único nodo visual (GLB o malla modular) para pieza/arma
+    const buildSingleNodeVisual = async (
+      gObj: GameObjectData,
+      localDisposer: ResourceDisposer,
+      seqGuard: () => boolean
+    ): Promise<THREE.Object3D | null> => {
+      const m3 = gObj.mesh3d;
+      if (!m3) return null;
+
+      if (m3.shape === 'glb' && m3.glbAssetId) {
+        const blob = stateRef.current.assetBlobs.get(m3.glbAssetId);
+        const assetMeta = stateRef.current.assets.find((a) => a.id === m3.glbAssetId);
         if (blob) {
           try {
             const loaded = await loadModel3DFromBlob(blob, assetMeta?.format ?? assetMeta?.name, {
               normalizeSize: m3.glbNodePath ? false : 1.0,
             });
-            if (disposed) {
-              disposer.trackObject3D(loaded.root);
-              return;
+            if (seqGuard()) {
+              localDisposer.trackObject3D(loaded.root);
+              return null;
             }
             if (m3.glbNodePath) {
               const isolated = extractUnpackedNodeVisual(
@@ -663,151 +811,337 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
                 gObj.opacity ?? 1,
                 {},
                 isSoftware,
-                disposer
+                localDisposer
               );
-              disposer.trackObject3D(loaded.root);
+              localDisposer.trackObject3D(loaded.root);
               if (isolated) {
-                disposer.trackObject3D(isolated);
-                itemHolder.add(isolated);
-                return;
+                localDisposer.trackObject3D(isolated);
+                return isolated;
               }
             }
-            disposer.trackObject3D(loaded.root);
-            itemHolder.add(loaded.root);
-            return;
+            localDisposer.trackObject3D(loaded.root);
+            return loaded.root;
           } catch {
-            // Fallback geométrico abajo
+            // fallback modular
           }
         }
       }
-      const geom = buildModularGeometry(
-        m3 ?? {
-          shape: 'box',
-          color: '#38bdf8',
-          metalness: 0.3,
-          roughness: 0.4,
-          castShadow: true,
-          receiveShadow: true,
-        }
-      );
-      disposer.trackGeometry(geom);
-      const mat = disposer.trackMaterial(
+
+      const geom = localDisposer.trackGeometry(buildModularGeometry(m3));
+      const mat = localDisposer.trackMaterial(
         new THREE.MeshStandardMaterial({
-          color: m3?.color ?? '#38bdf8',
-          metalness: m3?.metalness ?? 0.35,
-          roughness: m3?.roughness ?? 0.45,
+          color: m3.color || '#38bdf8',
+          metalness: m3.metalness ?? 0.35,
+          roughness: m3.roughness ?? 0.45,
+          emissive: new THREE.Color(m3.emissive ?? '#000000'),
+          emissiveIntensity: m3.emissiveIntensity ?? 0,
+          transparent: (gObj.opacity ?? 1) < 1,
+          opacity: gObj.opacity ?? 1,
         })
       );
-      const mesh = new THREE.Mesh(geom, mat);
-      if (!m3) mesh.scale.set(0.15, 0.65, 0.15);
-      itemHolder.add(mesh);
+      if (m3.textureAssetId) {
+        const texBlob = stateRef.current.assetBlobs.get(m3.textureAssetId);
+        if (texBlob) {
+          const url = URL.createObjectURL(texBlob);
+          const loader = new THREE.TextureLoader();
+          loader.load(
+            url,
+            (tex) => {
+              URL.revokeObjectURL(url);
+              if (seqGuard()) {
+                tex.dispose();
+                return;
+              }
+              tex.colorSpace = THREE.SRGBColorSpace;
+              tex.wrapS = THREE.RepeatWrapping;
+              tex.wrapT = THREE.RepeatWrapping;
+              localDisposer.trackTexture(tex);
+              mat.map = tex;
+              mat.color.set('#ffffff');
+              mat.needsUpdate = true;
+            },
+            undefined,
+            () => URL.revokeObjectURL(url)
+          );
+        }
+      }
+      return new THREE.Mesh(geom, mat);
     };
 
-    const buildAttachmentVisual = async () => {
-      if (activeChildSpec.kind === 'scene_object') {
-        const obj = scene.objects.find((o) => o.id === activeChildSpec.objectId);
-        if (obj) {
-          await buildVisualFromGameObject(obj, scene.objects);
-          return;
+    // Construye la jerarquía multi-pieza completa de un GameObject o Prefab (contenedores + todas sus piezas hijas)
+    const buildVisualHierarchyFromObjects = async (
+      rootObj: GameObjectData,
+      pool: GameObjectData[],
+      localDisposer: ResourceDisposer,
+      seqGuard: () => boolean,
+      adoptOrphans: boolean
+    ): Promise<{ group: THREE.Group; partCount: number }> => {
+      const rootVisual = new THREE.Group();
+      rootVisual.name = rootObj.name || 'AttachmentRoot';
+      const poolIds = new Set(pool.map((o) => o.id));
+      const visited = new Set<string>();
+      let partCount = 0;
+
+      const mountSubtree = async (
+        cur: GameObjectData,
+        parentGroup: THREE.Group,
+        isRootNode: boolean
+      ) => {
+        if (visited.has(cur.id) || seqGuard()) return;
+        visited.add(cur.id);
+
+        let nodeContainer: THREE.Group;
+        if (isRootNode) {
+          // La escala de rootObj ya la aplica itemHolder via childBaseScale; su posición/rotación vienen del socket.
+          nodeContainer = parentGroup;
+        } else {
+          nodeContainer = new THREE.Group();
+          nodeContainer.name = cur.name;
+          const t = cur.transform3d ?? { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, sx: 1, sy: 1, sz: 1 };
+          nodeContainer.position.set(t.x ?? 0, t.y ?? 0, t.z ?? 0);
+          nodeContainer.rotation.set(
+            THREE.MathUtils.degToRad(t.rx ?? 0),
+            THREE.MathUtils.degToRad(t.ry ?? 0),
+            THREE.MathUtils.degToRad(t.rz ?? 0)
+          );
+          nodeContainer.scale.set(
+            safeScaleComponent3D(t.sx ?? 1),
+            safeScaleComponent3D(t.sy ?? 1),
+            safeScaleComponent3D(t.sz ?? 1)
+          );
+          parentGroup.add(nodeContainer);
         }
-      } else if (activeChildSpec.kind === 'asset_model') {
-        const blob = assetBlobs.get(activeChildSpec.assetId);
-        const assetMeta = assets.find((a) => a.id === activeChildSpec.assetId);
+
+        if (cur.mesh3d) {
+          const vis = await buildSingleNodeVisual(cur, localDisposer, seqGuard);
+          if (seqGuard()) return;
+          if (vis) {
+            nodeContainer.add(vis);
+            partCount++;
+          }
+        }
+
+        const directChildren = pool.filter(
+          (cand) =>
+            !visited.has(cand.id) &&
+            (cand.parentId === cur.id ||
+              (adoptOrphans &&
+                isRootNode &&
+                cand.id !== rootObj.id &&
+                (!cand.parentId || !poolIds.has(cand.parentId))))
+        );
+        for (const ch of directChildren) {
+          await mountSubtree(ch, nodeContainer, false);
+          if (seqGuard()) return;
+        }
+      };
+
+      await mountSubtree(rootObj, rootVisual, true);
+      if (partCount === 0 && !seqGuard()) {
+        // Respaldo visible si es un contenedor vacío sin mallas hijas aún
+        const phGeo = localDisposer.trackGeometry(new THREE.BoxGeometry(0.18, 0.65, 0.18));
+        const phMat = localDisposer.trackMaterial(
+          new THREE.MeshStandardMaterial({ color: '#38bdf8', metalness: 0.35, roughness: 0.45 })
+        );
+        rootVisual.add(new THREE.Mesh(phGeo, phMat));
+      }
+      return { group: rootVisual, partCount };
+    };
+
+    const loadChildAttachment = async () => {
+      const seq = ++childSeq;
+      const isStale = () => disposed || seq !== childSeq;
+
+      const prevChildDisposer = childDisposer;
+      const nextChildDisposer = new ResourceDisposer();
+      childDisposer = nextChildDisposer;
+
+      while (itemHolder.children.length > 0) {
+        itemHolder.remove(itemHolder.children[0]);
+      }
+      prevChildDisposer?.disposeAll();
+
+      const s = stateRef.current;
+      const spec = s.activeChildSpec;
+      let builtGroup: THREE.Group | null = null;
+      let infoLabel = '';
+
+      if (spec.kind === 'equipment_template') {
+        builtGroup = buildEquipmentTemplatePreviewGroup(spec.templateId, nextChildDisposer);
+        const tpl = EQUIPMENT_TEMPLATES.find((t) => t.id === spec.templateId);
+        infoLabel = tpl ? `${tpl.name} (${tpl.parts.length} piezas)` : 'Plantilla equipada';
+      } else if (spec.kind === 'scene_object') {
+        const gObj = s.sceneObjects.find((o) => o.id === spec.objectId);
+        if (gObj) {
+          const res = await buildVisualHierarchyFromObjects(
+            gObj,
+            s.sceneObjects,
+            nextChildDisposer,
+            isStale,
+            false
+          );
+          if (isStale()) {
+            nextChildDisposer.disposeAll();
+            return;
+          }
+          builtGroup = res.group;
+          infoLabel = `${gObj.name} (${Math.max(1, res.partCount)} pieza${res.partCount === 1 ? '' : 's'})`;
+        }
+      } else if (spec.kind === 'prefab') {
+        const pf = s.prefabs.find((p) => p.id === spec.prefabId);
+        if (pf && pf.objects.length > 0) {
+          const root = pf.objects.find((o) => o.id === pf.rootObjectId) ?? pf.objects[0];
+          const res = await buildVisualHierarchyFromObjects(
+            root,
+            pf.objects,
+            nextChildDisposer,
+            isStale,
+            true
+          );
+          if (isStale()) {
+            nextChildDisposer.disposeAll();
+            return;
+          }
+          builtGroup = res.group;
+          infoLabel = `Prefab "${pf.name}" (${Math.max(1, res.partCount)} pieza${res.partCount === 1 ? '' : 's'})`;
+        }
+      } else if (spec.kind === 'asset_model') {
+        const blob = s.assetBlobs.get(spec.assetId);
+        const assetMeta = s.assets.find((a) => a.id === spec.assetId);
         if (blob) {
           try {
             const loaded = await loadModel3DFromBlob(blob, assetMeta?.format ?? assetMeta?.name, {
               normalizeSize: 1.0,
             });
-            disposer.trackObject3D(loaded.root);
-            if (!disposed) itemHolder.add(loaded.root);
-            return;
+            if (isStale()) {
+              nextChildDisposer.trackObject3D(loaded.root);
+              nextChildDisposer.disposeAll();
+              return;
+            }
+            nextChildDisposer.trackObject3D(loaded.root);
+            const wrap = new THREE.Group();
+            wrap.add(loaded.root);
+            builtGroup = wrap;
+            infoLabel = assetMeta?.name || 'Modelo 3D';
           } catch {
-            // Fallback
+            // Fallback debajo
           }
         }
-      } else if (activeChildSpec.kind === 'prefab') {
-        const pf = prefabs.find((p) => p.id === activeChildSpec.prefabId);
-        if (pf && pf.objects.length > 0) {
-          const root = pf.objects.find((o) => o.id === pf.rootObjectId) ?? pf.objects[0];
-          await buildVisualFromGameObject(root, pf.objects);
-          return;
-        }
-      } else if (activeChildSpec.kind === 'modular_shape' && activeChildSpec.isSword) {
-        const bladeGeo = disposer.trackGeometry(new THREE.BoxGeometry(0.05, 0.68, 0.02));
-        const bladeMat = disposer.trackMaterial(
-          new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.88, roughness: 0.22 })
+      } else if (spec.kind === 'modular_shape' && spec.isSword) {
+        builtGroup = buildEquipmentTemplatePreviewGroup('sword', nextChildDisposer);
+        infoLabel = 'Espada Modular';
+      } else if (spec.kind === 'modular_shape') {
+        const geom = nextChildDisposer.trackGeometry(
+          buildModularGeometry({
+            shape: spec.shape,
+            color: '#38bdf8',
+            metalness: 0.45,
+            roughness: 0.35,
+            castShadow: true,
+            receiveShadow: true,
+          })
         );
-        const blade = new THREE.Mesh(bladeGeo, bladeMat);
-        blade.position.y = 0.34;
-        const guardGeo = disposer.trackGeometry(new THREE.BoxGeometry(0.22, 0.035, 0.045));
-        const guardMat = disposer.trackMaterial(
-          new THREE.MeshStandardMaterial({ color: '#f59e0b', metalness: 0.82, roughness: 0.3 })
+        const mat = nextChildDisposer.trackMaterial(
+          new THREE.MeshStandardMaterial({ color: '#38bdf8', metalness: 0.45, roughness: 0.35 })
         );
-        const guard = new THREE.Mesh(guardGeo, guardMat);
-        guard.position.y = 0.02;
-        const gripGeo = disposer.trackGeometry(new THREE.CylinderGeometry(0.018, 0.02, 0.16, 10));
-        const gripMat = disposer.trackMaterial(
-          new THREE.MeshStandardMaterial({ color: '#451a03', metalness: 0.1, roughness: 0.8 })
-        );
-        const grip = new THREE.Mesh(gripGeo, gripMat);
-        grip.position.y = -0.08;
-        itemHolder.add(blade, guard, grip);
+        const m = new THREE.Mesh(geom, mat);
+        m.scale.setScalar(0.25);
+        builtGroup = new THREE.Group();
+        builtGroup.add(m);
+        infoLabel = spec.label;
+      }
+
+      if (isStale()) {
+        nextChildDisposer.disposeAll();
         return;
       }
 
-      const shape = activeChildSpec.kind === 'modular_shape' ? activeChildSpec.shape : 'box';
-      const geom = disposer.trackGeometry(
-        buildModularGeometry({
-          shape,
-          color: '#38bdf8',
-          metalness: 0.45,
-          roughness: 0.35,
-          castShadow: true,
-          receiveShadow: true,
-        })
-      );
-      const mat = disposer.trackMaterial(
-        new THREE.MeshStandardMaterial({ color: '#38bdf8', metalness: 0.45, roughness: 0.35 })
-      );
-      const fallbackMesh = new THREE.Mesh(geom, mat);
-      fallbackMesh.scale.setScalar(0.25);
-      itemHolder.add(fallbackMesh);
+      if (!builtGroup) {
+        const geom = nextChildDisposer.trackGeometry(new THREE.BoxGeometry(0.18, 0.5, 0.18));
+        const mat = nextChildDisposer.trackMaterial(
+          new THREE.MeshStandardMaterial({ color: '#f59e0b', metalness: 0.3, roughness: 0.5 })
+        );
+        builtGroup = new THREE.Group();
+        builtGroup.add(new THREE.Mesh(geom, mat));
+        infoLabel = 'Accesorio de respaldo';
+      }
+
+      // Marcador mínimo de pivote de anclaje
+      const pivotDot = new THREE.Mesh(originAxisGeo, originAxisMat);
+      itemHolder.add(builtGroup, pivotDot);
+      attachItemToBone(stateRef.current.boneName);
+      if (!userAdjustedCamera && charRoot) {
+        frameCameraOnCharacter(true);
+      }
+      if (infoLabel) {
+        setStatusMsg(`Equipado: ${infoLabel}. Arrastra el gizmo (W/E/S) o elige un hueso.`);
+      }
     };
 
-    // Cargar personaje + huesos
     const loadCharacter = async () => {
-      setStatusMsg('Cargando esqueleto del personaje...');
-      await buildAttachmentVisual();
+      const seq = ++parentSeq;
+      const isStale = () => disposed || seq !== parentSeq;
 
-      if (!parentModelInfo) {
+      const prevParentDisposer = parentDisposer;
+      const nextParentDisposer = new ResourceDisposer();
+      parentDisposer = nextParentDisposer;
+
+      detachFromBoneCompensator(itemHolder);
+      stageRoot.add(itemHolder);
+      if (skelHelper) {
+        threeScene.remove(skelHelper);
+        skelHelper.dispose();
+        skelHelper = null;
+      }
+      if (mixer) {
+        mixer.stopAllAction();
+        mixer = null;
+      }
+      currentAction = null;
+      actionMap.clear();
+      boneMarkersGroup.clear();
+      boneMarkerPairs.length = 0;
+      charWrapper.clear();
+      charWrapper.position.set(0, 0, 0);
+      charWrapper.rotation.set(0, 0, 0);
+      charWrapper.scale.set(1, 1, 1);
+      charRoot = null;
+      prevParentDisposer?.disposeAll();
+
+      const info = stateRef.current.parentModelInfo;
+      if (!info) {
         setStatusMsg(
-          studioMode === 'attach_to_this'
+          stateRef.current.studioMode === 'attach_to_this'
             ? 'Este objeto no tiene esqueleto GLB/FBX. Cambia al modo "Anclar ESTE objeto a otro".'
             : 'Selecciona un personaje en escena, un modelo 3D de la librería o un Prefab con esqueleto.'
         );
         setBoneNames([]);
         setClipNames([]);
+        attachItemToBone('');
         return;
       }
-      const blob = assetBlobs.get(parentModelInfo.assetId);
-      const assetMeta = assets.find((a) => a.id === parentModelInfo.assetId);
+
+      setStatusMsg('Cargando esqueleto del personaje...');
+      const blob = stateRef.current.assetBlobs.get(info.assetId);
+      const assetMeta = stateRef.current.assets.find((a) => a.id === info.assetId);
       if (!blob) {
         setStatusMsg('Archivo 3D del personaje no disponible en memoria.');
         return;
       }
+
       try {
         const loaded = await loadModel3DFromBlob(blob, assetMeta?.format ?? assetMeta?.name, {
-          normalizeSize: parentModelInfo.isUnpacked ? false : 1.0,
+          normalizeSize: info.isUnpacked ? false : 1.0,
         });
-        if (disposed) {
-          disposer.trackObject3D(loaded.root);
+        if (isStale()) {
+          nextParentDisposer.trackObject3D(loaded.root);
+          nextParentDisposer.disposeAll();
           return;
         }
-        disposer.trackObject3D(loaded.root);
+        nextParentDisposer.trackObject3D(loaded.root);
         charRoot = loaded.root;
 
-        const pT = parentModelInfo.scale;
-        const charWrapper = new THREE.Group();
+        const pT = info.scale;
         charWrapper.scale.set(
           safeScaleComponent3D(pT.sx),
           safeScaleComponent3D(pT.sy),
@@ -819,24 +1153,7 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
           charWrapper.position.y = -bb.min.y * safeScaleComponent3D(pT.sy);
         }
         charWrapper.add(charRoot);
-        stageRoot.add(charWrapper);
-
-        charWrapper.updateMatrixWorld(true);
-        const worldBb = new THREE.Box3().setFromObject(charWrapper);
-        const center = new THREE.Vector3(0, 0.6, 0);
-        const size = new THREE.Vector3(1, 1.5, 1);
-        if (!worldBb.isEmpty()) {
-          worldBb.getCenter(center);
-          worldBb.getSize(size);
-        }
-        const radius = Math.max(0.8, size.length() * 0.7);
-        orbit.target.copy(center);
-        camera.position.set(
-          center.x + radius * 1.15,
-          center.y + radius * 0.45,
-          center.z + radius * 1.35
-        );
-        orbit.update();
+        frameCameraOnCharacter();
 
         const discoveredBones: THREE.Object3D[] = [];
         const boneNameSet = new Set<string>();
@@ -882,17 +1199,26 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
           if (initialBone) setBoneName(initialBone);
         }
         attachItemToBone(initialBone);
+        if (!userAdjustedCamera) {
+          frameCameraOnCharacter(true);
+        }
         setStatusMsg(
           sortedNames.length > 0
             ? `${sortedNames.length} huesos detectados. Haz clic en una esfera o usa Mover/Rotar/Escalar.`
             : 'Este modelo no contiene huesos (THREE.Bone).'
         );
       } catch {
-        setStatusMsg('No se pudo cargar la malla 3D del personaje.');
+        if (!isStale()) {
+          setStatusMsg('No se pudo cargar la malla 3D del personaje.');
+        }
       }
     };
 
+    loadParentRef.current = loadCharacter;
+    loadChildRef.current = loadChildAttachment;
+
     void loadCharacter();
+    void loadChildAttachment();
 
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2();
@@ -942,17 +1268,23 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
       } else if (k === 's') {
         setGizmoMode('scale');
         gizmo.setMode('scale');
+      } else if (k === 'f') {
+        frameCameraOnActiveBone();
       }
     };
     window.addEventListener('keydown', onKeyDown);
 
     const onResize = () => {
       if (!host || disposed) return;
-      const w = Math.max(320, host.clientWidth);
-      const h = Math.max(280, host.clientHeight);
+      const w = Math.max(320, Math.round(host.clientWidth));
+      const h = Math.max(280, Math.round(host.clientHeight));
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      renderer.render(threeScene, camera);
     };
     const ro = new ResizeObserver(onResize);
     ro.observe(host);
@@ -999,12 +1331,33 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
       orbit.dispose();
       if (mixer) mixer.stopAllAction();
       if (skelHelper) skelHelper.dispose();
-      disposer.disposeAll();
+      detachFromBoneCompensator(itemHolder);
+      parentDisposer?.disposeAll();
+      childDisposer?.disposeAll();
+      stageDisposer.disposeAll();
       envTarget.dispose();
       pmrem.dispose();
       renderer.dispose();
+      reattachBoneRef.current = null;
+      syncTransformRef.current = null;
+      loadParentRef.current = null;
+      loadChildRef.current = null;
+      focusBoneRef.current = null;
+      focusCharacterRef.current = null;
     };
-  }, [open, studioMode, parentKey, childKey, parentModelInfo?.assetId]);
+  }, [open]);
+
+  // Efecto 2: Recargar SOLO el personaje cuando cambia el personaje padre
+  useEffect(() => {
+    if (!open) return;
+    void loadParentRef.current?.();
+  }, [open, studioMode, parentKey, parentModelInfo?.assetId]);
+
+  // Efecto 3: Recargar SOLO el objeto/prefab/plantilla equipado sin destruir WebGL ni cámara
+  useEffect(() => {
+    if (!open) return;
+    void loadChildRef.current?.();
+  }, [open, studioMode, childKey]);
 
   useEffect(() => {
     syncTransformRef.current?.();
@@ -1039,6 +1392,19 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
       setRotX(info.defaultRot.x);
       setRotY(info.defaultRot.y);
       setRotZ(info.defaultRot.z);
+    }
+  };
+
+  const handlePickEquipmentTemplate = (templateId: EquipmentTemplateId) => {
+    setChildSpec({ kind: 'equipment_template', templateId });
+    const tpl = EQUIPMENT_TEMPLATES.find((t) => t.id === templateId);
+    if (tpl && (!boneName || boneNames.length > 0 && !boneNames.includes(boneName))) {
+      const matched = matchBonePresetToNames(boneNames, tpl.recommendedSlot);
+      if (matched) {
+        setSlotPreset(tpl.recommendedSlot);
+        setBoneName(matched);
+        reattachBoneRef.current?.(matched);
+      }
     }
   };
 
@@ -1132,7 +1498,10 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
     const prefabOpts = role === 'parent' ? skeletonPrefabs : prefabs;
 
     const handleSelectChange = (raw: string) => {
-      if (raw.startsWith('scene:')) {
+      if (raw.startsWith('tpl:')) {
+        const tid = raw.slice(4) as EquipmentTemplateId;
+        handlePickEquipmentTemplate(tid);
+      } else if (raw.startsWith('scene:')) {
         const objectId = raw.slice(6);
         setSpec({ kind: 'scene_object', objectId });
         if (role === 'parent') {
@@ -1141,7 +1510,7 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
           const obj = scene.objects.find((o) => o.id === objectId);
           if (obj?.boneSocket && obj.boneSocket.parentObjectId === targetObject.id) {
             setSlotPreset(obj.boneSocket.slotPreset ?? 'custom');
-            setBoneName(obj.boneSocket.boneName ?? '');
+            if (obj.boneSocket.boneName) setBoneName(obj.boneSocket.boneName);
             setOffsetX(obj.boneSocket.offsetX ?? 0);
             setOffsetY(obj.boneSocket.offsetY ?? 0);
             setOffsetZ(obj.boneSocket.offsetZ ?? 0);
@@ -1189,11 +1558,29 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
             onChange={(e) => handleSelectChange(e.target.value)}
             className="w-full rounded-lg border border-slate-700 bg-[#0d111a] px-2.5 py-1.5 text-xs text-white"
           >
+            {prefabOpts.length > 0 && (
+              <optgroup label="Prefabs del proyecto">
+                {prefabOpts.map((pf) => (
+                  <option key={pf.id} value={`prefab:${pf.id}`}>
+                    Prefab: {pf.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
             {sceneOpts.length > 0 && (
-              <optgroup label="En la escena actual">
+              <optgroup label="Objetos creados en escena">
                 {sceneOpts.map((c) => (
                   <option key={c.id} value={`scene:${c.id}`}>
                     {c.name} {c.mesh3d?.shape === 'glb' ? '(3D)' : c.type === 'container' ? '(Grupo)' : ''}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {role === 'child' && (
+              <optgroup label="Plantillas de equipamiento listas">
+                {EQUIPMENT_TEMPLATES.map((tpl) => (
+                  <option key={tpl.id} value={`tpl:${tpl.id}`}>
+                    Plantilla: {tpl.name}
                   </option>
                 ))}
               </optgroup>
@@ -1207,24 +1594,42 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
                 ))}
               </optgroup>
             )}
-            {prefabOpts.length > 0 && (
-              <optgroup label="Prefabs del proyecto">
-                {prefabOpts.map((pf) => (
-                  <option key={pf.id} value={`prefab:${pf.id}`}>
-                    Prefab: {pf.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
             {role === 'child' && (
-              <optgroup label="Crear accesorio rápido en el hueso">
-                <option value="mod:box:sword">Crear Espada Modular</option>
-                <option value="mod:box:std">Crear Cubo / Escudo</option>
-                <option value="mod:cylinder:std">Crear Cilindro / Bastón</option>
-                <option value="mod:sphere:std">Crear Esfera / Orbe</option>
+              <optgroup label="Formas modulares simples">
+                <option value="mod:box:std">Cubo / Escudo simple</option>
+                <option value="mod:cylinder:std">Cilindro / Bastón simple</option>
+                <option value="mod:sphere:std">Esfera / Orbe simple</option>
               </optgroup>
             )}
           </select>
+        )}
+
+        {role === 'child' && (
+          <div className="space-y-1">
+            <div className="text-[10px] font-medium text-slate-400">
+              Plantillas rápidas de equipamiento:
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {EQUIPMENT_TEMPLATES.map((tpl) => {
+                const isActive =
+                  spec.kind === 'equipment_template' && spec.templateId === tpl.id;
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => handlePickEquipmentTemplate(tpl.id)}
+                    className={`rounded border px-1.5 py-1 text-center text-[10px] font-medium transition ${
+                      isActive
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                        : 'border-slate-700/80 bg-[#0d111a] text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    {tpl.defaultLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         )}
 
         {onImportFiles && (
@@ -1255,7 +1660,7 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3">
       <div className="flex h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-700/80 bg-[#111622] text-slate-100 shadow-2xl">
         {/* Cabecera */}
         <div className="flex items-center justify-between border-b border-slate-800 bg-[#0d111a] px-4 py-3">
@@ -1269,13 +1674,14 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
                 <span className="text-amber-400">{targetObject.name}</span>
               </h2>
               <p className="text-[11px] text-slate-400">
-                Haz clic en cualquier esfera de hueso, arrastra el gizmo (W/E/S) y conecta armas, modelos o prefabs al esqueleto.
+                Haz clic en cualquier esfera de hueso, selecciona tu prefab o plantilla, y ajusta en metros reales con W/E/S.
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Cerrar estudio de anclaje"
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
             title="Cerrar"
           >
@@ -1292,11 +1698,11 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
                 No se pudo inicializar WebGL en este navegador para el visor 3D.
               </div>
             ) : (
-              <div ref={hostRef} className="h-full w-full" />
+              <div ref={hostRef} className="h-full w-full" data-testid="bone-studio-viewport" />
             )}
 
             {/* Barra de herramientas flotante superior */}
-            <div className="absolute left-3 top-3 flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[#0f172a]/90 p-1.5 backdrop-blur">
+            <div className="absolute left-3 top-3 flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0f172a] p-1.5">
               <button
                 type="button"
                 onClick={() => setGizmoMode('translate')}
@@ -1351,6 +1757,24 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => focusBoneRef.current?.()}
+                className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-cyan-300 hover:bg-slate-800"
+                title="Acercar cámara al hueso activo (Tecla F)"
+              >
+                <Crosshair className="h-3.5 w-3.5" />
+                Enfocar Hueso
+              </button>
+              <button
+                type="button"
+                onClick={() => focusCharacterRef.current?.()}
+                className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                title="Ver cuerpo completo"
+              >
+                <User className="h-3.5 w-3.5" />
+                Cuerpo
+              </button>
+              <button
+                type="button"
                 onClick={handleResetSocketTransform}
                 className="flex items-center gap-1 rounded px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
                 title="Restablecer offset, rotación y escala del socket"
@@ -1361,13 +1785,14 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
             </div>
 
             {/* Estado y barra inferior de animación */}
-            <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-              <div className="pointer-events-auto rounded-lg border border-slate-800 bg-[#0f172a]/85 px-2.5 py-1.5 text-[11px] text-slate-300 backdrop-blur">
+            <div className="pointer-events-none absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="pointer-events-auto rounded-lg border border-slate-800 bg-[#0f172a] px-2.5 py-1.5 text-[11px] text-slate-300">
                 {statusMsg || 'Listo'}
               </div>
               {clipNames.length > 0 && (
-                <div className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[#0f172a]/90 p-1.5 backdrop-blur">
+                <div className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0f172a] p-1.5">
                   <select
+                    aria-label="Clip de animación de prueba"
                     value={activeClip}
                     onChange={(e) => {
                       setActiveClip(e.target.value);
@@ -1395,7 +1820,7 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
           </div>
 
           {/* Panel derecho de configuración */}
-          <div className="flex w-full shrink-0 flex-col gap-3 overflow-y-auto border-l border-slate-800 bg-[#141a26] p-3.5 md:w-[370px]">
+          <div className="flex w-full shrink-0 flex-col gap-3 overflow-y-auto border-l border-slate-800 bg-[#141a26] p-3.5 md:w-[375px]">
             {/* Selector de dirección de anclaje */}
             <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-2">
               <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
@@ -1442,9 +1867,9 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
               </div>
             </div>
 
-            {/* 1. Selección de Arma/Objeto (si equipamos al personaje) O Personaje destino (si anclamos a otro) */}
+            {/* 1. Selección de Arma/Objeto o Personaje destino */}
             {studioMode === 'attach_to_this' ? (
-              <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-2">
+              <div className="space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
                 <div className="flex items-center justify-between">
                   <label className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-amber-300">
                     <Package className="h-3.5 w-3.5" />
@@ -1457,7 +1882,7 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
                 {renderSourceSelector('child', childSpec, setChildSpec)}
               </div>
             ) : (
-              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 space-y-2">
+              <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-900/60 p-3">
                 <label className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-300">
                   <User className="h-3.5 w-3.5 text-sky-400" />
                   Personaje / Esqueleto Destino
@@ -1467,7 +1892,7 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
             )}
 
             {/* 2. Slots rápidos + Selector de hueso */}
-            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 space-y-2.5">
+            <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-900/60 p-3">
               <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-300">
                 Punto de Anclaje (Hueso)
               </div>
@@ -1492,6 +1917,7 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
                 <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
                 <input
                   type="text"
+                  aria-label="Buscar hueso"
                   value={boneSearch}
                   onChange={(e) => setBoneSearch(e.target.value)}
                   placeholder="Buscar hueso (ej. RightHand, Spine2...)"
@@ -1499,7 +1925,7 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
                 />
               </div>
 
-              <div className="max-h-32 overflow-y-auto rounded-lg border border-slate-800 bg-[#0b0f17] p-1 space-y-0.5">
+              <div className="max-h-32 space-y-0.5 overflow-y-auto rounded-lg border border-slate-800 bg-[#0b0f17] p-1">
                 {filteredBones.length === 0 ? (
                   <div className="px-2 py-2 text-[11px] text-slate-500">
                     {boneNames.length === 0 ? 'Sin huesos detectados' : 'Sin coincidencias'}
@@ -1529,7 +1955,7 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
             </div>
 
             {/* 3. Ajuste fino numérico (Offset / Rotación / Escala) */}
-            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 space-y-2">
+            <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-900/60 p-3">
               <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-300">
                 Ajuste Preciso en Mano / Cuerpo
               </div>
@@ -1563,8 +1989,8 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
             </div>
 
             {/* 4. Aparición / Desaparición Condicional */}
-            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 space-y-2">
-              <label className="flex items-center justify-between text-[11px] font-semibold text-emerald-300 cursor-pointer">
+            <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-900/60 p-3">
+              <label className="flex cursor-pointer items-center justify-between text-[11px] font-semibold text-emerald-300">
                 <span className="flex items-center gap-1.5">
                   <Sparkles className="h-3.5 w-3.5" />
                   Mostrar / Ocultar por Condición
@@ -1623,7 +2049,7 @@ export const BoneSocketStudioModal: React.FC<BoneSocketStudioModalProps> = ({
                     </div>
                   </div>
 
-                  <label className="flex items-center gap-2 rounded-lg border border-slate-700/70 bg-[#0d111a] px-2.5 py-1.5 text-[11px] text-slate-300 cursor-pointer">
+                  <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-700/70 bg-[#0d111a] px-2.5 py-1.5 text-[11px] text-slate-300">
                     <input
                       type="checkbox"
                       checked={createToggleRule}

@@ -102,6 +102,10 @@ import {
   type SoftBodySimulationState,
   type Vehicle4WRuntimeState,
 } from '../physics/softBodyPhysics';
+import {
+  isObjectEffectivelyVisible,
+  sanitizeCameraPose3D,
+} from '../runtime/visibilityHibernation';
 
 function lerpAngleDeg(cur: number, target: number, alpha: number): number {
   const diff = ((target - cur + 540) % 360) - 180;
@@ -300,6 +304,17 @@ export function createSimulation3DState(
   });
 
   const objById = new Map<string, Sim3DObjectState>(objects.map((o) => [o.id, o]));
+  const isVis3D = (o: Sim3DObjectState | null | undefined): boolean =>
+    isObjectEffectivelyVisible(o, objById);
+  const setVis3D = (o: Sim3DObjectState | null | undefined, vis: boolean): void => {
+    if (!o) return;
+    o.visible = Boolean(vis);
+    if (!o.visible) {
+      o.vx = 0;
+      o.vy = 0;
+      o.vz = 0;
+    }
+  };
   const getWorldT3 = (o: Sim3DObjectState): Transform3D => {
     if (!o.source.parentId || o.source.parentId === o.id) return o.t3;
     const chain: Sim3DObjectState[] = [];
@@ -625,7 +640,7 @@ export function createSimulation3DState(
       return o.visible;
     },
     set visible(v: boolean) {
-      o.visible = Boolean(v);
+      setVis3D(o, v);
     },
     get isGrounded() {
       return o.isGrounded;
@@ -758,7 +773,7 @@ export function createSimulation3DState(
       return undefined;
     },
     destroy() {
-      o.visible = false;
+      setVis3D(o, false);
     },
   });
 
@@ -829,16 +844,36 @@ export function createSimulation3DState(
   const createApi = (dt: number): NexusScriptAPI => ({
     dt,
     time: elapsedTime,
-    findByName: (name) => {
-      const f = objects.find((o) => o.visible && o.name === name);
+    findByName: (name, includeHidden = true) => {
+      const f = objects.find((o) => (includeHidden || isVis3D(o)) && o.name === name);
       return f ? makeHandle(f) : null;
     },
-    findById: (id) => {
-      const f = objects.find((o) => o.visible && o.id === id);
-      return f ? makeHandle(f) : null;
+    findById: (id, includeHidden = true) => {
+      const f = objById.get(id);
+      return f && (includeHidden || isVis3D(f)) ? makeHandle(f) : null;
     },
-    findByTag: (tag) => objects.filter((o) => o.visible && o.tags.includes(tag)).map((o) => makeHandle(o)),
-    getAll: () => objects.filter((o) => o.visible).map((o) => makeHandle(o)),
+    findByTag: (tag, includeHidden = false) =>
+      objects.filter((o) => (includeHidden || isVis3D(o)) && o.tags.includes(tag)).map((o) => makeHandle(o)),
+    getAll: (includeHidden = false) =>
+      objects.filter((o) => includeHidden || isVis3D(o)).map((o) => makeHandle(o)),
+    show: (nameOrId) => {
+      const f = resolveObjectRef(nameOrId);
+      if (!f) return null;
+      setVis3D(f, true);
+      return makeHandle(f);
+    },
+    hide: (nameOrId) => {
+      const f = resolveObjectRef(nameOrId);
+      if (!f) return null;
+      setVis3D(f, false);
+      return makeHandle(f);
+    },
+    setVisible: (nameOrId, visible) => {
+      const f = resolveObjectRef(nameOrId);
+      if (!f) return null;
+      setVis3D(f, visible);
+      return makeHandle(f);
+    },
     spawnPrefab: (nameOrId, x = 0, y = 1, z = 0) => {
       const tpl = resolveObjectRef(nameOrId);
       if (!tpl) return null;
@@ -869,7 +904,7 @@ export function createSimulation3DState(
     },
     destroyById: (id) => {
       const f = resolveObjectRef(id);
-      if (f) f.visible = false;
+      if (f) setVis3D(f, false);
     },
     emitEvent: (eventName) => {
       if (eventName) queuedEvents.push(eventName);
@@ -1439,10 +1474,10 @@ export function createSimulation3DState(
         break;
       case 'object.destroy':
       case 'object.hide':
-        if (targetObj) targetObj.visible = false;
+        setVis3D(targetObj, false);
         break;
       case 'object.show':
-        if (targetObj) targetObj.visible = true;
+        setVis3D(targetObj, true);
         break;
       case 'object.teleport':
         if (targetObj) {
@@ -1918,7 +1953,7 @@ export function createSimulation3DState(
     }
     // Avanzar animaciones de Keyframes 3D/Cámara (SceneAnimatorPanel)
     for (const obj of objects) {
-      if (!obj.visible || !obj.source.tweens || obj.source.tweens.length === 0) continue;
+      if (!isVis3D(obj) || !obj.source.tweens || obj.source.tweens.length === 0) continue;
       for (const track of obj.source.tweens) {
         const sk = `${obj.id}:${track.id}`;
         let ts = tweenStates3D.get(sk);
@@ -2065,6 +2100,7 @@ export function createSimulation3DState(
       }
     }
     for (const obj of [...objects]) {
+      if (!isVis3D(obj)) continue;
       for (const b of obj.source.scriptBindings ?? []) {
         if (!b.enabled) continue;
         const bKey = `obj:${obj.id}:${b.id}`;
@@ -2138,7 +2174,7 @@ export function createSimulation3DState(
     const aiObstacleBoxes = objects
       .filter(
         (o) =>
-          o.visible &&
+          isVis3D(o) &&
           o.type === 'mesh_3d' &&
           o.source.mesh3d?.shape !== 'grass_field' &&
           o.source.mesh3d?.shape !== 'terrain' &&
@@ -2420,7 +2456,7 @@ export function createSimulation3DState(
           obj.visible
         );
       }
-      if (!obj.visible) continue;
+      if (!isVis3D(obj)) continue;
       const actPolicy = obj.id === primaryPlayer?.id ? null : getObjectPolicy(obj.id);
       if (actPolicy && actPolicy.ai === 'saved') {
         continue;
@@ -3310,7 +3346,7 @@ export function createSimulation3DState(
 
     const dynamicBodies = objects.filter((o) => {
       if (mountedActorId === o.id && activeMountedVehicleId) return false;
-      if (!o.visible || hasParentInScene(o)) return false;
+      if (!isVis3D(o) || hasParentInScene(o)) return false;
       if (o.id !== primaryPlayer?.id && o.id !== activeMountedVehicleId) {
         const physPolicy = getObjectPolicy(o.id);
         if (physPolicy && (physPolicy.physics === 'none' || physPolicy.physics === 'sleeping')) {
@@ -3349,7 +3385,7 @@ export function createSimulation3DState(
 
     const staticSolids = objects.filter(
       (o) =>
-        o.visible &&
+        isVis3D(o) &&
         !dynamicIdSet.has(o.id) &&
         !isDescendantOfDynamic(o) &&
         o.type === 'mesh_3d' &&
@@ -3880,13 +3916,13 @@ export function createSimulation3DState(
     // Detección adicional de solapamiento para pares con scripts onCollisionEnter (kinematic/trigger)
     for (let i = 0; i < objects.length; i++) {
       const a = objects[i];
-      if (!a.visible) continue;
+      if (!isVis3D(a)) continue;
       const aHas = (a.source.scriptBindings ?? []).some(
         (b) => b.enabled && typeof compiledScripts.get(b.scriptId)?.hooks.onCollisionEnter === 'function'
       );
       for (let j = i + 1; j < objects.length; j++) {
         const b = objects[j];
-        if (!b.visible) continue;
+        if (!isVis3D(b)) continue;
         const bHas = (b.source.scriptBindings ?? []).some(
           (bind) => bind.enabled && typeof compiledScripts.get(bind.scriptId)?.hooks.onCollisionEnter === 'function'
         );
@@ -3962,7 +3998,7 @@ export function createSimulation3DState(
       }
     }
     for (const obj of [...objects]) {
-      if (!obj.visible) continue;
+      if (!isVis3D(obj)) continue;
       const scPolicy = obj.id === primaryPlayer?.id ? null : getObjectPolicy(obj.id);
       const skipScriptsByActivity =
         scPolicy !== null &&
@@ -4043,7 +4079,9 @@ export function createSimulation3DState(
     const actorPush = primaryActor
       ? { x: primaryActor.t3.x, y: primaryActor.t3.y, z: primaryActor.t3.z, radius: 0.75 }
       : undefined;
-    for (const sb of softBodySims.values()) {
+    for (const [sbId, sb] of softBodySims.entries()) {
+      const sbOwner = objById.get(sbId);
+      if (!sbOwner || !isVis3D(sbOwner)) continue;
       stepSoftBodySimulation(sb, dt, (wx, wz) => groundHeightAt(scene, wx, wz), actorPush);
     }
 
@@ -4051,7 +4089,7 @@ export function createSimulation3DState(
 
     // Evaluar interacciones de Agua (cruce de superficie + ondas cada 0.25s + rieles Spline 3D)
     for (const obj of objects) {
-      if (obj.visible && obj.source.followSplineId && !obj.source.vehicle?.enabled) {
+      if (isVis3D(obj) && obj.source.followSplineId && !obj.source.vehicle?.enabled) {
         const sp = (scene.splines3d ?? []).find((s) => s.id === obj.source.followSplineId);
         if (sp && sp.points.length >= 2) {
           const curT = splineProgress.get(obj.id) ?? 0;
@@ -4065,10 +4103,10 @@ export function createSimulation3DState(
           obj.t3.ry = (Math.atan2(pt.tx, pt.tz) * 180) / Math.PI;
         }
       }
-      if (obj.visible && obj.source.mesh3d?.shape === 'water' && obj.source.mesh3d.waterConfig) {
+      if (isVis3D(obj) && obj.source.mesh3d?.shape === 'water' && obj.source.mesh3d.waterConfig) {
         const wc = obj.source.mesh3d.waterConfig;
         const candidates = objects
-          .filter((ent) => ent.visible && ent.id !== obj.id && (ent.type === 'mesh_3d' || Boolean(ent.source.vehicle?.enabled)))
+          .filter((ent) => isVis3D(ent) && ent.id !== obj.id && (ent.type === 'mesh_3d' || Boolean(ent.source.vehicle?.enabled)))
           .map((ent) => {
             const he = getHalfExtents3D(ent);
             return {
@@ -4263,7 +4301,7 @@ export function createSimulation3DState(
 
     const occluders: CameraWallOccluder3D[] = [];
     for (const s of objects) {
-      if (!s.visible || s.type !== 'mesh_3d' || dynamicIdSet.has(s.id) || isDescendantOfDynamic(s)) {
+      if (!isVis3D(s) || s.type !== 'mesh_3d' || dynamicIdSet.has(s.id) || isDescendantOfDynamic(s)) {
         continue;
       }
       const p3 = s.source.physics3d;
@@ -4428,6 +4466,15 @@ export function createSimulation3DState(
     cameraState.posX += activeSeqShake3D.x;
     cameraState.posY += activeSeqShake3D.y;
     cameraState.posZ += activeSeqShake3D.z;
+
+    const cleanCam = sanitizeCameraPose3D(cameraState);
+    cameraState.posX = cleanCam.posX;
+    cameraState.posY = cleanCam.posY;
+    cameraState.posZ = cleanCam.posZ;
+    cameraState.lookAtX = cleanCam.lookAtX;
+    cameraState.lookAtY = cleanCam.lookAtY;
+    cameraState.lookAtZ = cleanCam.lookAtZ;
+    cameraState.fov = cleanCam.fov;
   };
 
   return {

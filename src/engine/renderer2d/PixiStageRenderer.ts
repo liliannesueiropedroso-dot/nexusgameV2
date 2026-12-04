@@ -26,6 +26,7 @@ import type {
   StageResolution,
 } from '../core/types';
 import { getWorldColliders } from '../physics/collision2d';
+import { isObjectEffectivelyVisible } from '../runtime/visibilityHibernation';
 import type { SceneTransitionEffect } from '../runtime/sceneManager';
 import type {
   BodyPhysicsState,
@@ -1232,9 +1233,10 @@ export class PixiStageRenderer {
         obj.transform.scaleY * (squash?.sy ?? 1) * (obj.sprite?.flipY ? -1 : 1)
       );
       node.alpha = Math.max(0, Math.min(1, obj.opacity));
-      node.visible = obj.visible;
+      const effVisible = isObjectEffectivelyVisible(obj, objectMap);
+      node.visible = effVisible;
 
-      if (this.mode === 'preview' && obj.visible && obj.optimization) {
+      if (this.mode === 'preview' && effVisible && obj.optimization) {
         const opt = obj.optimization;
         const wt = obj.parentId ? getWorldTransform(obj, objectMap) : obj.transform;
         const viewLeft = this.cameraFollowOffset.x;
@@ -1271,7 +1273,7 @@ export class PixiStageRenderer {
         }
       }
 
-      if (this.mode === 'preview') {
+      if (this.mode === 'preview' && effVisible) {
         const flash = this.currentFlashTimers?.get(obj.id);
         if (flash) {
           if (!cached.flashGraphic) {

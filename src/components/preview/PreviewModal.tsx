@@ -80,9 +80,15 @@ import {
   generateUvProjectionForGeometry,
 } from '../../engine/three3d/uvMapping';
 import {
+  attachChildToBoneCompensated,
   findBoneObjectInRoot,
   resolveBoneSocketScale,
 } from '../../engine/three3d/boneSocketUtils';
+import {
+  isObjectEffectivelyVisible,
+  sanitizeCameraPose3D,
+  shouldResizeWebGLBuffer,
+} from '../../engine/runtime/visibilityHibernation';
 import {
   buildHlodProxyVisual,
   type BuiltHlodVisual,
@@ -1199,8 +1205,11 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       powerPreference: 'high-performance',
     });
     const software = detectSoftwareWebGL(webgl) || isSoftwareProbe;
-    webgl.setPixelRatio(software ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
-    webgl.setSize(width0, height0);
+    let lastBufW = Math.max(100, Math.round(width0));
+    let lastBufH = Math.max(100, Math.round(height0));
+    let lastBufDpr = software ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
+    webgl.setPixelRatio(lastBufDpr);
+    webgl.setSize(lastBufW, lastBufH);
     webgl.outputColorSpace = THREE.SRGBColorSpace;
     webgl.toneMapping = THREE.ACESFilmicToneMapping;
     webgl.toneMappingExposure = 1.05;
@@ -1574,7 +1583,10 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       highFpsStreak = 0;
       lastAssetSyncChunkGen = -1;
       lastStreamingHudSig = '';
-      webgl.setPixelRatio(sceneTargetMaxDpr);
+      if (Math.abs(sceneTargetMaxDpr - lastBufDpr) >= 0.05) {
+        lastBufDpr = sceneTargetMaxDpr;
+        webgl.setPixelRatio(sceneTargetMaxDpr);
+      }
 
       // Limpiar escena anterior y liberar VRAM de cachés GLB huérfanas
       for (const cleanupFn of perSceneCleanups) {
@@ -2759,12 +2771,16 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
 
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        const w = Math.max(100, entry.contentRect.width);
-        const h = Math.max(100, entry.contentRect.height);
+        const w = Math.max(100, Math.round(entry.contentRect.width));
+        const h = Math.max(100, Math.round(entry.contentRect.height));
+        if (w === lastBufW && h === lastBufH) continue;
+        lastBufW = w;
+        lastBufH = h;
         setHostSize({ w, h });
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         webgl.setSize(w, h);
+        webgl.render(threeScene, camera);
       }
     });
     ro.observe(host);
@@ -2820,6 +2836,11 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       if (!mounted) return;
       const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
+
+      if (shouldResizeWebGLBuffer(lastBufW, lastBufH, lastBufDpr, lastBufW, lastBufH, activeAdaptiveDpr)) {
+        lastBufDpr = activeAdaptiveDpr;
+        webgl.setPixelRatio(activeAdaptiveDpr);
+      }
 
       if (!pausedRef.current && !activeDialogueRef.current && sim3d) {
         const pad = pollPrimaryGamepad(touchControls?.deadzone ?? 0.18);
@@ -2918,10 +2939,19 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           }
         }
 
+        const simObjById = new Map(sim3d.objects.map((o) => [o.id, o]));
+
         // Sincronizar Cuerpos Blandos (Verlet)
         for (const [sbId, sbSim] of sim3d.softBodySims.entries()) {
           const vis = softBodyVisuals.get(sbId);
           if (!vis) continue;
+          const sbOwner = simObjById.get(sbId);
+          const sbVisible = sbOwner ? isObjectEffectivelyVisible(sbOwner, simObjById) : true;
+          for (let i = 0; i < vis.nodes.length; i++) {
+            vis.nodes[i].visible = sbVisible;
+          }
+          if (vis.lines) vis.lines.visible = sbVisible;
+          if (!sbVisible) continue;
           for (let i = 0; i < sbSim.nodes.length && i < vis.nodes.length; i++) {
             const n = sbSim.nodes[i];
             vis.nodes[i].position.set(n.x, n.y, n.z);
@@ -3092,7 +3122,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         const sunOv = sim3d.getSunOverride();
         if (sunOv && sceneSunLight) {
           if (sunOv.color) sceneSunLight.color.set(sunOv.color);
-          if (typeof sunOv.intensity === 'number') sceneSunLight.intensity = sunOv.intensity;
+          if (typeof sunOv.intensity === 'number' && Number.isFinite(sunOv.intensity)) {
+            sceneSunLight.intensity = Math.max(0, sunOv.intensity);
+          }
         }
 
         // Sincronizar objetos creados o destruidos en runtime (spawn.primitive / spawn.clone / destroy)
@@ -3147,34 +3179,27 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               pendingBoneSockets.splice(i, 1);
               continue;
             }
-            const isParentGlb = parentState.source.mesh3d?.shape === 'glb' && Boolean(parentState.source.mesh3d?.glbAssetId);
-            const parentRoot = isParentGlb
-              ? loadedRoots.get(bs.parentId)
-              : loadedRoots.get(bs.parentId) ?? meshBindings.get(bs.parentId);
+            const parentOuter =
+              meshBindings.get(bs.parentId) ??
+              loadedRoots.get(bs.parentId);
+            const searchRoot = loadedRoots.get(bs.parentId) ?? parentOuter;
             const childNode = meshBindings.get(bs.childId);
             const targetBoneName = bs.obj.boneSocket?.boneName;
             if (!targetBoneName) {
               pendingBoneSockets.splice(i, 1);
               continue;
             }
-            if (parentRoot && childNode) {
-              const foundBone = findBoneObjectInRoot(parentRoot, targetBoneName);
+            if (parentOuter && searchRoot && childNode) {
+              const foundBone = findBoneObjectInRoot(searchRoot, targetBoneName);
               if (foundBone) {
-                foundBone.add(childNode);
-                const sock = bs.obj.boneSocket!;
-                const sc = resolveBoneSocketScale(bs.obj.transform3d ?? { sx: 1, sy: 1, sz: 1 }, sock);
+                attachChildToBoneCompensated(
+                  parentOuter,
+                  foundBone,
+                  childNode,
+                  bs.obj.transform3d ?? { sx: 1, sy: 1, sz: 1 },
+                  bs.obj.boneSocket
+                );
                 childNode.userData.boneAttached = true;
-                childNode.position.set(sock.offsetX ?? 0, sock.offsetY ?? 0, sock.offsetZ ?? 0);
-                childNode.rotation.set(
-                  THREE.MathUtils.degToRad(sock.rotX ?? 0),
-                  THREE.MathUtils.degToRad(sock.rotY ?? 0),
-                  THREE.MathUtils.degToRad(sock.rotZ ?? 0)
-                );
-                childNode.scale.set(
-                  safeScaleComponent3D(sc.x),
-                  safeScaleComponent3D(sc.y),
-                  safeScaleComponent3D(sc.z)
-                );
                 pendingBoneSockets.splice(i, 1);
               }
             }
@@ -3237,10 +3262,11 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         }
 
         for (const objState of sim3d.objects) {
+          const effVisible = isObjectEffectivelyVisible(objState, simObjById);
           const mesh = meshBindings.get(objState.id);
-          let objShown = objState.visible;
+          let objShown = effVisible;
           if (mesh) {
-            let showObj = objState.visible;
+            let showObj = effVisible;
             if (showObj && streamingOn && stState) {
               const act = stState.objectActivity.get(objState.id) ?? 'near';
               if (act === 'unloaded' || (act === 'far' && currentScene3d.worldStreaming?.enableHlod !== false)) {
@@ -3333,8 +3359,8 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           if (collidersGroup3d.visible) {
             for (const cNode of collidersGroup3d.children) {
               if (cNode.userData.colObjectId === objState.id) {
-                cNode.visible = objState.visible;
-                if (cNode.userData.isWorldBake) continue;
+                cNode.visible = effVisible;
+                if (!effVisible || cNode.userData.isWorldBake) continue;
                 const off = (cNode.userData.colOffset as { x: number; y: number; z: number } | undefined) ?? { x: 0, y: 0, z: 0 };
                 if (mesh && objState.source.parentId) {
                   mesh.updateWorldMatrix(true, false);
@@ -3368,25 +3394,27 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           }
           const lightObj = lightBindings.get(objState.id);
           if (lightObj) {
-            lightObj.visible = objState.visible;
-            lightObj.position.set(objState.t3.x, objState.t3.y, objState.t3.z);
-            lightObj.rotation.set(
-              THREE.MathUtils.degToRad(objState.t3.rx),
-              THREE.MathUtils.degToRad(objState.t3.ry),
-              THREE.MathUtils.degToRad(objState.t3.rz)
-            );
-            const l3Cfg = objState.source.light3d;
-            if (l3Cfg) {
-              for (const ch of lightObj.children) {
-                if ((ch as THREE.Light).isLight) {
-                  const lt = ch as THREE.Light;
-                  lt.intensity = l3Cfg.intensity;
-                  lt.color.set(l3Cfg.color || '#ffffff');
+            lightObj.visible = effVisible;
+            if (effVisible) {
+              lightObj.position.set(objState.t3.x, objState.t3.y, objState.t3.z);
+              lightObj.rotation.set(
+                THREE.MathUtils.degToRad(objState.t3.rx),
+                THREE.MathUtils.degToRad(objState.t3.ry),
+                THREE.MathUtils.degToRad(objState.t3.rz)
+              );
+              const l3Cfg = objState.source.light3d;
+              if (l3Cfg) {
+                for (const ch of lightObj.children) {
+                  if ((ch as THREE.Light).isLight) {
+                    const lt = ch as THREE.Light;
+                    lt.intensity = Number.isFinite(l3Cfg.intensity) ? Math.max(0, l3Cfg.intensity) : lt.intensity;
+                    lt.color.set(l3Cfg.color || '#ffffff');
+                  }
                 }
               }
             }
           }
-          const mixerInfo = objShown ? mixerMap.get(objState.id) : undefined;
+          const mixerInfo = effVisible && objShown ? mixerMap.get(objState.id) : undefined;
           if (mixerInfo) {
             const desiredKey = `${objState.activeAnimAssetId ?? ''}:${objState.activeClip}`;
             if ((objState.activeClip || objState.activeAnimAssetId) && desiredKey !== mixerInfo.activeActionKey) {
@@ -3483,8 +3511,8 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         pGeo.attributes.color.needsUpdate = true;
         pGeo.setDrawRange(0, activeCount);
 
-        // Actualizar SmartCamera3D & audio listener 3D
-        const cs = sim3d.cameraState;
+        // Actualizar SmartCamera3D & audio listener 3D (con guardia anti-NaN / lookAt degenerado)
+        const cs = sanitizeCameraPose3D(sim3d.cameraState);
         if (Math.abs(camera.fov - cs.fov) > 0.1) {
           camera.fov = cs.fov;
           camera.updateProjectionMatrix();
@@ -3576,7 +3604,6 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             if (lowFpsStreak >= 4 && activeAdaptiveDpr > 1) {
               lowFpsStreak = 0;
               activeAdaptiveDpr = Math.max(1, Number((activeAdaptiveDpr - 0.25).toFixed(2)));
-              webgl.setPixelRatio(activeAdaptiveDpr);
             }
           } else if (fpsVal >= 58) {
             highFpsStreak += 1;
@@ -3584,7 +3611,6 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             if (highFpsStreak >= 12 && activeAdaptiveDpr < sceneTargetMaxDpr) {
               highFpsStreak = 0;
               activeAdaptiveDpr = Math.min(sceneTargetMaxDpr, Number((activeAdaptiveDpr + 0.25).toFixed(2)));
-              webgl.setPixelRatio(activeAdaptiveDpr);
             }
           } else {
             lowFpsStreak = 0;

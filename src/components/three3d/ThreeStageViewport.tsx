@@ -104,8 +104,8 @@ import {
   generateUvProjectionForGeometry,
 } from '../../engine/three3d/uvMapping';
 import {
+  attachChildToBoneCompensated,
   findBoneObjectInRoot,
-  resolveBoneSocketScale,
 } from '../../engine/three3d/boneSocketUtils';
 import { createId } from '../../utils/id';
 import { UIWidgetOverlayLayer } from '../widgets/UIWidgetOverlayLayer';
@@ -385,10 +385,10 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const rect = host.getBoundingClientRect();
-    const initW = Math.max(100, Math.round(rect.width || 960));
-    const initH = Math.max(100, Math.round(rect.height || 540));
-    renderer.setSize(initW, initH);
-    setViewportSize({ width: initW, height: initH });
+    let lastVpW = Math.max(100, Math.round(rect.width || 960));
+    let lastVpH = Math.max(100, Math.round(rect.height || 540));
+    renderer.setSize(lastVpW, lastVpH);
+    setViewportSize({ width: lastVpW, height: lastVpH });
     host.innerHTML = '';
     host.appendChild(renderer.domElement);
 
@@ -401,7 +401,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     threeScene.environment = envTex;
     pmrem.dispose();
 
-    const camera = new THREE.PerspectiveCamera(55, initW / initH, 0.04, 500);
+    const camera = new THREE.PerspectiveCamera(55, lastVpW / lastVpH, 0.04, 500);
     camera.position.set(12, 9.5, 13.5);
     camera.lookAt(0, 0.5, 0);
 
@@ -1251,6 +1251,9 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       for (const entry of entries) {
         const w = Math.max(100, Math.round(entry.contentRect.width));
         const h = Math.max(100, Math.round(entry.contentRect.height));
+        if (w === lastVpW && h === lastVpH) continue;
+        lastVpW = w;
+        lastVpH = h;
         setViewportSize({ width: w, height: h });
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
@@ -2067,28 +2070,20 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
         if (obj.boneSocket?.boneName) {
           const foundBone = findBoneObjectInRoot(parentNode, obj.boneSocket.boneName);
           if (foundBone) {
-            foundBone.add(childNode);
-            const sock = obj.boneSocket;
-            const tChild = obj.transform3d ?? DEFAULT_T3D;
-            const bSc = resolveBoneSocketScale(tChild, sock);
-            childNode.position.set(sock.offsetX ?? 0, sock.offsetY ?? 0, sock.offsetZ ?? 0);
-            childNode.rotation.set(
-              THREE.MathUtils.degToRad(sock.rotX ?? 0),
-              THREE.MathUtils.degToRad(sock.rotY ?? 0),
-              THREE.MathUtils.degToRad(sock.rotZ ?? 0)
-            );
-            childNode.scale.set(
-              safeScaleComponent3D(bSc.x),
-              safeScaleComponent3D(bSc.y),
-              safeScaleComponent3D(bSc.z)
+            const compGroup = attachChildToBoneCompensated(
+              parentNode,
+              foundBone,
+              childNode,
+              obj.transform3d ?? DEFAULT_T3D,
+              obj.boneSocket
             );
             if (highlightedIdSet.has(obj.id)) {
-              const anchorGeo = disposer.trackGeometry(new THREE.SphereGeometry(0.06, 10, 8));
+              const anchorGeo = disposer.trackGeometry(new THREE.SphereGeometry(0.05, 10, 8));
               const anchorMat = disposer.trackMaterial(
                 new THREE.MeshBasicMaterial({ color: '#22d3ee', depthTest: false })
               );
               const anchorMarker = new THREE.Mesh(anchorGeo, anchorMat);
-              foundBone.add(anchorMarker);
+              compGroup.add(anchorMarker);
             }
             continue;
           }

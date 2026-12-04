@@ -82,10 +82,13 @@ export interface NexusObjectHandle {
 export interface NexusScriptAPI {
   dt: number;
   time: number;
-  findByName(name: string): NexusObjectHandle | null;
-  findById(id: string): NexusObjectHandle | null;
-  findByTag(tag: string): NexusObjectHandle[];
-  getAll(): NexusObjectHandle[];
+  findByName(name: string, includeHidden?: boolean): NexusObjectHandle | null;
+  findById(id: string, includeHidden?: boolean): NexusObjectHandle | null;
+  findByTag(tag: string, includeHidden?: boolean): NexusObjectHandle[];
+  getAll(includeHidden?: boolean): NexusObjectHandle[];
+  show(nameOrId: string): NexusObjectHandle | null;
+  hide(nameOrId: string): NexusObjectHandle | null;
+  setVisible(nameOrId: string, visible: boolean): NexusObjectHandle | null;
   spawnPrefab(nameOrId: string, x?: number, y?: number, z?: number): NexusObjectHandle | null;
   destroyById(id: string): void;
   emitEvent(eventName: string, payload?: unknown): void;
@@ -706,6 +709,9 @@ export function executeDeclarativeWidgetAction(
         findById: () => null,
         findByTag: () => [],
         getAll: () => [],
+        show: () => null,
+        hide: () => null,
+        setVisible: () => null,
         spawnPrefab: () => null,
         destroyById: () => {},
         emitEvent: (ev, p) => bridge.onEmitEvent?.(ev, p),

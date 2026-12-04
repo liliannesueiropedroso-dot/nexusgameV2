@@ -46,6 +46,7 @@ import {
 } from '../three3d/BoneSocketStudioModal';
 import { UvMaterialEditorModal } from '../three3d/UvMaterialEditorModal';
 import { extractModelBoneNames } from '../../engine/three3d/modelLoader';
+import { buildEquipmentTemplateSceneObjects } from '../../engine/three3d/equipmentTemplates';
 import { syncPhysicsColliderWithScale } from '../../engine/three3d/multiTransform';
 import {
   COLLISION_LAYERS,
@@ -1729,7 +1730,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </div>
 
         <div className="grid grid-cols-2 gap-2 pt-0.5">
-          <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+          <label
+            className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer"
+            title="Si desactivas Visible, el objeto hiberna sin consumir física, scripts, IA ni GPU hasta que una mecánica o script (nexus.show) lo muestre."
+          >
             <input
               type="checkbox"
               checked={obj.visible}
@@ -1738,7 +1742,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               }
               className="rounded border-zinc-600 bg-[#141416] accent-blue-500"
             />
-            <span>Visible</span>
+            <span>{obj.visible ? 'Visible al iniciar' : 'Oculto (hibernado)'}</span>
           </label>
           <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
             <input
@@ -3553,19 +3557,38 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           label: created.name,
                         };
                       }
+                      if (spec.kind === 'equipment_template') {
+                        const res = buildEquipmentTemplateSceneObjects(
+                          spec.templateId,
+                          currentObjects,
+                          {
+                            x: obj.transform3d?.x ?? 0,
+                            y: (obj.transform3d?.y ?? 0) + 0.9,
+                            z: obj.transform3d?.z ?? 0,
+                          }
+                        );
+                        return {
+                          objectId: res.rootObject.id,
+                          objects: [...currentObjects, ...res.createdObjects],
+                          label: res.rootObject.name,
+                        };
+                      }
                       if (spec.kind === 'prefab') {
                         const pf = prefabs.find((p) => p.id === spec.prefabId);
                         if (pf && pf.objects.length > 0) {
                           const idMap = new Map<string, string>();
                           for (const o of pf.objects) idMap.set(o.id, createId('obj'));
+                          const rootNewId = idMap.get(pf.rootObjectId) ?? idMap.get(pf.objects[0].id)!;
                           const spawned = pf.objects.map((src) => {
                             const clone = structuredClone(src);
                             clone.id = idMap.get(src.id)!;
                             clone.prefabId = pf.id;
-                            if (clone.parentId && idMap.has(clone.parentId)) {
-                              clone.parentId = idMap.get(clone.parentId)!;
-                            } else if (src.id === pf.rootObjectId) {
+                            if (src.id === pf.rootObjectId) {
                               clone.parentId = null;
+                            } else if (clone.parentId && idMap.has(clone.parentId)) {
+                              clone.parentId = idMap.get(clone.parentId)!;
+                            } else {
+                              clone.parentId = rootNewId;
                             }
                             if (clone.boneSocket?.parentObjectId && idMap.has(clone.boneSocket.parentObjectId)) {
                               clone.boneSocket = {
@@ -3575,7 +3598,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             }
                             return clone;
                           });
-                          const rootNewId = idMap.get(pf.rootObjectId) ?? spawned[0].id;
                           return {
                             objectId: rootNewId,
                             objects: [...currentObjects, ...spawned],
@@ -7114,6 +7136,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
         return (
           <InspectorSection title="Optimización Masiva (Frustum / LOD / Fade)" defaultOpen={false}>
+            <div className="mb-2 rounded border border-emerald-500/25 bg-emerald-500/10 px-2 py-1.5 text-[10px] leading-relaxed text-emerald-200">
+              Hibernación activa: cuando este objeto (o su grupo padre) está oculto, el motor suspende su física, colisiones, IA, partículas y renderizado hasta mostrarse por mecánica o script.
+            </div>
             <div className="flex items-center gap-1">
               <Gauge className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
               <select
