@@ -298,6 +298,31 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       style?: Record<string, string>;
     }>;
   }>({ toasts: [], widgets: [] });
+  const [rulesOverlay, setRulesOverlay] = useState<{
+    weather: 'clear' | 'rain' | 'snow' | 'fog' | 'storm';
+    letterboxEnabled: boolean;
+    cameraFadeAlpha: number;
+    cameraFadeColor: string;
+    activePopup: { title: string; message: string } | null;
+    activeDialogueChoice: { speaker: string; text: string; choices: string[] } | null;
+    activeSubtitle: string | null;
+    typewriterText: string | null;
+    floatingNumbers: Array<{ id: string; x: number; y: number; value: string; color: string }>;
+    gameOutcome: 'playing' | 'victory' | 'defeat';
+    gameOutcomeMessage: string;
+  }>({
+    weather: 'clear',
+    letterboxEnabled: false,
+    cameraFadeAlpha: 0,
+    cameraFadeColor: '#000000',
+    activePopup: null,
+    activeDialogueChoice: null,
+    activeSubtitle: null,
+    typewriterText: null,
+    floatingNumbers: [],
+    gameOutcome: 'playing',
+    gameOutcomeMessage: '',
+  });
 
   const [hudState, setHudState] = useState({
     score: 0,
@@ -693,7 +718,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             ],
           };
 
-    const camZoom2d = resolveZoom2D(sim.scene.cameraConfig);
+    const camZoom2d = resolveZoom2D(sim.scene.cameraConfig) * (sim.rulesStore?.cameraZoom && sim.rulesStore.cameraZoom > 0 ? sim.rulesStore.cameraZoom : 1);
     const effectiveCam: CameraState = {
       x: camRef.current.x,
       y: camRef.current.y,
@@ -771,6 +796,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         return;
       }
       pressedSet.add(e.code);
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
+        input.typedText = (input.typedText ?? '') + e.key;
+      }
       if (e.code === 'ArrowLeft' || e.code === 'KeyA') input.left = true;
       if (e.code === 'ArrowRight' || e.code === 'KeyD') input.right = true;
       if (e.code === 'ArrowUp' || e.code === 'KeyW') input.up = true;
@@ -806,13 +834,27 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       if (e.code === 'Space') input.jump = false;
     };
 
+    const onFocus = () => {
+      input.windowFocused = true;
+    };
+    const onBlurClear = () => {
+      input.windowFocused = false;
+      clearAllInputs();
+    };
+    const onWinResize = () => {
+      input.windowResized = true;
+      input.orientation = window.innerHeight > window.innerWidth ? 'portrait' : 'landscape';
+    };
     const onVisibility = () => {
+      input.windowFocused = !document.hidden;
       if (document.hidden) clearAllInputs();
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', clearAllInputs);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlurClear);
+    window.addEventListener('resize', onWinResize);
     document.addEventListener('visibilitychange', onVisibility);
 
     const host = hostRef.current;
@@ -820,7 +862,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       return () => {
         window.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('keyup', onKeyUp);
-        window.removeEventListener('blur', clearAllInputs);
+        window.removeEventListener('focus', onFocus);
+        window.removeEventListener('blur', onBlurClear);
+        window.removeEventListener('resize', onWinResize);
         document.removeEventListener('visibilitychange', onVisibility);
       };
     }
@@ -969,6 +1013,11 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           const sounds = manager.step(dt, input);
           input.pointerJustPressed = false;
           input.pointerJustReleased = false;
+          input.mouseRightJustPressed = false;
+          input.mouseDoubleClicked = false;
+          input.wheelDeltaY = 0;
+          input.windowResized = false;
+          input.typedText = '';
           input.swipeDir = null;
           const camP = manager.activeTopState.cameraPos;
           flushSounds(sounds, {
@@ -1063,6 +1112,26 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             setScriptOverlayUi({ toasts: [...toasts], widgets: [...widgets] });
           }
 
+          if (active.rulesStore) {
+            const rs = active.rulesStore;
+            const twText = rs.activeTypewriter
+              ? rs.activeTypewriter.fullText.slice(0, Math.floor(rs.activeTypewriter.elapsed * Math.max(1, rs.activeTypewriter.charsPerSec)))
+              : null;
+            setRulesOverlay({
+              weather: rs.weather,
+              letterboxEnabled: rs.letterboxEnabled,
+              cameraFadeAlpha: rs.cameraFade?.alpha ?? 0,
+              cameraFadeColor: rs.cameraFade?.color ?? '#000000',
+              activePopup: rs.activePopup,
+              activeDialogueChoice: rs.activeDialogueChoice,
+              activeSubtitle: rs.activeSubtitle?.text ?? null,
+              typewriterText: twText,
+              floatingNumbers: rs.floatingNumbers.map((f) => ({ id: f.id, x: f.x, y: f.y, value: f.value, color: f.color })),
+              gameOutcome: rs.gameOutcome,
+              gameOutcomeMessage: rs.gameOutcomeMessage,
+            });
+          }
+
           if (showLiveInspectorRef.current) {
             setLiveObjectSnapshots(
               active.scene.objects.map((o) => {
@@ -1122,7 +1191,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       sharedAudioEngine.stopAll();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', clearAllInputs);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlurClear);
+      window.removeEventListener('resize', onWinResize);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [open, projectMode]);
@@ -1228,7 +1299,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     const camera = new THREE.PerspectiveCamera(55, width0 / height0, 0.1, 450);
     const textureLoader = new THREE.TextureLoader();
 
-    const initVars = new Map<string, number | boolean | string>();
+    const initVars = new Map<string, import('../../engine/core/types').ProjectVariableValue>();
     for (const v of variables) initVars.set(v.name, v.initialValue);
 
     const initialBase3d =
@@ -1849,7 +1920,8 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           startDialogue: (dialogueId) => openDialogueById(dialogueId),
           setLocale: (loc) => setActiveLocale(loc),
         },
-        runtimePropsRef.current.plugins
+        runtimePropsRef.current.plugins,
+        runtimePropsRef.current.prefabs
       );
       sim3dRef.current = sim3d;
       cachedWaterObjs.length = 0;
@@ -3597,6 +3669,26 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           setScriptOverlayUi({ toasts: [...uiOv.toasts], widgets: [...uiOv.widgets] });
         }
 
+        if (sim3d.rulesStore) {
+          const rs = sim3d.rulesStore;
+          const twText = rs.activeTypewriter
+            ? rs.activeTypewriter.fullText.slice(0, Math.floor(rs.activeTypewriter.elapsed * Math.max(1, rs.activeTypewriter.charsPerSec)))
+            : null;
+          setRulesOverlay({
+            weather: rs.weather,
+            letterboxEnabled: rs.letterboxEnabled,
+            cameraFadeAlpha: rs.cameraFade?.alpha ?? 0,
+            cameraFadeColor: rs.cameraFade?.color ?? '#000000',
+            activePopup: rs.activePopup,
+            activeDialogueChoice: rs.activeDialogueChoice,
+            activeSubtitle: rs.activeSubtitle?.text ?? null,
+            typewriterText: twText,
+            floatingNumbers: rs.floatingNumbers.map((f) => ({ id: f.id, x: f.x, y: f.y, value: f.value, color: f.color })),
+            gameOutcome: rs.gameOutcome,
+            gameOutcomeMessage: rs.gameOutcomeMessage,
+          });
+        }
+
         if (!software && adaptiveQualityEnabled) {
           if (fpsVal < 48) {
             lowFpsStreak += 1;
@@ -3828,6 +3920,10 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     sharedAudioEngine.unlock();
     if (projectMode !== '2d') return;
+    if (e.button === 2) {
+      inputRef.current.mouseRightJustPressed = true;
+      return;
+    }
     if (e.button !== 0) return;
     const pt = toStageCoords(e.clientX, e.clientY);
     const manager = managerRef.current;
@@ -3853,6 +3949,14 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         }
       }
     }
+  };
+
+  const handleCanvasDoubleClick = () => {
+    if (projectMode === '2d') inputRef.current.mouseDoubleClicked = true;
+  };
+
+  const handleCanvasWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (projectMode === '2d') inputRef.current.wheelDeltaY = e.deltaY;
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -4106,6 +4210,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             onPointerMove={handleCanvasPointerMove}
             onPointerDown={handleCanvasPointerDown}
             onPointerUp={handleCanvasPointerUp}
+            onDoubleClick={handleCanvasDoubleClick}
+            onWheel={handleCanvasWheel}
+            onContextMenu={(e) => e.preventDefault()}
             className={`h-full w-full overflow-hidden ${hoverUi ? 'cursor-pointer' : 'cursor-default'}`}
           />
 
@@ -4187,6 +4294,112 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               className="pointer-events-none absolute bottom-4 left-1/2 z-30 -translate-x-1/2 rounded-lg border border-white/15 bg-[#0e121b]/85 px-3.5 py-1.5 text-xs font-medium text-zinc-100 shadow-lg backdrop-blur"
             >
               {vehicleHudPrompt}
+            </div>
+          )}
+
+          {/* Overlays de Reglas Visuales: Clima, Cinemática Letterbox, Fade, Números flotantes, Subtítulos, Popup, Elección de diálogo, Resultado */}
+          {rulesOverlay.weather !== 'clear' && (
+            <div
+              className={`pointer-events-none absolute inset-0 z-10 ${
+                rulesOverlay.weather === 'rain' || rulesOverlay.weather === 'storm'
+                  ? 'bg-sky-900/20'
+                  : rulesOverlay.weather === 'snow'
+                    ? 'bg-slate-100/10'
+                    : 'bg-zinc-400/25 backdrop-blur-[1px]'
+              }`}
+            />
+          )}
+          {rulesOverlay.letterboxEnabled && (
+            <>
+              <div className="pointer-events-none absolute inset-x-0 top-0 z-20 h-10 bg-black" />
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-10 bg-black" />
+            </>
+          )}
+          {rulesOverlay.cameraFadeAlpha > 0.01 && (
+            <div
+              className="pointer-events-none absolute inset-0 z-30"
+              style={{ backgroundColor: rulesOverlay.cameraFadeColor, opacity: Math.min(1, rulesOverlay.cameraFadeAlpha) }}
+            />
+          )}
+          {rulesOverlay.floatingNumbers.map((fn) => (
+            <div
+              key={fn.id}
+              className="pointer-events-none absolute z-30 font-mono text-sm font-bold drop-shadow"
+              style={{ left: `${Math.max(8, Math.min(92, (fn.x / Math.max(1, stage.width)) * 100))}%`, top: `${Math.max(8, Math.min(90, (fn.y / Math.max(1, stage.height)) * 100))}%`, color: fn.color }}
+            >
+              {fn.value}
+            </div>
+          ))}
+          {(rulesOverlay.activeSubtitle || rulesOverlay.typewriterText) && (
+            <div className="pointer-events-none absolute bottom-12 left-1/2 z-30 -translate-x-1/2 rounded-lg border border-white/15 bg-black/80 px-4 py-2 text-center text-sm text-white shadow-lg">
+              {rulesOverlay.typewriterText ?? rulesOverlay.activeSubtitle}
+            </div>
+          )}
+          {rulesOverlay.activePopup && (
+            <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/55 p-4">
+              <div className="w-full max-w-md rounded-xl border border-indigo-400/40 bg-[#121622] p-5 text-zinc-100 shadow-2xl">
+                <h3 className="text-base font-bold text-indigo-300">{rulesOverlay.activePopup.title}</h3>
+                <p className="mt-2 text-sm text-zinc-200 whitespace-pre-line">{rulesOverlay.activePopup.message}</p>
+                <div className="mt-4 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rs = projectMode === '3d' ? sim3dRef.current?.rulesStore : managerRef.current?.activeTopState.rulesStore;
+                      if (rs) rs.activePopup = null;
+                      setRulesOverlay((prev) => ({ ...prev, activePopup: null }));
+                    }}
+                    className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+                  >
+                    Cerrar
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+          {rulesOverlay.activeDialogueChoice && (
+            <div className="absolute inset-x-4 bottom-4 z-40 mx-auto max-w-2xl rounded-xl border border-sky-500/40 bg-[#0d111a]/95 p-4 text-zinc-100 shadow-2xl">
+              <div className="text-xs font-bold uppercase tracking-wider text-sky-400">
+                {rulesOverlay.activeDialogueChoice.speaker || 'Diálogo'}
+              </div>
+              <p className="mt-1 text-sm text-zinc-100">{rulesOverlay.activeDialogueChoice.text}</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {rulesOverlay.activeDialogueChoice.choices.map((ch, idx) => (
+                  <button
+                    key={`${idx}-${ch}`}
+                    type="button"
+                    onClick={() => {
+                      const rs = projectMode === '3d' ? sim3dRef.current?.rulesStore : managerRef.current?.activeTopState.rulesStore;
+                      if (rs) {
+                        rs.eventQueue.push({ event: 'dialogue.choice', value: idx, eventName: ch });
+                        rs.activeDialogueChoice = null;
+                      }
+                      setRulesOverlay((prev) => ({ ...prev, activeDialogueChoice: null }));
+                    }}
+                    className="rounded-lg border border-sky-500/50 bg-sky-600/20 px-3 py-1.5 text-xs font-semibold text-sky-100 hover:bg-sky-500/35"
+                  >
+                    {ch}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {rulesOverlay.gameOutcome !== 'playing' && (
+            <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/65 p-4">
+              <div className="w-full max-w-sm rounded-xl border border-white/20 bg-[#121622] p-6 text-center shadow-2xl">
+                <div className={`text-xl font-black uppercase ${rulesOverlay.gameOutcome === 'victory' ? 'text-emerald-400' : 'text-red-400'}`}>
+                  {rulesOverlay.gameOutcome === 'victory' ? '¡Victoria!' : 'Derrota'}
+                </div>
+                {rulesOverlay.gameOutcomeMessage && (
+                  <p className="mt-2 text-sm text-zinc-200">{rulesOverlay.gameOutcomeMessage}</p>
+                )}
+                <button
+                  type="button"
+                  onClick={handleRestartScene}
+                  className="mt-4 rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-500"
+                >
+                  Reintentar
+                </button>
+              </div>
             </div>
           )}
 

@@ -4,6 +4,7 @@
  */
 
 import type { Html5CompileOptions } from './portalSdks';
+import { buildHtml5RulesRuntimeScript } from './rulesExportRuntime';
 
 export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
   return `(async function () {
@@ -63,7 +64,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     var rescaled = Math.min(1, (rawMag - dz) / Math.max(0.05, 1 - dz));
     return { x: (dx / dist) * rescaled, y: (dy / dist) * rescaled, magnitude: rescaled };
   }
-
+${buildHtml5RulesRuntimeScript()}
   // ---- Geometrías Modulares y Terreno Procedural 3D ----
   function buildRampGeometry() {
     var s = new THREE.Shape();
@@ -1838,15 +1839,20 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     var prefabMap3D = new Map();
     (gameData.prefabs || []).forEach(function (pf) { prefabMap3D.set(pf.id, pf); });
 
-    var variables = new Map();
-    (gameData.variables || []).forEach(function (v) { variables.set(v.name, v.initialValue); });
+    var rulesStore3D = nxCreateRulesStore(scenes, gameData.variables || []);
+    var variables = rulesStore3D.variables;
     if (!variables.has('puntos')) variables.set('puntos', 0);
     if (!variables.has('salud')) variables.set('salud', 100);
+    rulesStore3D.prevVariables = new Map(variables);
 
     var paused = false;
     function setPaused(p) {
+      var prevP = paused;
       paused = Boolean(p);
       if (pauseOverlay) pauseOverlay.classList.toggle('hidden', !paused);
+      if (prevP !== paused) {
+        rulesStore3D.eventQueue.push({ event: paused ? 'game.paused' : 'game.resumed' });
+      }
     }
     if (pauseBtn) pauseBtn.addEventListener('click', function () { setPaused(!paused); });
     if (resumeBtn) resumeBtn.addEventListener('click', function () { setPaused(false); });
@@ -1868,11 +1874,14 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     toastHost.style.cssText = 'position:absolute;top:16px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;z-index:45;';
     var dialogueHost3D = document.createElement('div');
     dialogueHost3D.style.cssText = 'position:absolute;left:50%;bottom:24px;transform:translateX(-50%);width:min(680px,92%);pointer-events:auto;z-index:55;display:none;';
+    var rulesOverlayHost3D = document.createElement('div');
+    rulesOverlayHost3D.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:60;overflow:hidden;';
     uiOverlay.appendChild(hpBarsHost3D);
     uiOverlay.appendChild(widgetsHost);
     uiOverlay.appendChild(dynWidgetsHost);
     uiOverlay.appendChild(toastHost);
     uiOverlay.appendChild(dialogueHost3D);
+    uiOverlay.appendChild(rulesOverlayHost3D);
     document.getElementById('nx-root').appendChild(uiOverlay);
 
     var i18nCfg3D = gameData.i18n || { defaultLocale: 'es', autoDetectBrowser: true, entries: {} };
@@ -2022,11 +2031,12 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           else variables.set(ch.actionVar, ch.actionValue !== undefined ? ch.actionValue : true);
         }
         if (ch.actionEvent) activeSim.queuedEvents.push(ch.actionEvent);
+        rulesStore3D.eventQueue.push({ event: 'dialogue.choice', extra: { choice: ch.text || String(choiceIdx), value: choiceIdx } });
         nextId = ch.nextNodeId || null;
       } else if (activeDialogue3D.choices && activeDialogue3D.choices.length > 0) {
         return;
       }
-      if (!g || !nextId) { activeDialogue3D = null; renderDialogueOverlay3D(); return; }
+      if (!g || !nextId) { activeDialogue3D = null; renderDialogueOverlay3D(); rulesStore3D.eventQueue.push({ event: 'dialogue.ended' }); return; }
       openDialogueNode3D(g, nextId);
     }
 
@@ -4750,21 +4760,69 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       btn.addEventListener('pointerleave', upB);
     });
 
+    var releasedKeys3D = new Set();
+    var pointerPos3D = { x: 0, y: 0 };
+    var lastTapTimes3D = new Map();
+    var keyComboBuf3D = [];
+
     window.addEventListener('keydown', function (e) {
       if (!heldKeys.has(e.code)) {
         justPressed.add(e.code);
         fsmJustPressed.add(e.code);
+        var nowTs = performance.now();
+        var prevTap = lastTapTimes3D.get(e.code) || 0;
+        lastTapTimes3D.set(e.code, nowTs);
+        if (nowTs - prevTap < 280) {
+          rulesStore3D.eventQueue.push({ event: 'input.doubleTap', extra: { key: e.code } });
+        }
+        keyComboBuf3D.push(e.code);
+        if (keyComboBuf3D.length > 8) keyComboBuf3D.shift();
+        rulesStore3D.eventQueue.push({ event: 'input.combo', extra: { key: keyComboBuf3D.join('+') } });
+        if (e.key && e.key.length === 1) {
+          rulesStore3D.eventQueue.push({ event: 'input.text', extra: { text: e.key, value: e.key } });
+        }
       }
       heldKeys.add(e.code);
     });
-    window.addEventListener('keyup', function (e) { heldKeys.delete(e.code); });
-    window.addEventListener('blur', function () { heldKeys.clear(); touchAxis.x = 0; touchAxis.y = 0; touchBtns.jump = false; });
+    window.addEventListener('keyup', function (e) { heldKeys.delete(e.code); releasedKeys3D.add(e.code); });
+    window.addEventListener('blur', function () {
+      heldKeys.clear(); touchAxis.x = 0; touchAxis.y = 0; touchBtns.jump = false;
+      rulesStore3D.eventQueue.push({ event: 'window.blur' });
+    });
+    window.addEventListener('focus', function () {
+      rulesStore3D.eventQueue.push({ event: 'window.focus' });
+    });
+    window.addEventListener('resize', function () {
+      rulesStore3D.eventQueue.push({ event: 'window.resize' });
+    });
+    window.addEventListener('orientationchange', function () {
+      rulesStore3D.eventQueue.push({ event: 'window.orientation' });
+    });
+    window.addEventListener('gamepadconnected', function () {
+      rulesStore3D.eventQueue.push({ event: 'gamepad.connected' });
+    });
+    window.addEventListener('gamepaddisconnected', function () {
+      rulesStore3D.eventQueue.push({ event: 'gamepad.disconnected' });
+    });
 
     var orbitDrag = { active: false, lastX: 0, lastY: 0 };
     webgl.domElement.addEventListener('pointerdown', function (e) {
+      var rect = webgl.domElement.getBoundingClientRect();
+      pointerPos3D.x = e.clientX - rect.left; pointerPos3D.y = e.clientY - rect.top;
       if (e.button === 0 || e.button === 2) { orbitDrag.active = true; orbitDrag.lastX = e.clientX; orbitDrag.lastY = e.clientY; }
+      if (e.button === 2) rulesStore3D.eventQueue.push({ event: 'mouse.rightClick' });
+      else if (e.button === 0) rulesStore3D.eventQueue.push({ event: 'mouse.clickGlobal' });
+      rulesStore3D.eventQueue.push({ event: 'drag.start' });
+      if (e.pointerType === 'touch') rulesStore3D.eventQueue.push({ event: 'touch.tap' });
+    });
+    webgl.domElement.addEventListener('dblclick', function () {
+      rulesStore3D.eventQueue.push({ event: 'mouse.doubleClick' });
+      rulesStore3D.eventQueue.push({ event: 'touch.doubleTap' });
     });
     window.addEventListener('pointermove', function (e) {
+      var rect = webgl.domElement.getBoundingClientRect();
+      pointerPos3D.x = e.clientX - rect.left; pointerPos3D.y = e.clientY - rect.top;
+      if (orbitDrag.active) rulesStore3D.eventQueue.push({ event: 'drag.move' });
       if (!orbitDrag.active || !activeSim || !activeSim.cameraState) return;
       var dx = e.clientX - orbitDrag.lastX, dy = e.clientY - orbitDrag.lastY;
       orbitDrag.lastX = e.clientX; orbitDrag.lastY = e.clientY;
@@ -4773,24 +4831,20 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       activeSim.cameraState.orbitYawDeg -= dx * 0.35;
       activeSim.cameraState.orbitPitchDeg = Math.max(-75, Math.min(75, activeSim.cameraState.orbitPitchDeg + (invY ? dy : -dy) * 0.28));
     });
-    window.addEventListener('pointerup', function () { orbitDrag.active = false; });
+    window.addEventListener('pointerup', function (e) {
+      orbitDrag.active = false;
+      rulesStore3D.eventQueue.push({ event: 'mouse.release' });
+      rulesStore3D.eventQueue.push({ event: 'drag.end' });
+      if (e.pointerType === 'touch') rulesStore3D.eventQueue.push({ event: 'touch.dragEnd' });
+    });
     webgl.domElement.addEventListener('wheel', function (e) {
+      rulesStore3D.eventQueue.push({ event: 'mouse.wheel', extra: { delta: e.deltaY } });
       if (!currentScene) return;
       var sc = currentScene.cameraConfig && currentScene.cameraConfig.smartCamera;
       if (sc && sc.mode === 'third_person_orbit') {
         sc.distance = Math.max(2.5, Math.min(35, (sc.distance || 10) + e.deltaY * 0.01));
       }
     }, { passive: true });
-
-    function cmpVal3D(a, op, b) {
-      var an = Number(a), bn = Number(b);
-      if (op === '>') return an > bn;
-      if (op === '>=') return an >= bn;
-      if (op === '<') return an < bn;
-      if (op === '<=') return an <= bn;
-      if (op === '!=') return String(a) !== String(b);
-      return !isNaN(an) && !isNaN(bn) ? an === bn : String(a) === String(b);
-    }
 
     function resolveTarget3D(ref, owner, other) {
       if (!ref) return owner;
@@ -4800,73 +4854,210 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       return (activeSim && activeSim.objects.find(function (o) { return o.id === s || o.name === s; })) || owner;
     }
 
-    function evalCondition3D(c, owner, other) {
-      if (c.type === 'boolean') {
-        var bVal = c.variable ? Boolean(variables.get(c.variable)) : false;
-        return bVal === (c.value === undefined ? true : Boolean(c.value));
-      }
-      if (c.type === 'variable.compare') {
-        var lhs = c.variable ? (variables.get(c.variable) !== undefined ? variables.get(c.variable) : 0) : 0;
-        var rhs = c.secondaryVariable ? variables.get(c.secondaryVariable) : (c.value !== undefined ? c.value : 0);
-        return cmpVal3D(lhs, c.operator || '==', rhs);
-      }
-      if (c.type === 'variable.objectCompare') {
-        var vl = c.variable ? (variables.get(c.variable) !== undefined ? variables.get(c.variable) : 0) : 0;
-        var vr = c.secondaryVariable ? (variables.get(c.secondaryVariable) !== undefined ? variables.get(c.secondaryVariable) : 0) : 0;
-        return cmpVal3D(vl, c.operator || '==', vr);
-      }
-      if (c.type === 'input.held') return Boolean(c.key && heldKeys.has(c.key));
-      if (c.type === 'object.visible') {
-        var tv = resolveTarget3D(c.target, owner, other);
-        return Boolean(tv && tv.visible === (c.value === undefined ? true : Boolean(c.value)));
-      }
-      if (c.type === 'object.exists') return Boolean(resolveTarget3D(c.target, owner, other));
-      if (c.type === 'object.grounded') {
-        var tg = resolveTarget3D(c.target, owner, other);
-        return Boolean(tg && tg.isGrounded === (c.value === undefined ? true : Boolean(c.value)));
-      }
-      if (c.type === 'object.hasTag') {
-        var ht = resolveTarget3D(c.target, owner, other);
-        var tagStr = String(c.tag || c.value || '').trim();
-        return Boolean(ht && tagStr && ht.tags && ht.tags.indexOf(tagStr) >= 0);
-      }
-      if (c.type === 'health.compare') {
-        var ho = resolveTarget3D(c.target, owner, other);
-        return ho ? cmpVal3D(ho.hp !== undefined ? ho.hp : 100, c.operator || '<=', Number(c.value || 0)) : false;
-      }
-      if (c.type === 'state.is') {
-        var so = resolveTarget3D(c.target, owner, other);
-        return Boolean(so && so.currentAnimState === String(c.value || ''));
-      }
-      if (c.type === 'distance.less' || c.type === 'distance.greater') {
-        var da = resolveTarget3D(c.target, owner, other);
-        var db = resolveTarget3D(c.secondaryTarget, owner, other);
-        if (!da || !db || !da.visible || !db.visible) return false;
-        var dist3 = Math.hypot(da.t3.x - db.t3.x, da.t3.y - db.t3.y, da.t3.z - db.t3.z);
-        return c.type === 'distance.less' ? dist3 <= Number(c.value || 5) : dist3 > Number(c.value || 10);
-      }
-      if (c.type === 'random.chance') return Math.random() * 100 < Math.max(0, Math.min(100, Number(c.value !== undefined ? c.value : 50)));
-      return true;
+    function unwrapRuleObj3D(o) {
+      return o && o.__raw ? o.__raw : o;
+    }
+
+    function wrapRuleObj3D(o) {
+      if (!o) return null;
+      if (o.__isRuleWrap) return o;
+      return {
+        __isRuleWrap: true,
+        __raw: o,
+        get id() { return o.id; },
+        get name() { return o.name; },
+        get x() { return o.t3.x; },
+        set x(v) { o.t3.x = Number(v || 0); trimeshCache.delete(o.id); },
+        get y() { return o.t3.y; },
+        set y(v) { o.t3.y = Number(v || 0); trimeshCache.delete(o.id); },
+        get z() { return o.t3.z; },
+        set z(v) { o.t3.z = Number(v || 0); trimeshCache.delete(o.id); },
+        get vx() { return o.vx || 0; },
+        set vx(v) { o.vx = Number(v || 0); },
+        get vy() { return o.vy || 0; },
+        set vy(v) { o.vy = Number(v || 0); },
+        get vz() { return o.vz || 0; },
+        set vz(v) { o.vz = Number(v || 0); },
+        get rotation() { return o.t3.ry || 0; },
+        set rotation(v) { o.t3.ry = Number(v || 0); },
+        get scaleX() { return o.t3.sx !== undefined ? o.t3.sx : 1; },
+        set scaleX(v) { o.t3.sx = Number(v || 1); },
+        get scaleY() { return o.t3.sy !== undefined ? o.t3.sy : 1; },
+        set scaleY(v) { o.t3.sy = Number(v || 1); },
+        get scaleZ() { return o.t3.sz !== undefined ? o.t3.sz : 1; },
+        set scaleZ(v) { o.t3.sz = Number(v || 1); },
+        get width() { return Math.abs(o.t3.sx || 1); },
+        get height() { return Math.abs(o.t3.sy || 1); },
+        get opacity() { return o.source.opacity !== undefined ? o.source.opacity : 1; },
+        set opacity(v) { o.source.opacity = Math.max(0, Math.min(1, Number(v))); },
+        get color() { return (o.source.mesh3d && o.source.mesh3d.color) || '#ffffff'; },
+        get layer() { return o.layer || 'Default'; },
+        set layer(v) { o.layer = String(v || 'Default'); },
+        get parentId() { return o.source.parentId || null; },
+        get tags() { return o.tags || []; },
+        set tags(v) { o.tags = Array.isArray(v) ? v : []; },
+        get visible() { return o.visible; },
+        set visible(v) { setVis3D(o, Boolean(v)); },
+        get grounded() { return Boolean(o.isGrounded); },
+        get hp() { return o.hp !== undefined ? o.hp : 100; },
+        set hp(v) { o.hp = Math.max(0, Number(v || 0)); },
+        get maxHp() { return o.maxHp || 100; },
+        get state() { return o.currentAnimState || ''; },
+        get flipped() { return Boolean(o.flipped); },
+        get animating() { return Boolean(!o.animFinished && o.activeClip); },
+        get onWall() { return Boolean(o.onWall); },
+        get onCeiling() { return Boolean(o.onCeiling); },
+        get inWater() { return Boolean(activeSim && activeSim.inWaterObjects.has(o.id)); },
+        get invulnerableTimer() { return o.invulnTimer || 0; },
+        get screenX() {
+          var vP = new THREE.Vector3(o.t3.x, o.t3.y, o.t3.z).project(camera);
+          return (vP.x * 0.5 + 0.5) * (stageWrap.clientWidth || 1280);
+        },
+        get screenY() {
+          var vP2 = new THREE.Vector3(o.t3.x, o.t3.y, o.t3.z).project(camera);
+          return (-vP2.y * 0.5 + 0.5) * (stageWrap.clientHeight || 720);
+        }
+      };
     }
 
     function executeAction3D(act, owner, other) {
+      owner = unwrapRuleObj3D(owner);
+      other = unwrapRuleObj3D(other);
       var p = act.parameters || {};
       var tgt = resolveTarget3D(p.target, owner, other);
-      if (act.type === 'variable.set' && typeof p.variable === 'string') variables.set(p.variable, isNaN(Number(p.value)) ? p.value : Number(p.value));
+      if (act.type === 'variable.set' && typeof p.variable === 'string') variables.set(p.variable, nxEvalExpr(p.value, variables, null, null, { owner: wrapRuleObj3D(owner), other: wrapRuleObj3D(other) }));
       else if (act.type === 'variable.add' && typeof p.variable === 'string') variables.set(p.variable, Number(variables.get(p.variable) || 0) + Number(p.amount || 1));
-      else if (act.type === 'audio.play') playSfx(String(p.assetId || p.preset || 'coin'), Number(p.volume !== undefined ? p.volume : 1));
+      else if (act.type === 'audio.play' || act.type === 'audio.beep' || act.type === 'audio.playSpatial' || act.type === 'audio.playRandom') playSfx(String(p.assetId || p.preset || 'coin'), Number(p.volume !== undefined ? p.volume : 1));
       else if (act.type === 'music.play' && p.assetId) playMusic(p.assetId, Number(p.volume !== undefined ? p.volume : 0.8), p.loop !== false);
-      else if (act.type === 'music.stop' || act.type === 'audio.stopAll') stopMusic();
-      else if (act.type === 'audio.setVolume') {
+      else if (act.type === 'music.stop' || act.type === 'audio.stopAll' || act.type === 'music.pause') stopMusic();
+      else if (act.type === 'audio.setVolume' || act.type === 'audio.fadeVolume' || act.type === 'audio.muteChannel') {
         var ch3 = String(p.channel || 'master');
-        audioBuses[ch3] = Math.max(0, Math.min(1, Number(p.volume !== undefined ? p.volume : 0.8)));
+        audioBuses[ch3] = act.type === 'audio.muteChannel' ? (p.muted === false ? 1 : 0) : Math.max(0, Math.min(1, Number(p.volume !== undefined ? p.volume : 0.8)));
         if (currentMusic) currentMusic.gain.gain.value = currentMusic.vol * channelGain('music');
       }
-      else if ((act.type === 'object.destroy' || act.type === 'object.hide') && tgt) setVis3D(tgt, false);
+      else if ((act.type === 'object.destroy' || act.type === 'object.hide') && tgt) {
+        setVis3D(tgt, false);
+        if (act.type === 'object.destroy') rulesStore3D.eventQueue.push({ event: 'object.destroyed', owner: wrapRuleObj3D(tgt) });
+      }
       else if (act.type === 'object.show' && tgt) setVis3D(tgt, true);
       else if (act.type === 'object.move' && tgt) { tgt.t3.x += Number(p.dx || 0); tgt.t3.y += Number(p.dy || 0); tgt.t3.z += Number(p.dz || 0); trimeshCache.delete(tgt.id); }
       else if (act.type === 'object.teleport' && tgt) { tgt.t3.x = Number(p.x !== undefined ? p.x : tgt.t3.x); tgt.t3.y = Number(p.y !== undefined ? p.y : tgt.t3.y); tgt.t3.z = Number(p.z !== undefined ? p.z : tgt.t3.z); trimeshCache.delete(tgt.id); }
+      else if (act.type === 'object.setProperty' && tgt) {
+        var prp = String(p.property || 'opacity'), pv = p.value;
+        if (prp === 'x') tgt.t3.x = Number(pv || 0);
+        else if (prp === 'y') tgt.t3.y = Number(pv || 0);
+        else if (prp === 'z') tgt.t3.z = Number(pv || 0);
+        else if (prp === 'rotation' || prp === 'ry') tgt.t3.ry = Number(pv || 0);
+        else if (prp === 'scaleX' || prp === 'sx') tgt.t3.sx = Number(pv || 1);
+        else if (prp === 'scaleY' || prp === 'sy') tgt.t3.sy = Number(pv || 1);
+        else if (prp === 'scaleZ' || prp === 'sz') tgt.t3.sz = Number(pv || 1);
+        else if (prp === 'opacity') tgt.source.opacity = Math.max(0, Math.min(1, Number(pv)));
+        else if (prp === 'layer') tgt.layer = String(pv || 'Default');
+        trimeshCache.delete(tgt.id);
+      }
+      else if (act.type === 'object.setColor' && tgt) {
+        if (tgt.source.mesh3d) tgt.source.mesh3d.color = String(p.color || '#ffffff');
+        var mb = meshBindings.get(tgt.id);
+        if (mb && mb.material && mb.material.color) mb.material.color.set(String(p.color || '#ffffff'));
+      }
+      else if (act.type === 'object.addTag' && tgt && p.tag) {
+        if (!Array.isArray(tgt.tags)) tgt.tags = [];
+        if (tgt.tags.indexOf(String(p.tag)) < 0) tgt.tags.push(String(p.tag));
+      }
+      else if (act.type === 'object.removeTag' && tgt && p.tag && Array.isArray(tgt.tags)) {
+        tgt.tags = tgt.tags.filter(function (t) { return t !== String(p.tag); });
+      }
+      else if ((act.type === 'object.spawn' || act.type === 'prefab.spawn') && activeSim) {
+        var pfKey = String(p.prefabId || p.templateId || p.objectId || p.name || '');
+        var pf = prefabMap3D.get(pfKey) || Array.from(prefabMap3D.values()).find(function (pr) { return pr.name === pfKey; });
+        var sx3 = Number(p.x !== undefined ? p.x : (tgt ? tgt.t3.x : 0));
+        var sy3 = Number(p.y !== undefined ? p.y : (tgt ? tgt.t3.y + 0.5 : 1));
+        var sz3 = Number(p.z !== undefined ? p.z : (tgt ? tgt.t3.z : 0));
+        if (pf && pf.objects && pf.objects.length > 0) {
+          var baseTpl = cloneData(pf.objects[0]);
+          activeSim.spawnCounter = (activeSim.spawnCounter || 0) + 1;
+          baseTpl.id = 'sp3d_' + Date.now() + '_' + activeSim.spawnCounter;
+          baseTpl.visible = true;
+          baseTpl.transform3d = Object.assign({ x: sx3, y: sy3, z: sz3, rx: 0, ry: 0, rz: 0, sx: 1, sy: 1, sz: 1 }, baseTpl.transform3d || {}, { x: sx3, y: sy3, z: sz3 });
+          var stPf = activeSim.mountObject(baseTpl, [], activeSim.softBodySims, activeSim.vehicleSims);
+          activeSim.objects.push(stPf);
+          rulesStore3D.eventQueue.push({ event: 'object.spawned', owner: wrapRuleObj3D(stPf) });
+        } else {
+          var hSp = makeScriptApi3D(FIXED_DT).spawn.primitive('box', { x: sx3, y: sy3, z: sz3, color: String(p.color || '#38bdf8'), dynamic: p.dynamic !== false });
+          if (hSp) {
+            var spRaw = activeSim.objects.find(function (x) { return x.id === hSp.id; });
+            if (spRaw) {
+              if (p.tag) spRaw.tags.push(String(p.tag));
+              rulesStore3D.eventQueue.push({ event: 'object.spawned', owner: wrapRuleObj3D(spRaw) });
+            }
+          }
+        }
+      }
       else if (act.type === 'physics.impulse' && tgt) { tgt.vx += Number(p.ix || 0); tgt.vy += Number(p.iy !== undefined ? p.iy : 7); tgt.vz += Number(p.iz || 0); }
+      else if (act.type === 'physics.setVelocity' && tgt) {
+        if (p.vx !== undefined) tgt.vx = Number(p.vx);
+        if (p.vy !== undefined) tgt.vy = Number(p.vy);
+        if (p.vz !== undefined) tgt.vz = Number(p.vz);
+      }
+      else if (act.type === 'physics.explosion' && activeSim) {
+        var ex = Number(p.x !== undefined ? p.x : (tgt ? tgt.t3.x : 0));
+        var ey = Number(p.y !== undefined ? p.y : (tgt ? tgt.t3.y : 0));
+        var ez = Number(p.z !== undefined ? p.z : (tgt ? tgt.t3.z : 0));
+        var radE = Math.max(1, Number(p.radius || 8));
+        var frcE = Number(p.force || 14);
+        activeSim.objects.forEach(function (eo) {
+          if (!eo.visible) return;
+          var dxE = eo.t3.x - ex, dyE = eo.t3.y - ey, dzE = eo.t3.z - ez;
+          var dE = Math.hypot(dxE, dyE, dzE) || 0.1;
+          if (dE <= radE && eo.source.physics3d && eo.source.physics3d.bodyType === 'dynamic') {
+            var fall = 1 - dE / radE;
+            eo.vx += (dxE / dE) * frcE * fall;
+            eo.vy += Math.max(0.4, dyE / dE + 0.5) * frcE * fall;
+            eo.vz += (dzE / dE) * frcE * fall;
+          }
+        });
+        burstParticles3D(ex, ey, ez, 24, { colorStart: '#f97316', speedMin: 50, speedMax: 140, sizeStart: 0.45, lifetime: 0.55 });
+      }
+      else if (act.type === 'combat.shoot' && tgt && activeSim) {
+        var yawS = (tgt.t3.ry || 0) * DEG2RAD;
+        var dxS = Number(p.dirX !== undefined ? p.dirX : Math.sin(yawS));
+        var dzS = Number(p.dirZ !== undefined ? p.dirZ : Math.cos(yawS));
+        var lenS = Math.hypot(dxS, dzS) || 1;
+        var spdS = Number(p.speed || 18);
+        var prH = makeScriptApi3D(FIXED_DT).spawn.primitive('sphere', {
+          x: tgt.t3.x + (dxS / lenS) * 1.1, y: tgt.t3.y + 0.8, z: tgt.t3.z + (dzS / lenS) * 1.1,
+          sx: 0.3, sy: 0.3, sz: 0.3, color: String(p.color || '#facc15'), dynamic: true, name: 'Proyectil'
+        });
+        if (prH) {
+          var prRaw = activeSim.objects.find(function (x) { return x.id === prH.id; });
+          if (prRaw) {
+            prRaw.tags.push(String(p.tag || 'projectile'));
+            prRaw.vx = (dxS / lenS) * spdS; prRaw.vy = Number(p.dirY || 0) * spdS; prRaw.vz = (dzS / lenS) * spdS;
+            if (prRaw.source.physics3d) prRaw.source.physics3d.gravityScale = 0;
+          }
+        }
+      }
+      else if (act.type === 'combat.damageArea' && activeSim) {
+        var dax = Number(p.x !== undefined ? p.x : (tgt ? tgt.t3.x : 0));
+        var day = Number(p.y !== undefined ? p.y : (tgt ? tgt.t3.y : 0));
+        var daz = Number(p.z !== undefined ? p.z : (tgt ? tgt.t3.z : 0));
+        var dar = Number(p.radius || 5), dad = Number(p.amount || 20);
+        activeSim.objects.forEach(function (ao) {
+          if (!ao.visible || (tgt && ao.id === tgt.id)) return;
+          if (p.tag && (!ao.tags || ao.tags.indexOf(String(p.tag)) < 0)) return;
+          if (Math.hypot(ao.t3.x - dax, ao.t3.y - day, ao.t3.z - daz) <= dar && ao.invulnTimer <= 0) {
+            ao.hp = Math.max(0, (ao.hp !== undefined ? ao.hp : 100) - dad);
+            ao.invulnTimer = 0.25;
+            if (ao.hp <= 0) rulesStore3D.eventQueue.push({ event: 'health.zero', owner: wrapRuleObj3D(ao) });
+          }
+        });
+      }
+      else if (act.type === 'combat.knockback' && tgt) {
+        var kbSrc = resolveTarget3D(p.from, owner, other) || owner;
+        var kdx = kbSrc ? tgt.t3.x - kbSrc.t3.x : 0, kdz = kbSrc ? tgt.t3.z - kbSrc.t3.z : 1;
+        var kd = Math.hypot(kdx, kdz) || 1, kF = Number(p.force || 10);
+        tgt.vx += (kdx / kd) * kF; tgt.vy += Number(p.upForce !== undefined ? p.upForce : 4); tgt.vz += (kdz / kd) * kF;
+      }
       else if (act.type === 'health.damage' && tgt) {
         var dmg3 = Math.max(0, Number(p.amount || 10));
         if (tgt.invulnTimer <= 0) {
@@ -4874,6 +5065,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           tgt.invulnTimer = Number(p.invulnerability !== undefined ? p.invulnerability : 0.35);
           var priP = resolvePlayer3d(activeSim ? activeSim.objects : []);
           if (priP && priP.id === tgt.id) { variables.set('salud', Math.round(tgt.hp)); activeSim.queuedEvents.push('player_hit'); }
+          if (tgt.hp <= 0) rulesStore3D.eventQueue.push({ event: 'health.zero', owner: wrapRuleObj3D(tgt) });
         }
       }
       else if (act.type === 'health.heal' && tgt) {
@@ -4884,6 +5076,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       }
       else if ((act.type === 'anim3d.setState' || act.type === 'state.set') && tgt) {
         var stName = String(p.state || p.stateName || 'idle');
+        var prevS = tgt.currentAnimState;
         tgt.currentAnimState = stName;
         tgt.animProgress = 0;
         tgt._lastSeenAnimProgress = 0;
@@ -4896,9 +5089,11 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           tgt.animTimeScale = Math.max(0.1, fsmNode.timeScale || 1);
           tgt.animLoopMode = fsmNode.loopMode || 'LoopRepeat';
         }
+        if (prevS !== stName) rulesStore3D.eventQueue.push({ event: 'object.stateChanged', owner: wrapRuleObj3D(tgt), extra: { state: stName } });
       }
-      else if (act.type === 'ai.chase' && tgt) {
-        tgt.source.aiAgent = Object.assign({ enabled: true, mode: 'chase', speed: 3.8, stoppingDistance: 1.2 }, tgt.source.aiAgent || {}, { enabled: true, mode: 'chase', targetObjectId: p.targetObjectId ? String(p.targetObjectId) : (tgt.source.aiAgent && tgt.source.aiAgent.targetObjectId) });
+      else if ((act.type === 'ai.chase' || act.type === 'ai.flee' || act.type === 'ai.patrol') && tgt) {
+        var aiMode = act.type === 'ai.flee' ? 'flee' : act.type === 'ai.patrol' ? 'patrol' : 'chase';
+        tgt.source.aiAgent = Object.assign({ enabled: true, mode: aiMode, speed: 3.8, stoppingDistance: 1.2 }, tgt.source.aiAgent || {}, { enabled: true, mode: aiMode, targetObjectId: p.targetObjectId ? String(p.targetObjectId) : (tgt.source.aiAgent && tgt.source.aiAgent.targetObjectId) });
       }
       else if (act.type === 'ai.moveTo' && tgt) {
         tgt.source.aiAgent = Object.assign({ enabled: true, mode: 'moveTo', speed: 3.8, stoppingDistance: 1.0 }, tgt.source.aiAgent || {}, { enabled: true, mode: 'moveTo', targetX: Number(p.x !== undefined ? p.x : tgt.t3.x), targetZ: Number(p.z !== undefined ? p.z : tgt.t3.z) });
@@ -4907,6 +5102,15 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       else if (act.type === 'ai.stop' && tgt) {
         if (tgt.source.aiAgent) tgt.source.aiAgent.mode = 'idle';
         tgt.vx = 0; tgt.vz = 0;
+      }
+      else if (act.type === 'camera.fov' && activeSim) {
+        activeSim.cameraState.fov = Math.max(20, Math.min(120, Number(p.fov || 60)));
+      }
+      else if (act.type === 'world.ambientLight') {
+        if (ambientLightRef) {
+          if (p.color) ambientLightRef.color.set(String(p.color));
+          if (p.intensity !== undefined) ambientLightRef.intensity = Number(p.intensity);
+        }
       }
       else if (act.type === 'camera.switch' && activeSim) {
         var cRef = String(p.target || p.cameraId || '');
@@ -4941,6 +5145,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
             activeSim.mountedActorId = null;
             activeSim.cameraFollowOverride3D = null;
             activeSim.cameraManualLock = false;
+            rulesStore3D.eventQueue.push({ event: 'vehicle.exited', owner: wrapRuleObj3D(actorV), other: wrapRuleObj3D(vehV) });
           } else if (!activeSim.mountedVehicleId) {
             var vDist = Math.hypot(actorV.t3.x - vehV.t3.x, actorV.t3.z - vehV.t3.z);
             var maxD = Number(p.maxDistance !== undefined ? p.maxDistance : 12);
@@ -4952,6 +5157,7 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
               actorV.t3.x = vehV.t3.x; actorV.t3.y = vehV.t3.y; actorV.t3.z = vehV.t3.z;
               activeSim.cameraFollowOverride3D = (vehV.source.vehicle && vehV.source.vehicle.parts && vehV.source.vehicle.parts.cameraId) || vehV.id;
               activeSim.cameraManualLock = false;
+              rulesStore3D.eventQueue.push({ event: 'vehicle.entered', owner: wrapRuleObj3D(actorV), other: wrapRuleObj3D(vehV) });
             }
           }
         }
@@ -4969,10 +5175,88 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       else if (act.type === 'ui.closeInterface') setWidgetDisplay3D(String(p.target || ''), 'close');
       else if (act.type === 'ui.toggleInterface') setWidgetDisplay3D(String(p.target || ''), 'toggle');
       else if (act.type === 'dialogue.start' && p.dialogueId) startDialogue3D(String(p.dialogueId));
+      else if (act.type === 'scene.pause') setPaused(p.paused !== undefined ? Boolean(p.paused) : !paused);
       else if (act.type === 'scene.load' && p.sceneId) loadScene3D(String(p.sceneId));
       else if (act.type === 'scene.nextLevel') { var idx = scenes.findIndex(function (s) { return s.id === currentScene.id; }); if (scenes[idx + 1]) loadScene3D(scenes[idx + 1].id); }
       else if (act.type === 'scene.restart') loadScene3D(currentScene.id);
       else if (act.type === 'event.emit' && typeof p.eventName === 'string') activeSim.queuedEvents.push(p.eventName);
+      else if (act.type === 'object.spawnInArea' && activeSim) {
+        var mnX3 = Number(p.minX !== undefined ? p.minX : -12), mxX3 = Number(p.maxX !== undefined ? p.maxX : 12);
+        var mnZ3 = Number(p.minY !== undefined ? p.minY : -12), mxZ3 = Number(p.maxY !== undefined ? p.maxY : 12);
+        var sxA = mnX3 + Math.random() * (mxX3 - mnX3), szA = mnZ3 + Math.random() * (mxZ3 - mnZ3);
+        var hSpA = makeScriptApi3D(FIXED_DT).spawn.primitive('box', { x: sxA, y: Number(p.y || 1), z: szA, color: String(p.color || '#38bdf8'), dynamic: p.dynamic !== false });
+        if (hSpA) {
+          var spRawA = activeSim.objects.find(function (x) { return x.id === hSpA.id; });
+          if (spRawA) rulesStore3D.eventQueue.push({ event: 'object.created', owner: wrapRuleObj3D(spRawA) });
+        }
+      }
+      else if ((act.type === 'object.rotateToward' || act.type === 'ai.lookAt') && tgt) {
+        var lkO3 = resolveTarget3D(p.lookAtTarget || p.lookTarget, owner, other);
+        if (lkO3) tgt.t3.ry = Math.atan2(lkO3.t3.x - tgt.t3.x, lkO3.t3.z - tgt.t3.z) * (180 / Math.PI);
+      }
+      else if (act.type === 'object.flip' && tgt) {
+        tgt.flipped = !tgt.flipped;
+        tgt.t3.ry = (tgt.t3.ry + 180) % 360;
+      }
+      else if ((act.type === 'object.flash' || act.type === 'object.shake') && tgt) {
+        if (tgt.id) activeSim.hitFlashTimers && activeSim.hitFlashTimers.set(tgt.id, Number(p.duration || 0.2));
+      }
+      else if ((act.type === 'object.setSprite' || act.type === 'ui.setColor') && tgt && p.color) {
+        if (tgt.source.mesh3d) tgt.source.mesh3d.color = String(p.color);
+        var mbC = meshBindings.get(tgt.id);
+        if (mbC && mbC.material && mbC.material.color) mbC.material.color.set(String(p.color));
+      }
+      else if (act.type === 'object.setParent' && tgt) {
+        var pObj3 = p.parentTarget ? resolveTarget3D(p.parentTarget, owner, other) : null;
+        tgt.source.parentId = pObj3 ? pObj3.id : null;
+      }
+      else if (act.type === 'object.setSolid' && tgt && tgt.source.physics3d) {
+        tgt.source.physics3d.isTrigger = p.solid === false || p.solid === 'false';
+      }
+      else if (act.type === 'physics.force' && tgt) {
+        tgt.vx += Number(p.fx || 0) * FIXED_DT; tgt.vy += Number(p.fy || 0) * FIXED_DT; tgt.vz += Number(p.fz || 0) * FIXED_DT;
+      }
+      else if ((act.type === 'physics.setGravity' || act.type === 'physics.setMass' || act.type === 'physics.setFriction' || act.type === 'physics.setRestitution') && tgt) {
+        if (!tgt.source.physics3d) tgt.source.physics3d = { enabled: true, bodyType: 'dynamic', shape: 'box', mass: 1, restitution: 0.1, friction: 0.7, isTrigger: false, gravityScale: 1 };
+        if (act.type === 'physics.setGravity') tgt.source.physics3d.gravityScale = Number(p.gravityScale !== undefined ? p.gravityScale : 1);
+        if (act.type === 'physics.setMass') tgt.source.physics3d.mass = Math.max(0.05, Number(p.mass || 1));
+        if (act.type === 'physics.setFriction') tgt.source.physics3d.friction = Math.max(0, Number(p.friction !== undefined ? p.friction : 0.7));
+        if (act.type === 'physics.setRestitution') tgt.source.physics3d.restitution = Math.max(0, Number(p.restitution !== undefined ? p.restitution : 0.1));
+      }
+      else if (act.type === 'physics.raycast' && tgt && activeSim) {
+        var rYaw = ((Number(p.angleDeg !== undefined ? p.angleDeg : tgt.t3.ry || 0)) * Math.PI) / 180;
+        var rHit = makeScriptApi3D(FIXED_DT).world.raycast(tgt.t3.x, tgt.t3.y + 0.5, tgt.t3.z, Math.sin(rYaw), 0, Math.cos(rYaw), Number(p.maxDist || 40));
+        variables.set(String(p.hitVar || 'rayHit'), Boolean(rHit && rHit.hit));
+      }
+      else if (act.type === 'health.setMax' && tgt) {
+        tgt.maxHp = Math.max(1, Number(p.maxHealth || 100));
+        if (p.healToFull !== false) tgt.hp = tgt.maxHp;
+      }
+      else if (act.type === 'ai.wander' && tgt) {
+        tgt.source.aiAgent = Object.assign({ enabled: true, mode: 'patrol', speed: 2.8, stoppingDistance: 1.0 }, tgt.source.aiAgent || {}, { enabled: true, mode: 'patrol' });
+      }
+      else if (act.type === 'camera.follow' && tgt && activeSim) {
+        activeSim.cameraFollowOverride3D = tgt.id;
+      }
+      else if (act.type === 'camera.moveTo' && activeSim && activeSim.cameraState) {
+        if (p.x !== undefined) activeSim.cameraState.posX = Number(p.x);
+        if (p.y !== undefined) activeSim.cameraState.posY = Number(p.y);
+        if (p.z !== undefined) activeSim.cameraState.posZ = Number(p.z);
+      }
+      else if (act.type === 'tween.play' && tgt && tgt.source.tweens && activeSim) {
+        tgt.source.tweens.forEach(function (tr) {
+          if (!p.trackName || tr.name === p.trackName || tr.id === p.trackName) activeSim.tweenStates3D.set(tgt.id + ':' + tr.id, { elapsed: 0, playing: true });
+        });
+      }
+      else if (act.type === 'checkpoint.save' && tgt && activeSim) {
+        activeSim.checkpoint3D = { x: tgt.t3.x, y: tgt.t3.y, z: tgt.t3.z };
+      }
+      else if (act.type === 'storage.save' && typeof p.variable === 'string') {
+        try { if (typeof localStorage !== 'undefined') localStorage.setItem('nx_var_' + p.variable, JSON.stringify(variables.get(p.variable))); } catch (_) {}
+      }
+      else if (act.type === 'storage.load' && typeof p.variable === 'string') {
+        try { if (typeof localStorage !== 'undefined') { var sv3 = localStorage.getItem('nx_var_' + p.variable); if (sv3 !== null) variables.set(p.variable, JSON.parse(sv3)); } } catch (_) {}
+      }
       else if (act.type === 'script.call' && typeof p.methodName === 'string') {
         var mName = String(p.methodName).trim();
         var hasArg = p.arg !== undefined && p.arg !== '';
@@ -5023,44 +5307,134 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
       }
     }
 
-    function executeActionList3D(actions, mechId, owner, other) {
-      for (var i = 0; i < actions.length; i++) {
-        var act = actions[i];
-        var p = act.parameters || {};
-        if (act.type === 'wait') {
-          var rem = actions.slice(i + 1);
-          if (rem.length > 0 && activeSim) {
-            activeSim.pendingWaits.push({
-              remainingSec: Math.max(0.01, Number(p.seconds || p.duration || 0.5)),
-              actions: rem,
-              mechId: mechId,
-              ownerId: owner ? owner.id : null,
-              otherId: other ? other.id : null
-            });
+    function make3DRulesAdapter() {
+      var objs = activeSim ? activeSim.objects : [];
+      return {
+        store: rulesStore3D,
+        setVar: function (k, v) { variables.set(k, v); },
+        resolveObject: function (ref, ctx) {
+          var ownRaw = ctx && ctx.owner ? unwrapRuleObj3D(ctx.owner) : null;
+          var othRaw = ctx && ctx.other ? unwrapRuleObj3D(ctx.other) : null;
+          return wrapRuleObj3D(resolveTarget3D(ref, ownRaw, othRaw));
+        },
+        getAllObjects: function () { return objs.map(wrapRuleObj3D); },
+        findByTag: function (tag) {
+          return objs.filter(function (o) { return o.visible && o.tags && o.tags.indexOf(tag) >= 0; }).map(wrapRuleObj3D);
+        },
+        findInArea: function (areaRef) {
+          var area = resolveTarget3D(areaRef, null, null);
+          if (!area) return [];
+          return objs.filter(function (o) {
+            return o.visible && o.id !== area.id && Math.hypot(o.t3.x - area.t3.x, o.t3.y - area.t3.y, o.t3.z - area.t3.z) <= Math.max(1.5, Math.abs(area.t3.sx || 2));
+          }).map(wrapRuleObj3D);
+        },
+        readObjectProp: function (wObj, prop) {
+          var r = unwrapRuleObj3D(wObj);
+          if (!r) return 0;
+          if (prop === 'x') return r.t3.x;
+          if (prop === 'y') return r.t3.y;
+          if (prop === 'z') return r.t3.z;
+          if (prop === 'vx') return r.vx;
+          if (prop === 'vy') return r.vy;
+          if (prop === 'vz') return r.vz;
+          if (prop === 'speed') return Math.hypot(r.vx, r.vy, r.vz);
+          if (prop === 'rotation' || prop === 'ry') return r.t3.ry;
+          if (prop === 'scaleX') return r.t3.sx;
+          if (prop === 'scaleY') return r.t3.sy;
+          if (prop === 'scaleZ') return r.t3.sz;
+          if (prop === 'opacity') return r.source.opacity !== undefined ? r.source.opacity : 1;
+          if (prop === 'hp') return r.hp;
+          if (prop === 'layer') return r.layer;
+          return wObj[prop] !== undefined ? wObj[prop] : 0;
+        },
+        isInArea: function (wObj, areaRef) {
+          var a = unwrapRuleObj3D(wObj);
+          var area = resolveTarget3D(areaRef, null, null);
+          if (!a || !area || !a.visible) return false;
+          var hx = Math.max(1, Math.abs(area.t3.sx || 2) * 0.6), hy = Math.max(1, Math.abs(area.t3.sy || 2) * 0.6), hz = Math.max(1, Math.abs(area.t3.sz || 2) * 0.6);
+          return Math.abs(a.t3.x - area.t3.x) <= hx && Math.abs(a.t3.y - area.t3.y) <= hy && Math.abs(a.t3.z - area.t3.z) <= hz;
+        },
+        areTouching: function (wA, wB) {
+          var a = unwrapRuleObj3D(wA), b = unwrapRuleObj3D(wB);
+          if (!a || !b || !activeSim) return false;
+          var key = [a.id, b.id].sort().join('|');
+          return activeSim.prevCollisions.has(key);
+        },
+        isOnScreen: function (wObj) {
+          var o = unwrapRuleObj3D(wObj);
+          if (!o || !o.visible) return false;
+          var v = new THREE.Vector3(o.t3.x, o.t3.y, o.t3.z).project(camera);
+          return v.z >= -1 && v.z <= 1 && Math.abs(v.x) <= 1.05 && Math.abs(v.y) <= 1.05;
+        },
+        hasLineOfSight: function (wA, wB) {
+          var a = unwrapRuleObj3D(wA), b = unwrapRuleObj3D(wB);
+          if (!a || !b) return false;
+          var dx = b.t3.x - a.t3.x, dy = b.t3.y - a.t3.y, dz = b.t3.z - a.t3.z;
+          var dist = Math.hypot(dx, dy, dz);
+          if (dist < 0.05) return true;
+          var hit = makeScriptApi3D(FIXED_DT).world.raycast(a.t3.x, a.t3.y + 0.6, a.t3.z, dx, dy, dz, dist);
+          return !hit.hit || hit.objectId === b.id || hit.distance >= dist - 0.5;
+        },
+        distanceBetween: function (wA, wB) {
+          var a = unwrapRuleObj3D(wA), b = unwrapRuleObj3D(wB);
+          if (!a || !b) return Infinity;
+          return Math.hypot(a.t3.x - b.t3.x, a.t3.y - b.t3.y, a.t3.z - b.t3.z);
+        },
+        isKeyHeld: function (k) { return heldKeys.has(k); },
+        getPointer: function () { return pointerPos3D; },
+        isPaused: function () { return paused; },
+        getSceneName: function () { return currentScene ? currentScene.name : ''; },
+        getSceneId: function () { return currentScene ? currentScene.id : ''; },
+        damageObject: function (objId, dmg) {
+          var ob = objs.find(function (x) { return x.id === objId; });
+          if (ob && ob.invulnTimer <= 0) {
+            ob.hp = Math.max(0, (ob.hp !== undefined ? ob.hp : 100) - Number(dmg || 0));
+            if (ob.hp <= 0) rulesStore3D.eventQueue.push({ event: 'health.zero', owner: wrapRuleObj3D(ob) });
           }
-          break;
+        },
+        callSubroutine: function (subRef, ctx, callParams) {
+          var targetMech = (currentScene.mechanics || []).find(function (m) {
+            return m.trigger && m.trigger.event === 'rule.subroutine' && (m.id === subRef || m.name === subRef || m.trigger.eventName === subRef);
+          });
+          if (targetMech) nxExecuteMechanicWithBranches(targetMech, make3DRulesAdapter(), ctx, callParams);
+        },
+        executeAction: function (act, ctx) {
+          executeAction3D(act, ctx ? ctx.owner : null, ctx ? ctx.other : null);
         }
-        executeAction3D(act, owner, other);
-      }
+      };
+    }
+
+    function executeActionList3D(actions, mechId, owner, other) {
+      nxExecuteActionList(actions || [], mechId || 'm', make3DRulesAdapter(), {
+        owner: wrapRuleObj3D(unwrapRuleObj3D(owner)),
+        other: wrapRuleObj3D(unwrapRuleObj3D(other))
+      });
     }
 
     function runMechanics3D(event, owner, other, extra) {
-      var mechs = (currentScene.mechanics || []).filter(function (m) { return m.enabled; }).sort(function (a, b) { return (b.priority || 0) - (a.priority || 0); });
+      var mechs = (currentScene.mechanics || []).slice().sort(function (a, b) { return (b.priority || 0) - (a.priority || 0); });
+      var ownRaw = unwrapRuleObj3D(owner), othRaw = unwrapRuleObj3D(other);
+      var ctx = { owner: wrapRuleObj3D(ownRaw), other: wrapRuleObj3D(othRaw), extra: extra };
+      var adapter = make3DRulesAdapter();
       for (var i = 0; i < mechs.length; i++) {
         var m = mechs[i];
-        if (!m.trigger || m.trigger.event !== event) continue;
-        if (m.trigger.sourceObjectId && owner && m.trigger.sourceObjectId !== owner.id) continue;
-        if (m.trigger.target && other) {
+        if (!m.trigger || !nxEventMatches(m.trigger.event, event)) continue;
+        if (m.trigger.sourceObjectId && ownRaw && m.trigger.sourceObjectId !== ownRaw.id) continue;
+        if (m.trigger.target && othRaw) {
           var tgt = m.trigger.target;
-          if (!(other.id === tgt || other.name === tgt || (other.tags && other.tags.indexOf(tgt) >= 0) || other.layer === tgt)) continue;
+          if (!(othRaw.id === tgt || othRaw.name === tgt || (othRaw.tags && othRaw.tags.indexOf(tgt) >= 0) || othRaw.layer === tgt)) continue;
         } else if (m.trigger.target && event.indexOf('collision.') === 0) continue;
         if (m.trigger.key && extra && extra.key && m.trigger.key !== extra.key) continue;
         if (m.trigger.eventName && extra && extra.eventName && m.trigger.eventName !== extra.eventName) continue;
-        var conds = m.conditions || [];
-        var comb = m.conditionCombinator || 'all';
-        var ok = conds.length === 0 ? true : comb === 'any' ? conds.some(function (c) { return evalCondition3D(c, owner, other); }) : comb === 'none' ? conds.every(function (c) { return !evalCondition3D(c, owner, other); }) : conds.every(function (c) { return evalCondition3D(c, owner, other); });
-        if (!ok) continue;
-        executeActionList3D(m.actions || [], m.id, owner, other);
+        if (m.trigger.variable && extra && extra.variable && m.trigger.variable !== extra.variable) continue;
+        if (m.trigger.intervalSec && m.trigger.event === 'timer.elapsed') {
+          var accKey = m.id + ':t';
+          var acc = (rulesStore3D.ruleIntervalAccumulators.get(accKey) || 0) + (extra && extra.dt ? extra.dt : FIXED_DT);
+          var lim = Math.max(0.05, Number(m.trigger.intervalSec || 1));
+          if (acc < lim) { rulesStore3D.ruleIntervalAccumulators.set(accKey, acc); continue; }
+          rulesStore3D.ruleIntervalAccumulators.set(accKey, acc - lim);
+        }
+        nxExecuteMechanicWithBranches(m, adapter, ctx);
       }
     }
 
@@ -5113,7 +5487,9 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         webgl.setPixelRatio(currentActiveDpr3D);
       }
       if (!paused && activeSim) {
-        activeSim.elapsedTime += dt;
+        var scaledFrameDt = dt * Math.max(0.05, rulesStore3D.timeScale || 1);
+        activeSim.elapsedTime += scaledFrameDt;
+        nxStepRulesMaintenance(rulesStore3D, make3DRulesAdapter(), scaledFrameDt);
         if (activeDialogue3D && !activeDialogue3D.finishedTyping) {
           activeDialogue3D.revealedChars = Math.min(activeDialogue3D.fullText.length, activeDialogue3D.revealedChars + activeDialogue3D.typewriterSpeed * dt);
           if (activeDialogue3D.revealedChars >= activeDialogue3D.fullText.length) activeDialogue3D.finishedTyping = true;
@@ -5150,7 +5526,11 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
             }
           });
         });
-        if (!activeSim.started) { activeSim.started = true; runMechanics3D('scene.start'); }
+        if (!activeSim.started) {
+          activeSim.started = true;
+          runMechanics3D('scene.start');
+          runMechanics3D('scene.loaded');
+        }
         objs.forEach(function (kfO) {
           if (!isWorldVisible3D(kfO, objs) || !kfO.source.tweens || kfO.source.tweens.length === 0) return;
           kfO.source.tweens.forEach(function (tr) {
@@ -6320,35 +6700,113 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
           }
 
           curCollisions.forEach(function (pair) {
+            var ps = pair.split('|'), oA = objs.find(function (o) { return o.id === ps[0]; }), oB = objs.find(function (o) { return o.id === ps[1]; });
+            if (!oA || !oB) return;
+            runMechanics3D('collision.stay', oA, oB);
+            runMechanics3D('collision.stay', oB, oA);
             if (!activeSim.prevCollisions.has(pair)) {
-              var ps = pair.split('|'), oA = objs.find(function (o) { return o.id === ps[0]; }), oB = objs.find(function (o) { return o.id === ps[1]; });
-              if (oA && oB) {
-                runMechanics3D('collision.enter', oA, oB);
-                runMechanics3D('collision.enter', oB, oA);
-                var colApi = makeScriptApi3D(stepDt);
-                (oA.source.scriptBindings || []).forEach(function (b) {
-                  if (!b.enabled) return;
-                  var sc = compiledScripts.get(b.scriptId);
-                  if (sc && sc.hooks && typeof sc.hooks.onCollisionEnter === 'function') {
-                    var mPrm = Object.assign({}, sc.hooks.params || {}, b.params || {});
-                    try { sc.hooks.onCollisionEnter(makeScriptHandle3D(oA, mPrm), makeScriptHandle3D(oB, {}), colApi); } catch (err) { logScriptError3D('onCol:' + b.id, sc.name, err); }
-                  }
-                });
-                (oB.source.scriptBindings || []).forEach(function (b) {
-                  if (!b.enabled) return;
-                  var sc = compiledScripts.get(b.scriptId);
-                  if (sc && sc.hooks && typeof sc.hooks.onCollisionEnter === 'function') {
-                    var mPrm = Object.assign({}, sc.hooks.params || {}, b.params || {});
-                    try { sc.hooks.onCollisionEnter(makeScriptHandle3D(oB, mPrm), makeScriptHandle3D(oA, {}), colApi); } catch (err) { logScriptError3D('onCol:' + b.id, sc.name, err); }
-                  }
-                });
+              runMechanics3D('collision.enter', oA, oB);
+              runMechanics3D('collision.enter', oB, oA);
+              var colApi = makeScriptApi3D(stepDt);
+              (oA.source.scriptBindings || []).forEach(function (b) {
+                if (!b.enabled) return;
+                var sc = compiledScripts.get(b.scriptId);
+                if (sc && sc.hooks && typeof sc.hooks.onCollisionEnter === 'function') {
+                  var mPrm = Object.assign({}, sc.hooks.params || {}, b.params || {});
+                  try { sc.hooks.onCollisionEnter(makeScriptHandle3D(oA, mPrm), makeScriptHandle3D(oB, {}), colApi); } catch (err) { logScriptError3D('onCol:' + b.id, sc.name, err); }
+                }
+              });
+              (oB.source.scriptBindings || []).forEach(function (b) {
+                if (!b.enabled) return;
+                var sc = compiledScripts.get(b.scriptId);
+                if (sc && sc.hooks && typeof sc.hooks.onCollisionEnter === 'function') {
+                  var mPrm = Object.assign({}, sc.hooks.params || {}, b.params || {});
+                  try { sc.hooks.onCollisionEnter(makeScriptHandle3D(oB, mPrm), makeScriptHandle3D(oA, {}), colApi); } catch (err) { logScriptError3D('onCol:' + b.id, sc.name, err); }
+                }
+              });
+            }
+          });
+          activeSim.prevCollisions.forEach(function (prevPair) {
+            if (!curCollisions.has(prevPair)) {
+              var eps = prevPair.split('|'), eA = objs.find(function (o) { return o.id === eps[0]; }), eB = objs.find(function (o) { return o.id === eps[1]; });
+              if (eA && eB) {
+                runMechanics3D('collision.exit', eA, eB);
+                runMechanics3D('collision.exit', eB, eA);
               }
             }
           });
           activeSim.prevCollisions = curCollisions;
 
           runMechanics3D('tick');
-          jpStep.forEach(function (k) { runMechanics3D('input.pressed', undefined, undefined, { key: k }); });
+          runMechanics3D('timer.elapsed', undefined, undefined, { dt: stepDt });
+          var specialAdapter3d = make3DRulesAdapter();
+          (currentScene.mechanics || []).forEach(function (ms3) {
+            if (!ms3.trigger || ms3.trigger.event === 'rule.subroutine' || ms3.trigger.event === 'timer.elapsed') return;
+            var sp3 = nxCheckSpecialTrigger(ms3, rulesStore3D, specialAdapter3d, stepDt, {
+              isKeyDown: function (k) { return heldKeys.has(k); },
+              wasKeyDown: function (k) { return heldKeys.has(k) && !jpStep.has(k); },
+              player: primaryPlayer3d ? wrapRuleObj3D(primaryPlayer3d) : null
+            });
+            if (sp3 && sp3.matched) {
+              if (sp3.pairs && sp3.pairs.length > 0) {
+                sp3.pairs.forEach(function (pr) { nxExecuteMechanicWithBranches(ms3, specialAdapter3d, { owner: pr.owner, other: pr.other }); });
+              } else {
+                nxExecuteMechanicWithBranches(ms3, specialAdapter3d, { owner: primaryPlayer3d ? wrapRuleObj3D(primaryPlayer3d) : undefined });
+              }
+            } else if (ms3.trigger.event === 'area.enter' || ms3.trigger.event === 'area.exit') {
+              var aSrc3 = ms3.trigger.sourceObjectId ? wrapRuleObj3D(objs.find(function (x) { return x.id === ms3.trigger.sourceObjectId; })) : (primaryPlayer3d ? wrapRuleObj3D(primaryPlayer3d) : null);
+              var aTgt3 = ms3.trigger.target ? specialAdapter3d.resolveObject(ms3.trigger.target) : null;
+              if (aSrc3 && aTgt3 && aSrc3.id !== aTgt3.id) {
+                var ak3 = ms3.id + ':' + aSrc3.id + ':' + aTgt3.id;
+                var in3 = specialAdapter3d.isInArea(aSrc3, ms3.trigger.target);
+                var had3 = rulesStore3D.activeAreas.has(ak3);
+                if (in3) rulesStore3D.activeAreas.set(ak3, true); else rulesStore3D.activeAreas.delete(ak3);
+                if ((ms3.trigger.event === 'area.enter' && in3 && !had3) || (ms3.trigger.event === 'area.exit' && !in3 && had3)) {
+                  nxExecuteMechanicWithBranches(ms3, specialAdapter3d, { owner: aSrc3, other: aTgt3 });
+                }
+              }
+            }
+          });
+          jpStep.forEach(function (k) {
+            runMechanics3D('input.pressed', undefined, undefined, { key: k });
+            runMechanics3D('input.anyKey', undefined, undefined, { key: k });
+          });
+          heldKeys.forEach(function (hk) {
+            runMechanics3D('input.held', undefined, undefined, { key: hk });
+          });
+          if (fixedStepCount === 1 && releasedKeys3D.size > 0) {
+            releasedKeys3D.forEach(function (rk) { runMechanics3D('input.released', undefined, undefined, { key: rk }); });
+            releasedKeys3D.clear();
+          }
+          objs.forEach(function (mo) {
+            if (!mo.visible) return;
+            var wasG = Boolean(mo._prevGrounded3d), curG = Boolean(mo.isGrounded);
+            if (!wasG && curG) runMechanics3D('movement.landed', mo);
+            if (wasG && !curG && mo.vy > 0.5) runMechanics3D('movement.jumped', mo);
+            if (!curG && mo.vy < -0.5) runMechanics3D('movement.falling', mo);
+            if (mo.onWall) runMechanics3D('movement.wallTouch', mo);
+            if (mo.onCeiling) runMechanics3D('movement.ceilingTouch', mo);
+            mo._prevGrounded3d = curG;
+            if (mo._prevHpMech !== undefined && mo._prevHpMech !== mo.hp) {
+              runMechanics3D('health.changed', mo);
+              var hPct = (mo.hp / Math.max(1, mo.maxHp || 100)) * 100;
+              if (hPct <= 25 && mo.hp > 0) { runMechanics3D('health.lowPct', mo); runMechanics3D('health.below', mo); }
+              if (mo.hp >= (mo.maxHp || 100)) runMechanics3D('health.full', mo);
+              if (mo.hp <= 0) runMechanics3D('health.zero', mo);
+            }
+            mo._prevHpMech = mo.hp;
+          });
+          variables.forEach(function (valNow, vName) {
+            var valPrev = rulesStore3D.prevVariables.get(vName);
+            if (valNow !== valPrev) {
+              runMechanics3D('variable.changed', undefined, undefined, { variable: vName });
+              rulesStore3D.prevVariables.set(vName, valNow);
+            }
+          });
+          while (rulesStore3D.eventQueue.length > 0) {
+            var evQ = rulesStore3D.eventQueue.shift();
+            if (evQ && evQ.event) runMechanics3D(evQ.event, evQ.owner, evQ.other, evQ.extra);
+          }
           while (activeSim.queuedEvents.length > 0) { runMechanics3D('custom.event', undefined, undefined, { eventName: activeSim.queuedEvents.shift() }); }
 
           var stepScriptApi = makeScriptApi3D(stepDt);
@@ -7160,6 +7618,11 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
         }
 
         refreshWidgetsDom(false);
+        nxSyncOverlayDom(rulesOverlayHost3D, rulesStore3D, function (choiceText, choiceIdx) {
+          rulesStore3D.dialogueState = null;
+          rulesStore3D.eventQueue.push({ event: 'dialogue.choice', extra: { choice: choiceText, value: choiceIdx } });
+          rulesStore3D.eventQueue.push({ event: 'dialogue.ended' });
+        });
       }
       webgl.render(threeScene, camera);
     }

@@ -22,12 +22,12 @@ import {
 } from '../physics/collision2d';
 import type {
   ActionDefinition,
-  ConditionDefinition,
   GameMechanic,
   GameObjectData,
   I18nLocale,
   ParticleBurstVisual,
   ProjectVariable,
+  ProjectVariableValue,
   SceneData,
   SceneTransitionType,
   StageResolution,
@@ -43,7 +43,7 @@ import {
   stepExtendedObjectBehavior,
   type RuntimeParticle,
 } from './behaviorRuntime';
-import { compareValues, evaluateNumericExpression } from './expressionEvaluator';
+import { evaluateNumericExpression, type VariableMap } from './expressionEvaluator';
 import {
   compileNexusScript,
   type CompiledScriptEntry,
@@ -56,6 +56,16 @@ import { PersistenceStore } from '../wiring/persistenceStore';
 import { PortalBridge } from '../wiring/portalBridge';
 import { EngineWiringSystem } from '../wiring/wiringEngine';
 import { isObjectEffectivelyVisible } from './visibilityHibernation';
+import {
+  createRulesRuntimeStore,
+  executeActionListWithAdapter,
+  executeMechanicWithBranches,
+  stepRulesRuntimeMaintenance,
+  type RuleObjectSnapshot,
+  type RuleRuntimeAdapter,
+  type RulesRuntimeStore,
+  type RuleTriggerDispatch,
+} from './rulesRuntime';
 
 export const FIXED_DT = 1 / 60;
 
@@ -77,6 +87,24 @@ export interface InputState {
   pointerJustPressed?: boolean;
   pointerJustReleased?: boolean;
   swipeDir?: 'left' | 'right' | 'up' | 'down' | null;
+  mouseRightJustPressed?: boolean;
+  mouseDoubleClicked?: boolean;
+  wheelDeltaY?: number;
+  touchCount?: number;
+  pinchScale?: number;
+  tilt?: { alpha: number; beta: number; gamma: number };
+  deviceShaken?: boolean;
+  typedText?: string;
+  gamepadButtons?: boolean[];
+  gamepadAxes?: number[];
+  gamepadConnected?: boolean;
+  windowFocused?: boolean;
+  windowResized?: boolean;
+  deviceKind?: 'pc' | 'mobile' | 'touch';
+  orientation?: 'landscape' | 'portrait';
+  dragState?: 'start' | 'move' | 'end' | null;
+  justLongPressed?: boolean;
+  justDoubleTapped?: boolean;
 }
 
 export interface BodyPhysicsState {
@@ -153,15 +181,24 @@ export interface SimulationState {
   accumulator: number;
   score: number;
   bodies: Map<string, BodyPhysicsState>;
-  variables: Map<string, number | boolean | string>;
-  prevVariables: Map<string, number | boolean | string>;
+  variables: VariableMap;
+  prevVariables: VariableMap;
+  initialVarDefaults?: Map<string, ProjectVariableValue>;
   persistentVarNames: Set<string>;
   storageAdapter?: StorageAdapter;
   leaderboard: LeaderboardEntry[];
   sceneStarted: boolean;
   activeCollisions: Set<string>;
   activeTriggers: Set<string>;
+  activeAreas?: Set<string>;
   prevInput: InputState;
+  prevGrounded?: Map<string, boolean>;
+  prevHealth?: Map<string, number>;
+  prevOnScreen?: Set<string>;
+  prevStates?: Map<string, string>;
+  prevWindowFocused?: boolean;
+  prevGamepadConnected?: boolean;
+  rulesStore: RulesRuntimeStore;
   timerAccumulators: Map<string, number>;
   runtimeTimers: Map<string, number>;
   soundQueue: PendingSoundEvent[];
@@ -460,7 +497,7 @@ function resolveAxisVertical(
   }
 }
 
-function persistVariableIfNeeded(state: SimulationState, name: string, value: number | boolean | string): void {
+function persistVariableIfNeeded(state: SimulationState, name: string, value: ProjectVariableValue): void {
   if (state.persistentVarNames.has(name) && state.storageAdapter) {
     try {
       state.storageAdapter.set(`nx_var_${name}`, JSON.stringify(value));
@@ -473,15 +510,15 @@ function persistVariableIfNeeded(state: SimulationState, name: string, value: nu
 function readPersistedVariable(
   adapter: StorageAdapter | undefined,
   name: string,
-  fallback: number | boolean | string
-): number | boolean | string {
+  fallback: ProjectVariableValue
+): ProjectVariableValue {
   if (!adapter) return fallback;
   try {
     const raw = adapter.get(`nx_var_${name}`);
     if (raw === null || raw === undefined) return fallback;
     const parsed = JSON.parse(raw);
-    if (typeof parsed === 'number' || typeof parsed === 'boolean' || typeof parsed === 'string') {
-      return parsed;
+    if (parsed !== undefined) {
+      return parsed as ProjectVariableValue;
     }
     return fallback;
   } catch {
@@ -522,34 +559,44 @@ export function createSimulationState(
     scripts?: NexusScriptAsset[];
     plugins?: NexusPluginPackage[];
     stage?: StageResolution;
-    preservedVariables?: Map<string, number | boolean | string>;
+    preservedVariables?: Map<string, ProjectVariableValue>;
     storageAdapter?: StorageAdapter;
     leaderboard?: LeaderboardEntry[];
   }
 ): SimulationState {
   const scene = structuredClone(sourceScene);
   const bodies = new Map<string, BodyPhysicsState>();
+  const prevGrounded = new Map<string, boolean>();
+  const prevHealth = new Map<string, number>();
+  const prevStates = new Map<string, string>();
   for (const obj of scene.objects) {
-    bodies.set(obj.id, createBodyForObject(obj));
+    const b = createBodyForObject(obj);
+    bodies.set(obj.id, b);
+    prevGrounded.set(obj.id, b.grounded);
+    prevHealth.set(obj.id, b.health);
+    if (obj.stateMachine?.currentState) prevStates.set(obj.id, obj.stateMachine.currentState);
   }
 
   const persistentVarNames = new Set<string>();
-  const variables = new Map<string, number | boolean | string>();
+  const variables: VariableMap = new Map<string, ProjectVariableValue>();
+  const initialVarDefaults = new Map<string, ProjectVariableValue>();
   for (const v of projectVariables) {
+    initialVarDefaults.set(v.name, structuredClone(v.initialValue));
     if (v.persistent) {
       persistentVarNames.add(v.name);
       variables.set(v.name, readPersistedVariable(options?.storageAdapter, v.name, v.initialValue));
     } else {
-      variables.set(v.name, v.initialValue);
+      variables.set(v.name, structuredClone(v.initialValue));
     }
   }
   if (options?.preservedVariables) {
     for (const [k, val] of options.preservedVariables.entries()) {
-      variables.set(k, val);
+      variables.set(k, structuredClone(val));
     }
   }
   if (!variables.has('puntos')) {
     variables.set('puntos', 0);
+    initialVarDefaults.set('puntos', 0);
   }
 
   const prefabMap = new Map<string, PrefabDefinition>();
@@ -619,12 +666,14 @@ export function createSimulationState(
     bodies,
     variables,
     prevVariables: new Map(variables),
+    initialVarDefaults,
     persistentVarNames,
     storageAdapter: options?.storageAdapter,
     leaderboard,
     sceneStarted: false,
     activeCollisions: new Set<string>(),
     activeTriggers: new Set<string>(),
+    activeAreas: new Set<string>(),
     prevInput: {
       left: false,
       right: false,
@@ -634,6 +683,13 @@ export function createSimulationState(
       pressedKeys: [],
       pointerDown: false,
     },
+    prevGrounded,
+    prevHealth,
+    prevOnScreen: new Set<string>(),
+    prevStates,
+    prevWindowFocused: true,
+    prevGamepadConnected: false,
+    rulesStore: createRulesRuntimeStore(),
     timerAccumulators: new Map<string, number>(),
     runtimeTimers: new Map<string, number>(),
     soundQueue: [],
@@ -713,145 +769,634 @@ export function isKeyPressed(key: string, input: InputState): boolean {
   }
 }
 
-function readObjectProperty(
-  obj: GameObjectData,
-  prop: string,
-  state: SimulationState
-): number | boolean | string {
-  const body = state.bodies.get(obj.id);
-  switch (prop) {
-    case 'x':
-      return obj.transform.x;
-    case 'y':
-      return obj.transform.y;
-    case 'rotation':
-      return obj.transform.rotation;
-    case 'scaleX':
-      return obj.transform.scaleX;
-    case 'scaleY':
-      return obj.transform.scaleY;
-    case 'opacity':
-      return obj.opacity;
-    case 'vx':
-      return body?.vx ?? 0;
-    case 'vy':
-      return body?.vy ?? 0;
-    case 'health':
-      return body?.health ?? 0;
-    case 'visible':
-      return obj.visible;
-    case 'flipped':
-      return Boolean(obj.sprite?.flipX);
-    default:
-      return 0;
-  }
+function to2DRuleSnapshot(obj: GameObjectData, state: SimulationState): RuleObjectSnapshot {
+  const b = state.bodies.get(obj.id);
+  const cols = getWorldColliders(obj);
+  return {
+    id: obj.id,
+    name: obj.name,
+    visible: obj.visible,
+    layer: obj.layer ?? 'Default',
+    tags: obj.tags ?? [],
+    x: obj.transform.x,
+    y: obj.transform.y,
+    z: 0,
+    vx: b?.vx ?? 0,
+    vy: b?.vy ?? 0,
+    vz: 0,
+    rotation: obj.transform.rotation,
+    scaleX: obj.transform.scaleX,
+    scaleY: obj.transform.scaleY,
+    scaleZ: 1,
+    opacity: obj.opacity,
+    color: obj.rectangle?.fillColor ?? obj.circle?.fillColor ?? '#ffffff',
+    grounded: Boolean(b?.grounded),
+    onWall: false,
+    onCeiling: false,
+    inWater: false,
+    flippedX: Boolean(obj.sprite?.flipX),
+    animating: Boolean(obj.sprite?.animation?.enabled && obj.sprite.animation.playing),
+    health: b?.health ?? 0,
+    maxHealth: b?.maxHealth ?? 100,
+    stateName: obj.stateMachine?.currentState ?? '',
+    parentId: obj.parentId ?? null,
+    // @ts-ignore extra metadata optional
+    colliderCount: cols.length,
+  } as RuleObjectSnapshot;
 }
 
-function evaluateSingleCondition(
-  cond: ConditionDefinition,
+function create2DRulesAdapter(
   state: SimulationState,
   objectMap: Map<string, GameObjectData>,
   input: InputState
-): boolean {
-  switch (cond.type) {
-    case 'boolean': {
-      const val = cond.variable ? state.variables.get(cond.variable) : false;
-      return Boolean(val) === (cond.value === undefined ? true : Boolean(cond.value));
+): RuleRuntimeAdapter {
+  if (!state.rulesStore) state.rulesStore = createRulesRuntimeStore();
+  const store = state.rulesStore;
+  const resolveObj = (ref?: unknown, ctx?: { ownerId?: string; otherId?: string }): GameObjectData | undefined => {
+    if (!ref) return undefined;
+    const raw = String(ref).trim();
+    if (!raw) return undefined;
+    const s = raw.startsWith('$var:') ? String(state.variables.get(raw.slice(5)) ?? '') : raw;
+    if (s === '$self' || s === 'self') return ctx?.ownerId ? objectMap.get(ctx.ownerId) : undefined;
+    if (s === '$other' || s === 'other') return ctx?.otherId ? objectMap.get(ctx.otherId) : undefined;
+    const varTarget = state.variables.get(s);
+    if (typeof varTarget === 'string' && objectMap.has(varTarget)) return objectMap.get(varTarget);
+    const direct = objectMap.get(s);
+    if (direct) return direct;
+    for (const o of state.scene.objects) {
+      if (o.name === s) return o;
     }
-    case 'variable.compare': {
-      const left = cond.variable ? state.variables.get(cond.variable) ?? 0 : 0;
-      const op = cond.operator ?? '==';
-      return compareValues(left, op, cond.value ?? 0);
-    }
-    case 'variable.objectCompare': {
-      const left = cond.variable ? state.variables.get(cond.variable) ?? 0 : 0;
-      const right = cond.secondaryVariable ? state.variables.get(cond.secondaryVariable) ?? 0 : 0;
-      return compareValues(left, cond.operator ?? '==', right);
-    }
-    case 'object.visible': {
-      const obj = cond.target ? objectMap.get(cond.target) : undefined;
-      const expected = cond.value === undefined ? true : Boolean(cond.value);
-      return Boolean(obj && obj.visible === expected);
-    }
-    case 'object.exists': {
-      const obj = cond.target ? objectMap.get(cond.target) : undefined;
-      return Boolean(obj);
-    }
-    case 'object.grounded': {
-      const body = cond.target ? state.bodies.get(cond.target) : undefined;
-      const expected = cond.value === undefined ? true : Boolean(cond.value);
-      return Boolean(body && body.grounded === expected);
-    }
-    case 'object.property': {
-      const obj = cond.target ? objectMap.get(cond.target) : undefined;
-      if (!obj) return false;
-      const val = readObjectProperty(obj, cond.property ?? 'x', state);
-      return compareValues(val, cond.operator ?? '==', cond.value ?? 0);
-    }
-    case 'object.hasTag': {
-      const obj = cond.target ? objectMap.get(cond.target) : undefined;
-      const tag = String(cond.tag ?? cond.value ?? '').trim();
-      return Boolean(obj && tag && obj.tags?.includes(tag));
-    }
-    case 'object.animating': {
-      const obj = cond.target ? objectMap.get(cond.target) : undefined;
-      return Boolean(obj?.sprite?.animation?.enabled && obj.sprite.animation.playing);
-    }
-    case 'object.flipped': {
-      const obj = cond.target ? objectMap.get(cond.target) : undefined;
-      const expected = cond.value === undefined ? true : Boolean(cond.value);
-      return Boolean(obj && Boolean(obj.sprite?.flipX) === expected);
-    }
-    case 'health.compare': {
-      const body = cond.target ? state.bodies.get(cond.target) : undefined;
-      if (!body) return false;
-      return compareValues(body.health, cond.operator ?? '<=', Number(cond.value ?? 0));
-    }
-    case 'state.is': {
-      const obj = cond.target ? objectMap.get(cond.target) : undefined;
-      return Boolean(obj?.stateMachine && obj.stateMachine.currentState === String(cond.value ?? ''));
-    }
-    case 'input.held': {
-      return isKeyPressed(cond.key ?? 'Space', input);
-    }
-    case 'distance.less': {
-      const a = cond.target ? objectMap.get(cond.target) : undefined;
-      const b = cond.secondaryTarget ? objectMap.get(cond.secondaryTarget) : undefined;
-      if (!a || !b || !a.visible || !b.visible) return false;
-      const maxD = Number(cond.value ?? 120);
-      return Math.hypot(a.transform.x - b.transform.x, a.transform.y - b.transform.y) <= maxD;
-    }
-    case 'distance.greater': {
-      const a = cond.target ? objectMap.get(cond.target) : undefined;
-      const b = cond.secondaryTarget ? objectMap.get(cond.secondaryTarget) : undefined;
-      if (!a || !b || !a.visible || !b.visible) return false;
-      const minD = Number(cond.value ?? 200);
-      return Math.hypot(a.transform.x - b.transform.x, a.transform.y - b.transform.y) > minD;
-    }
-    case 'random.chance': {
-      const pct = Math.max(0, Math.min(100, Number(cond.value ?? 50)));
-      return Math.random() * 100 < pct;
-    }
-    default:
-      return true;
-  }
-}
+    return undefined;
+  };
 
-function evaluateConditions(
-  mech: GameMechanic,
-  state: SimulationState,
-  objectMap: Map<string, GameObjectData>,
-  input: InputState
-): boolean {
-  if (!mech.conditions || mech.conditions.length === 0) return true;
-  const combinator = mech.conditionCombinator ?? 'all';
-  if (combinator === 'any') {
-    return mech.conditions.some((c) => evaluateSingleCondition(c, state, objectMap, input));
-  }
-  if (combinator === 'none') {
-    return mech.conditions.every((c) => !evaluateSingleCondition(c, state, objectMap, input));
-  }
-  return mech.conditions.every((c) => evaluateSingleCondition(c, state, objectMap, input));
+  return {
+    store,
+    variables: state.variables,
+    initialVariableDefaults: state.initialVarDefaults ?? new Map(),
+    sceneId: state.scene.id,
+    sceneName: state.scene.name,
+    levelNumber: Math.max(1, Number((state.scene as unknown as { levelNumber?: number }).levelNumber ?? 1)),
+    allMechanics: state.scene.mechanics ?? [],
+    listObjects: () => state.scene.objects.map((o) => to2DRuleSnapshot(o, state)),
+    getObject: (ref, ctx) => {
+      const o = resolveObj(ref, ctx);
+      return o ? to2DRuleSnapshot(o, state) : null;
+    },
+    resolveTargetId: (ref, ctx) => resolveObj(ref, ctx)?.id ?? null,
+    isKeyHeld: (key) => isKeyPressed(key, input),
+    isKeyJustPressed: (key) => isKeyPressed(key, input) && !isKeyPressed(key, state.prevInput),
+    getAllPressedKeys: () => {
+      const arr: string[] = [];
+      if (input.pressedKeys) {
+        for (const k of input.pressedKeys) arr.push(k);
+      }
+      if (input.left) arr.push('ArrowLeft');
+      if (input.right) arr.push('ArrowRight');
+      if (input.up) arr.push('ArrowUp');
+      if (input.down) arr.push('ArrowDown');
+      if (input.jump) arr.push('Space');
+      if (input.action1) arr.push('KeyE');
+      return Array.from(new Set(arr));
+    },
+    areObjectsTouching: (aId, bId) => {
+      const a = objectMap.get(aId);
+      const b = objectMap.get(bId);
+      if (!a || !b || !a.visible || !b.visible) return false;
+      const aCols = getWorldColliders(a, objectMap);
+      const bCols = getWorldColliders(b, objectMap);
+      return aCols.some((ac) =>
+        bCols.some((bc) => ac.left < bc.right && ac.right > bc.left && ac.top < bc.bottom && ac.bottom > bc.top)
+      );
+    },
+    isObjectInArea: (objId, areaId, radiusOverride) => {
+      const o = objectMap.get(objId);
+      const area = objectMap.get(areaId);
+      if (!o || !area || !o.visible || !area.visible) return false;
+      if (radiusOverride !== undefined) {
+        return Math.hypot(o.transform.x - area.transform.x, o.transform.y - area.transform.y) <= radiusOverride;
+      }
+      const hw = Math.max(16, (area.transform.width * Math.abs(area.transform.scaleX)) * 0.5);
+      const hh = Math.max(16, (area.transform.height * Math.abs(area.transform.scaleY)) * 0.5);
+      return (
+        Math.abs(o.transform.x - area.transform.x) <= hw &&
+        Math.abs(o.transform.y - area.transform.y) <= hh
+      );
+    },
+    isObjectOnScreen: (objId) => {
+      const o = objectMap.get(objId);
+      if (!o || !o.visible) return false;
+      const sx = o.transform.x - state.cameraPos.x;
+      const sy = o.transform.y - state.cameraPos.y;
+      return sx >= -64 && sx <= state.stage.width + 64 && sy >= -64 && sy <= state.stage.height + 64;
+    },
+    hasLineOfSight: (aId, bId) => {
+      const a = objectMap.get(aId);
+      const b = objectMap.get(bId);
+      if (!a || !b) return false;
+      const solidObjs = state.scene.objects.filter(
+        (o) => o.visible && o.id !== aId && o.id !== bId && o.components.some((c) => c.enabled && c.type === 'solid')
+      );
+      return hasLineOfSight2D({ x: a.transform.x, y: a.transform.y }, { x: b.transform.x, y: b.transform.y }, solidObjs);
+    },
+    canReachObject: (aId, bId) => {
+      const a = objectMap.get(aId);
+      const b = objectMap.get(bId);
+      if (!a || !b) return false;
+      const nav = buildGridNav2D(state.scene, Math.max(1280, state.stage.width), Math.max(720, state.stage.height), 32);
+      const path = findPath2D(nav, { x: a.transform.x, y: a.transform.y }, { x: b.transform.x, y: b.transform.y });
+      return path.length > 0 || Math.hypot(a.transform.x - b.transform.x, a.transform.y - b.transform.y) <= 48;
+    },
+    isAudioPlaying: (channel) => state.soundQueue.some((s) => channel === 'any' || s.channel === channel),
+    setObjectVisible: (id, visible) => {
+      const o = objectMap.get(id);
+      if (o) o.visible = visible;
+    },
+    destroyObject: (id) => {
+      const o = objectMap.get(id);
+      if (o && o.visible) {
+        o.visible = false;
+        for (const c of o.components) {
+          if (c.enabled && c.type === 'audio.sound_trigger' && c.config.event === 'onDestroy') {
+            const aid = String(c.config.audioAssetId ?? '');
+            const ch = (c.config.channel as 'sfx' | 'music' | 'ui') ?? 'sfx';
+            if (aid) state.soundQueue.push({ kind: 'asset', assetId: aid, channel: ch, volume: Number(c.config.volume ?? 1) });
+            else state.soundQueue.push({ kind: 'synth', preset: (c.config.preset as PendingSoundEvent['preset']) ?? 'hit', channel: ch });
+          }
+        }
+      }
+    },
+    moveObject: (id, dx, dy) => {
+      const o = objectMap.get(id);
+      if (o) {
+        o.transform.x += dx;
+        o.transform.y += dy;
+      }
+    },
+    teleportObject: (id, x, y, _z, toCheckpoint) => {
+      const o = objectMap.get(id);
+      if (!o) return;
+      if (toCheckpoint && state.checkpoint) {
+        o.transform.x = state.checkpoint.x;
+        o.transform.y = state.checkpoint.y;
+      } else {
+        if (x !== undefined) o.transform.x = x;
+        if (y !== undefined) o.transform.y = y;
+      }
+      const b = state.bodies.get(id);
+      if (b) { b.vx = 0; b.vy = 0; }
+    },
+    spawnObjectClone: (templateId, x, y) => {
+      const tpl = objectMap.get(templateId);
+      if (!tpl) return null;
+      const cloned = cloneTemplateObject(state, objectMap, tpl, x, y);
+      return cloned.id;
+    },
+    spawnPrefab: (prefabId, x, y) => {
+      const pf = state.prefabMap.get(prefabId) ?? Array.from(state.prefabMap.values()).find((p) => p.name === prefabId);
+      if (!pf) return [];
+      const spawned = spawnPrefabInstance(pf, x, y, state);
+      for (const sp of spawned) objectMap.set(sp.id, sp);
+      return spawned.map((sp) => sp.id);
+    },
+    setObjectProperty: (id, prop, val) => {
+      const o = objectMap.get(id);
+      if (!o) return;
+      const num = Number(val);
+      if (prop === 'x' && Number.isFinite(num)) o.transform.x = num;
+      else if (prop === 'y' && Number.isFinite(num)) o.transform.y = num;
+      else if (prop === 'rotation' && Number.isFinite(num)) o.transform.rotation = num;
+      else if (prop === 'scaleX' && Number.isFinite(num)) o.transform.scaleX = num;
+      else if (prop === 'scaleY' && Number.isFinite(num)) o.transform.scaleY = num;
+      else if (prop === 'opacity' && Number.isFinite(num)) o.opacity = Math.max(0, Math.min(1, num));
+      else if (prop === 'flipX' && o.sprite) o.sprite.flipX = Boolean(val);
+      else if (prop === 'text' && o.text) o.text.text = String(val ?? '');
+    },
+    rotateObjectToward: (id, targetId) => {
+      const o = objectMap.get(id);
+      const t = objectMap.get(targetId);
+      if (o && t) {
+        o.transform.rotation = (Math.atan2(t.transform.y - o.transform.y, t.transform.x - o.transform.x) * 180) / Math.PI;
+      }
+    },
+    flashObjectOrScreen: (targetId, color, duration) => {
+      const dur = Math.max(0.05, duration);
+      if (targetId) state.flashTimers.set(targetId, { color, remaining: dur });
+      else state.screenFlash = { color, alpha: 0.7, duration: dur, age: 0 };
+    },
+    toggleComponent: (id, compType, mode) => {
+      const o = objectMap.get(id);
+      if (!o) return;
+      for (const c of o.components) {
+        if (c.type === compType) c.enabled = mode === 'toggle' ? !c.enabled : mode === 'true';
+      }
+    },
+    addTag: (id, tag) => {
+      const o = objectMap.get(id);
+      if (o && tag) {
+        if (!Array.isArray(o.tags)) o.tags = [];
+        if (!o.tags.includes(tag)) o.tags.push(tag);
+      }
+    },
+    removeTag: (id, tag) => {
+      const o = objectMap.get(id);
+      if (o) o.tags = (o.tags ?? []).filter((t) => t !== tag);
+    },
+    setLayer: (id, layer) => {
+      const o = objectMap.get(id);
+      if (o) o.layer = layer as GameObjectData['layer'];
+    },
+    setSolid: (id, solid) => {
+      const o = objectMap.get(id);
+      if (!o) return;
+      const cmp = o.components.find((c) => c.type === 'solid');
+      if (cmp) cmp.enabled = solid;
+      else if (solid) o.components.push({ id: createId('cmp'), type: 'solid', enabled: true, config: {} });
+    },
+    setParent: (id, parentId) => {
+      const o = objectMap.get(id);
+      if (o) o.parentId = parentId;
+    },
+    setFlip: (id, flipX, flipY) => {
+      const o = objectMap.get(id);
+      if (o?.sprite) {
+        if (flipX !== undefined) o.sprite.flipX = flipX;
+        if (flipY !== undefined) o.sprite.flipY = flipY;
+      }
+    },
+    setSpriteOrColor: (id, assetId, color) => {
+      const o = objectMap.get(id);
+      if (!o) return;
+      if (assetId && o.sprite) o.sprite.assetId = assetId;
+      if (color) {
+        if (o.rectangle) o.rectangle.fillColor = color;
+        if (o.circle) o.circle.fillColor = color;
+        if (o.text) o.text.color = color;
+        if (o.sprite) o.sprite.tint = color;
+      }
+    },
+    applyImpulse: (id, ix, iy) => {
+      const b = state.bodies.get(id);
+      if (b) { b.vx += ix; b.vy += iy; }
+    },
+    applyForce: (id, fx, fy) => {
+      const b = state.bodies.get(id);
+      if (b) { b.ax += fx; b.ay += fy; }
+    },
+    setVelocity: (id, vx, vy) => {
+      const b = state.bodies.get(id);
+      if (b) {
+        if (vx !== undefined) b.vx = vx;
+        if (vy !== undefined) b.vy = vy;
+        (b as BodyPhysicsState & { scriptVelocityDriven?: boolean }).scriptVelocityDriven = true;
+      }
+    },
+    setPhysicsParam: (id, key, value) => {
+      const applyToObj = (o: GameObjectData) => {
+        if (key === 'gravityScale') {
+          if (o.rigidbody) o.rigidbody.gravityScale = value;
+          for (const c of o.components) {
+            if (c.type === 'player_platformer' || c.type === 'movement.platformer_pro') {
+              c.config.gravity = 1320 * value;
+            }
+          }
+        } else if (o.rigidbody) {
+          if (key === 'mass') o.rigidbody.mass = value;
+          else if (key === 'friction') o.rigidbody.friction = value;
+          else if (key === 'restitution') o.rigidbody.restitution = value;
+        }
+      };
+      if (id) {
+        const o = objectMap.get(id);
+        if (o) applyToObj(o);
+      } else {
+        for (const o of state.scene.objects) applyToObj(o);
+      }
+    },
+    raycast: (fromId, angleDeg, maxDist) => {
+      const o = objectMap.get(fromId);
+      if (!o) return { hit: false, x: 0, y: 0, z: 0 };
+      const rad = (angleDeg * Math.PI) / 180;
+      const ndx = Math.cos(rad);
+      const ndy = Math.sin(rad);
+      const steps = 28;
+      for (let s = 1; s <= steps; s++) {
+        const d = (maxDist * s) / steps;
+        const px = o.transform.x + ndx * d;
+        const py = o.transform.y + ndy * d;
+        for (const cand of state.scene.objects) {
+          if (!cand.visible || cand.id === fromId) continue;
+          const cols = getWorldColliders(cand, objectMap);
+          if (cols.some((c) => px >= c.left && px <= c.right && py >= c.top && py <= c.bottom)) {
+            return { hit: true, targetId: cand.id, x: px, y: py, z: 0 };
+          }
+        }
+      }
+      return { hit: false, x: o.transform.x + ndx * maxDist, y: o.transform.y + ndy * maxDist, z: 0 };
+    },
+    explosion: (cx, cy, _cz, radius, force, damage) => {
+      state.particles.push({ x: cx, y: cy, color: '#f97316', count: 24, age: 0, duration: 0.55 });
+      for (const cand of state.scene.objects) {
+        if (!cand.visible) continue;
+        const dx = cand.transform.x - cx;
+        const dy = cand.transform.y - cy;
+        const d = Math.hypot(dx, dy);
+        if (d <= radius && d > 0.01) {
+          const k = 1 - d / radius;
+          const b = state.bodies.get(cand.id);
+          if (b) { b.vx += (dx / d) * force * k; b.vy += (dy / d) * force * k; }
+          if (damage > 0) applyDamageToObject(state, cand, damage * k, 0.15);
+        }
+      }
+    },
+    damageObject: (id, amount, invulnSec) => {
+      const o = objectMap.get(id);
+      if (o && !(store.invulnerableTimers.get(id) ?? 0)) {
+        applyDamageToObject(state, o, amount, invulnSec);
+      }
+    },
+    healObject: (id, amount) => {
+      const b = state.bodies.get(id);
+      if (b) {
+        b.health = Math.min(b.maxHealth, b.health + amount);
+        state.variables.set('salud', b.health);
+      }
+    },
+    setMaxHealth: (id, maxHp, healFull) => {
+      const b = state.bodies.get(id);
+      if (b) {
+        b.maxHealth = maxHp;
+        b.health = healFull ? maxHp : Math.min(b.health, maxHp);
+      }
+    },
+    reviveObject: (id, pct) => {
+      const o = objectMap.get(id);
+      const b = state.bodies.get(id);
+      if (o) o.visible = true;
+      if (b) b.health = Math.max(1, (b.maxHealth * Math.max(1, Math.min(100, pct))) / 100);
+    },
+    playAnimation: (id, clip) => {
+      const o = objectMap.get(id);
+      if (o?.sprite?.animation) {
+        o.sprite.animation.enabled = true;
+        o.sprite.animation.playing = true;
+        o.sprite.animation.activeClip = clip;
+      }
+    },
+    playTween: (id, trackName) => {
+      const o = objectMap.get(id);
+      if (o?.tweens) {
+        for (const tr of o.tweens) {
+          if (!trackName || tr.name === trackName || tr.id === trackName) {
+            state.tweenStates.set(`${o.id}:${tr.id}`, { elapsed: 0, playing: true });
+          }
+        }
+      }
+    },
+    setObjectState: (id, stateName) => {
+      const o = objectMap.get(id);
+      if (o) {
+        const prev = o.stateMachine ?? { currentState: stateName, states: [stateName] };
+        o.stateMachine = {
+          currentState: stateName,
+          states: prev.states.includes(stateName) ? prev.states : [...prev.states, stateName],
+        };
+      }
+    },
+    cameraShake: (intensity, duration) => {
+      state.shakeIntensity = Math.max(state.shakeIntensity, intensity);
+      state.shakeTimeRemaining = Math.max(state.shakeTimeRemaining, duration);
+    },
+    cameraFollow: (targetId) => {
+      state.cameraFollowOverrideId = targetId;
+      state.cameraScriptLocked = false;
+      if (state.scene.cameraConfig) state.scene.cameraConfig.followObjectId = targetId;
+    },
+    cameraMoveTo: (x, y) => {
+      state.cameraPos.x = x - state.stage.width * 0.5;
+      state.cameraPos.y = y - state.stage.height * 0.5;
+      state.cameraScriptLocked = true;
+    },
+    cameraSwitch: (camId) => {
+      if (state.scene.cameraConfig) state.scene.cameraConfig.followObjectId = camId;
+      state.cameraFollowOverrideId = camId;
+    },
+    emitParticles: (x, y, _z, preset, color, count) => {
+      const pKey = (preset as 'explosion' | 'fire' | 'smoke' | 'sparks' | 'magic' | 'dust' | 'rain' | 'snow') || 'sparks';
+      const defs = getParticlePresetDefaults(pKey);
+      emitParticlesFromConfig(
+        state,
+        x,
+        y,
+        {
+          enabled: true,
+          preset: pKey,
+          rate: 30,
+          maxParticles: 120,
+          speedMin: defs.speedMin ?? 80,
+          speedMax: defs.speedMax ?? 220,
+          angleDeg: defs.angleDeg ?? 0,
+          spreadDeg: defs.spreadDeg ?? 360,
+          gravity: defs.gravity ?? 120,
+          sizeStart: defs.sizeStart ?? 6,
+          sizeEnd: defs.sizeEnd ?? 1,
+          lifetime: defs.lifetime ?? 0.5,
+          colorStart: color || defs.colorStart || '#fde047',
+          colorEnd: defs.colorEnd ?? '#dc2626',
+          blendAlpha: defs.blendAlpha ?? 1,
+        },
+        Math.max(4, Math.min(48, count || 16))
+      );
+    },
+    playAudio: (kind, p) => {
+      if (kind === 'synth') {
+        state.soundQueue.push({
+          kind: 'synth',
+          preset: (p.preset as PendingSoundEvent['preset']) ?? 'coin',
+          channel: (p.channel as 'music' | 'sfx' | 'ui') ?? 'sfx',
+          volume: Number(p.volume ?? 1),
+          pitch: Number(p.pitch ?? 1),
+        });
+      } else if (kind === 'asset' && (p.assetId || p.asset)) {
+        state.soundQueue.push({
+          kind: 'asset',
+          assetId: String(p.assetId ?? p.asset),
+          channel: (p.channel as 'music' | 'sfx' | 'ui') ?? 'sfx',
+          volume: Number(p.volume ?? 1),
+          pitch: Number(p.pitch ?? 1),
+          loop: Boolean(p.loop),
+        });
+      } else if (kind === 'musicPlay' && (p.assetId || p.asset)) {
+        state.soundQueue.push({
+          kind: 'musicPlay',
+          assetId: String(p.assetId ?? p.asset),
+          channel: 'music',
+          volume: Number(p.volume ?? 0.85),
+          loop: p.loop !== false,
+        });
+      } else if (kind === 'musicStop' || kind === 'musicPause') {
+        state.soundQueue.push({ kind: 'musicStop', channel: 'music' });
+      } else if (kind === 'stopAll') {
+        state.soundQueue.push({ kind: 'stopAll', channel: 'sfx' });
+      } else if (kind === 'setVolume' || kind === 'mute') {
+        state.soundQueue.push({
+          kind: 'setVolume',
+          channel: 'sfx',
+          setChannel: (p.channel as 'master' | 'music' | 'sfx' | 'ui') ?? 'master',
+          volume: kind === 'mute' ? (p.muted === false ? 1 : 0) : Number(p.volume ?? 0.8),
+        });
+      }
+    },
+    sceneCommand: (kind, sceneId) => {
+      if (kind === 'pause') {
+        state.pendingPauseToggle = true;
+      } else if (kind === 'quit') {
+        store.gameOutcome = 'defeat';
+      } else {
+        state.pendingSceneCommand = { kind, sceneId: sceneId || state.scene.nextSceneId || undefined, transition: 'fadeBlack' };
+      }
+    },
+    saveCheckpoint: (id) => {
+      const o = objectMap.get(id);
+      if (o) state.checkpoint = { x: o.transform.x, y: o.transform.y };
+    },
+    setTile: (mapId, col, row, tileId) => {
+      const tmObj = mapId ? objectMap.get(mapId) : state.scene.objects.find((o) => o.type === 'tilemap');
+      if (tmObj?.tilemap) {
+        if (!tmObj.tilemap.cells) tmObj.tilemap.cells = {};
+        if (tileId < 0) delete tmObj.tilemap.cells[`${col},${row}`];
+        else tmObj.tilemap.cells[`${col},${row}`] = tileId;
+      }
+    },
+    setAmbientLight: (color, intensity) => {
+      if (!state.scene.lighting) {
+        state.scene.lighting = {
+          enabled: true,
+          ambientColor: color,
+          ambientIntensity: intensity,
+          smartBounce: false,
+          bounceIntensity: 0,
+          skyColor: '#bae6fd',
+          groundColor: '#1e293b',
+          sunColor: '#fff7ed',
+          sunIntensity: 1,
+          fogEnabled: false,
+          fogColor: '#0f172a',
+          fogNear: 20,
+          fogFar: 100,
+        };
+      } else {
+        state.scene.lighting.ambientColor = color;
+        state.scene.lighting.ambientIntensity = intensity;
+      }
+    },
+    setSkyColor: (skyColor) => {
+      state.scene.backgroundColor = skyColor;
+    },
+    playSequence: (sequenceId) => {
+      if (!state.sequenceStates) state.sequenceStates = new Map();
+      const seq = (state.scene.sequences ?? []).find((s) => s.id === sequenceId || s.name === sequenceId);
+      if (seq) state.sequenceStates.set(seq.id, { sequenceId: seq.id, elapsed: 0, playing: true, lastEvalTime: 0 });
+    },
+    startDialogue: (dialogueId) => {
+      state.pendingDialogueId = dialogueId;
+    },
+    uiInterfaceCommand: (op, target) => {
+      const widget = state.scene.objects.find((o) => o.type === 'ui_widget' && (o.id === target || o.name === target));
+      if (widget) widget.visible = op === 'open' ? true : op === 'close' ? false : !widget.visible;
+      state.pendingUiCommands?.push({ op, target });
+    },
+    setAiMode: (id, mode, p) => {
+      const o = objectMap.get(id);
+      if (!o) return;
+      if (mode === 'chase') {
+        const c = o.components.find((x) => x.type === 'chase_player');
+        if (c) c.enabled = true;
+        else o.components.push({ id: createId('cmp'), type: 'chase_player', enabled: true, config: { speed: Number(p.speed ?? 130) } });
+      } else if (mode === 'patrol') {
+        const c = o.components.find((x) => x.type === 'patrol');
+        if (c) c.enabled = true;
+        else o.components.push({ id: createId('cmp'), type: 'patrol', enabled: true, config: { speed: Number(p.speed ?? 90), distance: Number(p.distance ?? 120) } });
+      } else if (mode === 'stop') {
+        for (const c of o.components) {
+          if (c.type === 'chase_player' || c.type === 'patrol') c.enabled = false;
+        }
+        const b = state.bodies.get(id);
+        if (b) { b.vx = 0; b.vy = 0; }
+      } else if (mode === 'moveTo') {
+        const tx = Number(p.x ?? o.transform.x);
+        const ty = Number(p.y ?? o.transform.y);
+        const dx = tx - o.transform.x;
+        const dy = ty - o.transform.y;
+        const d = Math.hypot(dx, dy) || 1;
+        const spd = Number(p.speed ?? 140);
+        const b = state.bodies.get(id);
+        if (b) {
+          b.vx = (dx / d) * spd;
+          b.vy = (dy / d) * spd;
+          (b as BodyPhysicsState & { scriptVelocityDriven?: boolean }).scriptVelocityDriven = true;
+        }
+      } else if (mode === 'flee') {
+        const fromId = resolveObj(p.fromTarget ?? p.awayFrom)?.id;
+        const from = fromId ? objectMap.get(fromId) : state.scene.objects.find((x) => Array.isArray(x.tags) && x.tags.includes('Player'));
+        const b = state.bodies.get(id);
+        if (from && b) {
+          const dx = o.transform.x - from.transform.x;
+          const dy = o.transform.y - from.transform.y;
+          const d = Math.hypot(dx, dy) || 1;
+          const spd = Number(p.speed ?? 150);
+          b.vx = (dx / d) * spd;
+          b.vy = (dy / d) * spd;
+          (b as BodyPhysicsState & { scriptVelocityDriven?: boolean }).scriptVelocityDriven = true;
+        }
+      } else if (mode === 'wander') {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = Number(p.speed ?? 90);
+        const b = state.bodies.get(id);
+        if (b) {
+          b.vx = Math.cos(ang) * spd;
+          b.vy = Math.sin(ang) * spd;
+          (b as BodyPhysicsState & { scriptVelocityDriven?: boolean }).scriptVelocityDriven = true;
+        }
+      }
+    },
+    toggleVehicle: () => {
+      // Soportado en modo 3D
+    },
+    callScript: (scriptId, methodName, ownerId) => {
+      if (!state.compiledScripts) return;
+      const entry = state.compiledScripts.get(scriptId);
+      const fn = entry?.hooks[methodName];
+      if (typeof fn === 'function') {
+        const owner = ownerId ? objectMap.get(ownerId) : undefined;
+        const h = owner ? build2DObjectHandle(owner, state, objectMap, {}) : build2DSceneHandle(state, objectMap, {});
+        (fn as (...a: unknown[]) => unknown)(h, build2DScriptApi(state, objectMap, 0));
+      }
+    },
+    savePersistentVar: (name, val) => {
+      state.persistentVarNames.add(name);
+      persistVariableIfNeeded(state, name, val);
+      if ((name === 'puntos' || name === 'score') && typeof val === 'number') state.score = val;
+    },
+    loadPersistentVar: (name) => readPersistedVariable(state.storageAdapter, name, state.variables.get(name) ?? 0),
+    submitLeaderboard: (playerName, scoreVal) => {
+      state.leaderboard = [
+        ...state.leaderboard,
+        { name: playerName || 'Jugador', score: Math.round(scoreVal), date: Date.now() },
+      ].sort((a, b) => b.score - a.score).slice(0, 10);
+      saveLeaderboard(state.storageAdapter, state.leaderboard);
+    },
+    readStorageKey: (key) => state.storageAdapter?.get(key) ?? null,
+    writeStorageKey: (key, val) => state.storageAdapter?.set(key, val),
+    log: (msg) => {
+      state.runtimeLogs.push(msg);
+      if (state.runtimeLogs.length > 60) state.runtimeLogs.shift();
+    },
+    toast: (msg, duration = 2.5) => {
+      if (!state.dynamicToasts) state.dynamicToasts = [];
+      state.dynamicToasts.push({ id: createId('toast'), text: msg, remaining: Math.max(0.3, duration) });
+      if (state.dynamicToasts.length > 5) state.dynamicToasts.shift();
+    },
+  };
 }
 
 function spawnPrefabInstance(
@@ -881,657 +1426,6 @@ function spawnPrefabInstance(
     state.bodies.set(copy.id, createBodyForObject(copy));
     return copy;
   });
-}
-
-interface ActionTargetContext {
-  owner?: GameObjectData;
-  other?: GameObjectData;
-}
-
-function resolveActionTarget(
-  ref: unknown,
-  objectMap: Map<string, GameObjectData>,
-  ctx?: ActionTargetContext
-): GameObjectData | undefined {
-  if (!ref) return undefined;
-  const s = String(ref).trim();
-  if (!s) return undefined;
-  if (s === '$self' || s === 'self') return ctx?.owner;
-  if (s === '$other' || s === 'other') return ctx?.other;
-  const direct = objectMap.get(s);
-  if (direct) return direct;
-  for (const o of objectMap.values()) {
-    if (o.name === s) return o;
-  }
-  return undefined;
-}
-
-function executeActionList(
-  actions: ActionDefinition[],
-  mechId: string,
-  state: SimulationState,
-  objectMap: Map<string, GameObjectData>,
-  ctx?: ActionTargetContext
-): void {
-  for (let i = 0; i < actions.length; i++) {
-    const action = actions[i];
-    const p = action.parameters ?? {};
-
-    if (action.type === 'wait') {
-      const waitSec = Math.max(0.01, Number(p.seconds ?? p.duration ?? 0.5));
-      const remaining = actions.slice(i + 1);
-      if (remaining.length > 0) {
-        state.pendingWaits.push({
-          remainingSec: waitSec,
-          actions: remaining,
-          mechId,
-          ownerId: ctx?.owner?.id,
-          otherId: ctx?.other?.id,
-        });
-      }
-      break;
-    }
-
-    switch (action.type) {
-      case 'variable.add': {
-        const varName = String(p.variable ?? 'puntos');
-        const current = Number(state.variables.get(varName) ?? 0) || 0;
-        const delta = evaluateNumericExpression(
-          (p.amount as string | number) ?? 1,
-          state.variables
-        );
-        const next = current + delta;
-        state.variables.set(varName, next);
-        persistVariableIfNeeded(state, varName, next);
-        if (varName === 'puntos' || varName === 'score') {
-          state.score = next;
-        }
-        break;
-      }
-      case 'variable.set': {
-        const varName = String(p.variable ?? 'puntos');
-        const rawVal = p.value;
-        const nextVal =
-          typeof rawVal === 'boolean'
-            ? rawVal
-            : typeof rawVal === 'number'
-              ? rawVal
-              : !Number.isNaN(Number(rawVal)) && String(rawVal).trim() !== ''
-                ? Number(rawVal)
-                : String(rawVal ?? '');
-        state.variables.set(varName, nextVal);
-        persistVariableIfNeeded(state, varName, nextVal);
-        if ((varName === 'puntos' || varName === 'score') && typeof nextVal === 'number') {
-          state.score = nextVal;
-        }
-        break;
-      }
-      case 'audio.play': {
-        const assetId = String(p.assetId ?? p.asset ?? '');
-        if (assetId) {
-          const baseVol = Number(p.volume ?? 1);
-          const basePitch = Number(p.pitch ?? 1);
-          const randPitch = Number(p.randomPitch ?? 0);
-          const pitch = basePitch + (randPitch > 0 ? (Math.random() * 2 - 1) * randPitch : 0);
-          const channel = (p.channel as 'music' | 'sfx' | 'ui') ?? 'sfx';
-          const loop = Boolean(p.loop);
-          const originObj = resolveActionTarget(p.target, objectMap, ctx) ?? ctx?.owner;
-          state.soundQueue.push({
-            kind: channel === 'music' ? 'musicPlay' : 'asset',
-            assetId,
-            channel,
-            volume: Math.max(0, Math.min(2, baseVol)),
-            pitch: Math.max(0.25, Math.min(3, pitch)),
-            loop,
-            spatialX: originObj ? originObj.transform.x : undefined,
-            spatialY: originObj ? originObj.transform.y : undefined,
-          });
-        }
-        break;
-      }
-      case 'music.play': {
-        const assetId = String(p.assetId ?? p.asset ?? '');
-        if (assetId) {
-          state.soundQueue.push({
-            kind: 'musicPlay',
-            assetId,
-            channel: 'music',
-            volume: Math.max(0, Math.min(1.5, Number(p.volume ?? 0.85))),
-            pitch: Math.max(0.25, Math.min(3, Number(p.pitch ?? 1))),
-            loop: p.loop !== false,
-            keepIfSame: p.keepIfSame !== false,
-          });
-        }
-        break;
-      }
-      case 'music.stop': {
-        state.soundQueue.push({
-          kind: 'musicStop',
-          channel: 'music',
-        });
-        break;
-      }
-      case 'audio.stopAll': {
-        state.soundQueue.push({
-          kind: 'stopAll',
-          channel: 'sfx',
-        });
-        break;
-      }
-      case 'audio.beep': {
-        const baseVol = Number(p.volume ?? 1);
-        const basePitch = Number(p.pitch ?? 1);
-        const randPitch = Number(p.randomPitch ?? 0);
-        const randVol = Number(p.randomVolume ?? 0);
-        const pitch = basePitch + (randPitch > 0 ? (Math.random() * 2 - 1) * randPitch : 0);
-        const vol = baseVol + (randVol > 0 ? (Math.random() * 2 - 1) * randVol : 0);
-        state.soundQueue.push({
-          kind: 'synth',
-          preset: (p.preset as PendingSoundEvent['preset']) ?? 'coin',
-          channel: (p.channel as 'music' | 'sfx' | 'ui') ?? 'sfx',
-          volume: Math.max(0.05, Math.min(2, vol)),
-          pitch: Math.max(0.25, Math.min(3, pitch)),
-        });
-        break;
-      }
-      case 'audio.setVolume': {
-        state.soundQueue.push({
-          kind: 'setVolume',
-          channel: 'sfx',
-          setChannel: (p.channel as 'master' | 'music' | 'sfx' | 'ui') ?? 'master',
-          volume: Math.max(0, Math.min(1, Number(p.volume ?? 0.8))),
-        });
-        break;
-      }
-      case 'object.destroy':
-      case 'object.hide': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        if (target && target.visible) {
-          target.visible = false;
-          for (const c of target.components) {
-            if (c.enabled && c.type === 'audio.sound_trigger' && c.config.event === 'onDestroy') {
-              const aid = String(c.config.audioAssetId ?? '');
-              const ch = (c.config.channel as 'sfx' | 'music' | 'ui') ?? 'sfx';
-              const vol = Number(c.config.volume ?? 1);
-              const pitch = Number(c.config.pitch ?? 1);
-              if (aid) {
-                state.soundQueue.push({ kind: 'asset', assetId: aid, channel: ch, volume: vol, pitch });
-              } else {
-                state.soundQueue.push({
-                  kind: 'synth',
-                  preset: (c.config.preset as PendingSoundEvent['preset']) ?? 'hit',
-                  channel: ch,
-                  volume: vol,
-                  pitch,
-                });
-              }
-            }
-          }
-        }
-        break;
-      }
-      case 'object.show': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        if (target) target.visible = true;
-        break;
-      }
-      case 'object.move': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        if (target) {
-          target.transform.x += Number(p.dx ?? 0);
-          target.transform.y += Number(p.dy ?? 0);
-        }
-        break;
-      }
-      case 'object.teleport': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        if (target) {
-          if (p.toCheckpoint && state.checkpoint) {
-            target.transform.x = state.checkpoint.x;
-            target.transform.y = state.checkpoint.y;
-          } else {
-            if (p.x !== undefined) target.transform.x = Number(p.x);
-            if (p.y !== undefined) target.transform.y = Number(p.y);
-          }
-          const body = state.bodies.get(target.id);
-          if (body) {
-            body.vx = 0;
-            body.vy = 0;
-          }
-        }
-        break;
-      }
-      case 'object.spawn': {
-        const tpl = resolveActionTarget(p.target, objectMap, ctx);
-        if (tpl) {
-          const anchor = p.atObjectId ? resolveActionTarget(p.atObjectId, objectMap, ctx) : undefined;
-          const sx = anchor ? anchor.transform.x + Number(p.offsetX ?? 0) : Number(p.x ?? tpl.transform.x);
-          const sy = anchor ? anchor.transform.y + Number(p.offsetY ?? 0) : Number(p.y ?? tpl.transform.y);
-          cloneTemplateObject(state, objectMap, tpl, sx, sy);
-        }
-        break;
-      }
-      case 'object.setProperty': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        if (target) {
-          const prop = String(p.property ?? 'opacity');
-          const val = Number(p.value ?? 1);
-          if (prop === 'x') target.transform.x = val;
-          else if (prop === 'y') target.transform.y = val;
-          else if (prop === 'rotation') target.transform.rotation = val;
-          else if (prop === 'scaleX') target.transform.scaleX = val;
-          else if (prop === 'scaleY') target.transform.scaleY = val;
-          else if (prop === 'opacity') target.opacity = Math.max(0, Math.min(1, val));
-          else if (prop === 'flipX' && target.sprite) target.sprite.flipX = Boolean(p.value);
-          else if (prop === 'text' && target.text) target.text.text = String(p.value ?? '');
-        }
-        break;
-      }
-      case 'object.rotateToward': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        const lookAt = resolveActionTarget(p.lookAtTarget, objectMap, ctx);
-        if (target && lookAt) {
-          const angle = Math.atan2(
-            lookAt.transform.y - target.transform.y,
-            lookAt.transform.x - target.transform.x
-          );
-          target.transform.rotation = (angle * 180) / Math.PI;
-        }
-        break;
-      }
-      case 'object.flash': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        const color = String(p.color ?? '#ffffff');
-        const dur = Math.max(0.05, Number(p.duration ?? 0.18));
-        if (target) {
-          state.flashTimers.set(target.id, { color, remaining: dur });
-        } else {
-          state.screenFlash = { color, alpha: 0.7, duration: dur, age: 0 };
-        }
-        break;
-      }
-      case 'component.toggle': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        const compType = String(p.componentType ?? '');
-        if (target && compType) {
-          for (const c of target.components) {
-            if (c.type === compType) {
-              c.enabled = p.enabled === 'toggle' ? !c.enabled : Boolean(p.enabled ?? true);
-            }
-          }
-        }
-        break;
-      }
-      case 'physics.impulse': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        const body = target ? state.bodies.get(target.id) : undefined;
-        if (body) {
-          body.vx += Number(p.ix ?? 0);
-          body.vy += Number(p.iy ?? 0);
-        }
-        break;
-      }
-      case 'physics.force': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        const body = target ? state.bodies.get(target.id) : undefined;
-        if (body) {
-          body.ax += Number(p.fx ?? 0);
-          body.ay += Number(p.fy ?? 0);
-        }
-        break;
-      }
-      case 'physics.setVelocity': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        const body = target ? state.bodies.get(target.id) : undefined;
-        if (body) {
-          if (p.vx !== undefined && p.vx !== '') body.vx = Number(p.vx);
-          if (p.vy !== undefined && p.vy !== '') body.vy = Number(p.vy);
-        }
-        break;
-      }
-      case 'health.damage': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        if (target) {
-          applyDamageToObject(
-            state,
-            target,
-            Math.max(0, Number(p.amount ?? 10)),
-            Number(p.invulnerability ?? 0.35)
-          );
-        }
-        break;
-      }
-      case 'health.heal': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        const body = target ? state.bodies.get(target.id) : undefined;
-        if (body) {
-          const heal = Math.max(0, Number(p.amount ?? 20));
-          body.health = Math.min(body.maxHealth, body.health + heal);
-          state.variables.set('salud', body.health);
-        }
-        break;
-      }
-      case 'animation.play': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        if (target?.sprite?.animation) {
-          target.sprite.animation.enabled = true;
-          target.sprite.animation.playing = true;
-          if (p.clip) target.sprite.animation.activeClip = String(p.clip);
-        }
-        break;
-      }
-      case 'tween.play': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        const trackName = String(p.trackName ?? '').trim();
-        if (target?.tweens) {
-          for (const tr of target.tweens) {
-            if (!trackName || tr.name === trackName || tr.id === trackName) {
-              state.tweenStates.set(`${target.id}:${tr.id}`, { elapsed: 0, playing: true });
-            }
-          }
-        }
-        break;
-      }
-      case 'state.set': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        if (target) {
-          const nextState = String(p.state ?? 'idle');
-          const prev = target.stateMachine ?? { currentState: nextState, states: [nextState] };
-          target.stateMachine = {
-            currentState: nextState,
-            states: prev.states.includes(nextState) ? prev.states : [...prev.states, nextState],
-          };
-        }
-        break;
-      }
-      case 'scene.load': {
-        const sceneId = String(p.sceneId ?? '');
-        if (sceneId) {
-          state.pendingSceneCommand = {
-            kind: 'load',
-            sceneId,
-            transition: (p.transition as SceneTransitionType) ?? 'fadeBlack',
-          };
-        }
-        break;
-      }
-      case 'scene.overlay': {
-        const sceneId = String(p.sceneId ?? '');
-        if (sceneId) {
-          state.pendingSceneCommand = {
-            kind: 'overlay',
-            sceneId,
-            transition: (p.transition as SceneTransitionType) ?? 'none',
-          };
-        }
-        break;
-      }
-      case 'scene.pop': {
-        state.pendingSceneCommand = { kind: 'pop' };
-        break;
-      }
-      case 'scene.restart': {
-        state.pendingSceneCommand = {
-          kind: 'restart',
-          transition: (p.transition as SceneTransitionType) ?? 'fadeBlack',
-        };
-        break;
-      }
-      case 'scene.nextLevel': {
-        state.pendingSceneCommand = {
-          kind: 'nextLevel',
-          sceneId: state.scene.nextSceneId ?? undefined,
-          transition: (p.transition as SceneTransitionType) ?? 'fadeBlack',
-        };
-        break;
-      }
-      case 'scene.pause': {
-        state.pendingPauseToggle = true;
-        break;
-      }
-      case 'checkpoint.save': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        if (target) {
-          state.checkpoint = { x: target.transform.x, y: target.transform.y };
-        }
-        break;
-      }
-      case 'prefab.spawn': {
-        const pf = p.prefabId ? state.prefabMap.get(String(p.prefabId)) : undefined;
-        if (pf) {
-          const anchor = p.atObjectId ? resolveActionTarget(p.atObjectId, objectMap, ctx) : undefined;
-          const sx = anchor ? anchor.transform.x + Number(p.offsetX ?? 0) : Number(p.x ?? 640);
-          const sy = anchor ? anchor.transform.y + Number(p.offsetY ?? 0) : Number(p.y ?? 360);
-          const spawned = spawnPrefabInstance(pf, sx, sy, state);
-          for (const sp of spawned) {
-            objectMap.set(sp.id, sp);
-          }
-        }
-        break;
-      }
-      case 'camera.shake': {
-        state.shakeIntensity = Math.max(state.shakeIntensity, Number(p.intensity ?? 8));
-        state.shakeTimeRemaining = Math.max(state.shakeTimeRemaining, Number(p.duration ?? 0.25));
-        break;
-      }
-      case 'particles.burst': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        const x = target ? target.transform.x : Number(p.x ?? 640);
-        const y = target ? target.transform.y : Number(p.y ?? 360);
-        state.particles.push({
-          x,
-          y,
-          color: String(p.color ?? '#34d399'),
-          count: Math.max(4, Math.min(32, Number(p.count ?? 12))),
-          age: 0,
-          duration: 0.45,
-        });
-        break;
-      }
-      case 'particles.emit': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        const x = target ? target.transform.x : Number(p.x ?? 640);
-        const y = target ? target.transform.y : Number(p.y ?? 360);
-        const preset = (p.preset as 'explosion' | 'fire' | 'smoke' | 'sparks' | 'magic' | 'dust' | 'rain' | 'snow') ?? 'explosion';
-        const defs = getParticlePresetDefaults(preset);
-        emitParticlesFromConfig(
-          state,
-          x,
-          y,
-          {
-            enabled: true,
-            preset,
-            rate: 30,
-            maxParticles: 120,
-            speedMin: defs.speedMin ?? 80,
-            speedMax: defs.speedMax ?? 220,
-            angleDeg: defs.angleDeg ?? 0,
-            spreadDeg: defs.spreadDeg ?? 360,
-            gravity: defs.gravity ?? 120,
-            sizeStart: defs.sizeStart ?? 6,
-            sizeEnd: defs.sizeEnd ?? 1,
-            lifetime: defs.lifetime ?? 0.5,
-            colorStart: String(p.color ?? defs.colorStart ?? '#fde047'),
-            colorEnd: defs.colorEnd ?? '#dc2626',
-            blendAlpha: defs.blendAlpha ?? 1,
-          },
-          Math.max(4, Math.min(48, Number(p.count ?? 18)))
-        );
-        break;
-      }
-      case 'storage.save': {
-        const vn = String(p.variable ?? 'puntos');
-        const val = state.variables.get(vn);
-        if (val !== undefined && state.storageAdapter) {
-          state.persistentVarNames.add(vn);
-          persistVariableIfNeeded(state, vn, val);
-        }
-        break;
-      }
-      case 'storage.load': {
-        const vn = String(p.variable ?? 'puntos');
-        const fallback = state.variables.get(vn) ?? 0;
-        const loaded = readPersistedVariable(state.storageAdapter, vn, fallback);
-        state.variables.set(vn, loaded);
-        if ((vn === 'puntos' || vn === 'score') && typeof loaded === 'number') {
-          state.score = loaded;
-        }
-        break;
-      }
-      case 'leaderboard.submit': {
-        const vn = String(p.variable ?? 'puntos');
-        const scoreVal = Number(state.variables.get(vn) ?? state.score) || 0;
-        const playerName = String(p.playerName ?? 'Jugador').trim() || 'Jugador';
-        state.leaderboard = [
-          ...state.leaderboard,
-          { name: playerName, score: Math.round(scoreVal), date: Date.now() },
-        ]
-          .sort((a, b) => b.score - a.score)
-          .slice(0, 10);
-        saveLeaderboard(state.storageAdapter, state.leaderboard);
-        break;
-      }
-      case 'event.emit': {
-        const evName = String(p.eventName ?? '').trim();
-        if (evName) {
-          state.emittedEvents.push(evName);
-        }
-        break;
-      }
-      case 'script.call': {
-        const methodName = String(p.methodName ?? '').trim();
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        const scriptId = p.scriptId ? String(p.scriptId) : '';
-        if (!methodName || !state.compiledScripts) break;
-        const callArgsFor = (fn: (...a: unknown[]) => unknown, h: NexusObjectHandle, apiObj: NexusScriptAPI): unknown[] => {
-          if (p.arg !== undefined && p.arg !== '') return [h, p.arg, apiObj];
-          if (fn.length >= 3) return [h, undefined, apiObj];
-          return [h, apiObj];
-        };
-        if (target) {
-          const handle = build2DObjectHandle(target, state, objectMap, {});
-          if (p.arg !== undefined && p.arg !== '') handle.call(methodName, p.arg);
-          else handle.call(methodName);
-        } else if (scriptId) {
-          let invoked = false;
-          for (const obj of state.scene.objects) {
-            const binding = (obj.scriptBindings ?? []).find(
-              (b) => b.enabled && b.scriptId === scriptId
-            );
-            if (!binding) continue;
-            const entry = state.compiledScripts.get(scriptId);
-            const fn = entry?.hooks[methodName];
-            if (typeof fn === 'function') {
-              invoked = true;
-              try {
-                const typedFn = fn as (...a: unknown[]) => unknown;
-                const h = build2DObjectHandle(
-                  obj,
-                  state,
-                  objectMap,
-                  { ...(entry?.hooks.params ?? {}), ...(binding.params ?? {}) }
-                );
-                typedFn(...callArgsFor(typedFn, h, build2DScriptApi(state, objectMap, 0)));
-              } catch (err) {
-                log2DScriptError(state, `${scriptId}:call:${methodName}`, entry?.name ?? scriptId, err);
-              }
-            }
-          }
-          if (!invoked) {
-            const entry = state.compiledScripts.get(scriptId);
-            const fn = entry?.hooks[methodName];
-            if (typeof fn === 'function') {
-              try {
-                const typedFn = fn as (...a: unknown[]) => unknown;
-                const sh = build2DSceneHandle(state, objectMap, { ...(entry?.hooks.params ?? {}) });
-                typedFn(...callArgsFor(typedFn, sh, build2DScriptApi(state, objectMap, 0)));
-              } catch (err) {
-                log2DScriptError(state, `${scriptId}:call:${methodName}`, entry?.name ?? scriptId, err);
-              }
-            }
-          }
-        }
-        break;
-      }
-      case 'ui.openInterface':
-      case 'ui.closeInterface':
-      case 'ui.toggleInterface': {
-        const targetRef = String(p.target ?? p.widgetId ?? '').trim();
-        const op =
-          action.type === 'ui.openInterface'
-            ? 'open'
-            : action.type === 'ui.closeInterface'
-              ? 'close'
-              : 'toggle';
-        const widget = state.scene.objects.find(
-          (o) => o.type === 'ui_widget' && (o.id === targetRef || o.name === targetRef)
-        );
-        if (widget) {
-          widget.visible = op === 'open' ? true : op === 'close' ? false : !widget.visible;
-        }
-        state.pendingUiCommands?.push({ op, target: targetRef });
-        break;
-      }
-      case 'camera.switch': {
-        const targetRef = String(p.cameraId ?? p.target ?? '').trim();
-        const followObj = state.scene.objects.find(
-          (o) => o.id === targetRef || o.name === targetRef
-        );
-        if (followObj && state.scene.cameraConfig) {
-          state.scene.cameraConfig.followObjectId = followObj.id;
-        }
-        break;
-      }
-      case 'vehicle.enterExit': {
-        // Implementado activamente en el motor 3D (physics3d / HTML5 3D)
-        break;
-      }
-      case 'vfx.emit': {
-        const target = resolveActionTarget(p.target, objectMap, ctx);
-        const x = target ? target.transform.x : Number(p.x ?? 640);
-        const y = target ? target.transform.y : Number(p.y ?? 360);
-        const defs = getParticlePresetDefaults('sparks');
-        emitParticlesFromConfig(
-          state,
-          x,
-          y,
-          target?.particleEmitter ?? {
-            enabled: true,
-            preset: 'sparks',
-            rate: 30,
-            maxParticles: 120,
-            speedMin: defs.speedMin ?? 80,
-            speedMax: defs.speedMax ?? 220,
-            angleDeg: defs.angleDeg ?? 0,
-            spreadDeg: defs.spreadDeg ?? 360,
-            gravity: defs.gravity ?? 120,
-            sizeStart: defs.sizeStart ?? 6,
-            sizeEnd: defs.sizeEnd ?? 1,
-            lifetime: defs.lifetime ?? 0.5,
-            colorStart: String(p.color ?? defs.colorStart ?? '#fde047'),
-            colorEnd: defs.colorEnd ?? '#dc2626',
-            blendAlpha: defs.blendAlpha ?? 1,
-          },
-          Math.max(4, Math.min(48, Number(p.count ?? 18)))
-        );
-        break;
-      }
-      case 'dialogue.start': {
-        const dId = String(p.dialogueId ?? p.target ?? '').trim();
-        if (dId) {
-          state.pendingDialogueId = dId;
-        }
-        break;
-      }
-      case 'i18n.setLocale': {
-        const loc = String(p.locale ?? 'es');
-        if (loc === 'es' || loc === 'en' || loc === 'pt') {
-          state.pendingLocale = loc;
-        }
-        break;
-      }
-    }
-  }
 }
 
 function log2DScriptError(
@@ -2287,20 +2181,20 @@ export function stepSimulation(
   const solids = collectSolidBoxes(objects, objectMap, damageZones);
   state.tileDamageZones = damageZones;
 
-  // Actualizar temporizadores de espera (Wait)
+  const adapter2d = create2DRulesAdapter(state, objectMap, input);
+  const effectiveDt = dt * (state.rulesStore?.timeScale ?? 1);
+
+  // Actualizar temporizadores y mantenimientos de reglas (Wait, smoothFollow, orbit, etc.)
+  stepRulesRuntimeMaintenance(adapter2d, effectiveDt);
   if (state.pendingWaits.length > 0) {
     const stillWaiting: PendingWaitAction[] = [];
     for (const w of state.pendingWaits) {
-      w.remainingSec -= dt;
+      w.remainingSec -= effectiveDt;
       if (w.remainingSec <= 0) {
-        const waitCtx =
-          w.ownerId || w.otherId
-            ? {
-                owner: w.ownerId ? objectMap.get(w.ownerId) : undefined,
-                other: w.otherId ? objectMap.get(w.otherId) : undefined,
-              }
-            : undefined;
-        executeActionList(w.actions, w.mechId, state, objectMap, waitCtx);
+        executeActionListWithAdapter(w.actions, w.mechId, adapter2d, {
+          ownerId: w.ownerId,
+          otherId: w.otherId,
+        });
       } else {
         stillWaiting.push(w);
       }
@@ -3049,14 +2943,14 @@ export function stepSimulation(
     }
   }
 
-  // 5. Evaluar reglas estructuradas (GameMechanic[])
+  // 5. Evaluar reglas estructuradas (GameMechanic[] — Sistema Completo Sin Techo)
   const mechanics = [...(state.scene.mechanics ?? [])]
-    .filter((m) => m.enabled)
     .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
 
   const collisionHandledIds = new Set<string>();
   for (const m of mechanics) {
     if (
+      m.enabled &&
       (m.trigger.event === 'collision.enter' || m.trigger.event === 'trigger.enter') &&
       m.trigger.target
     ) {
@@ -3066,6 +2960,7 @@ export function stepSimulation(
 
   const nextActiveCollisions = new Set<string>();
   const nextActiveTriggers = new Set<string>();
+  const nextActiveAreas = new Set<string>();
   const emittedThisFrame = [...state.emittedEvents];
   state.emittedEvents = [];
   const portalEventsThisFrame = [...state.portalEventsQueue];
@@ -3073,53 +2968,144 @@ export function stepSimulation(
   const countdownZeroThisFrame = [...state.countdownZeroQueue];
   state.countdownZeroQueue = [];
 
+  // Actualizar estado extendido del store de reglas desde input/frame actual
+  const rulesStore = state.rulesStore ?? (state.rulesStore = createRulesRuntimeStore());
+  rulesStore.paused = state.paused;
+  rulesStore.mouseX = input.pointerX ?? rulesStore.mouseX;
+  rulesStore.mouseY = input.pointerY ?? rulesStore.mouseY;
+  rulesStore.mouseDown = Boolean(input.pointerDown);
+  rulesStore.mouseRightJustPressed = Boolean(input.mouseRightJustPressed);
+  rulesStore.mouseDoubleClicked = Boolean(input.mouseDoubleClicked);
+  rulesStore.wheelDeltaY = input.wheelDeltaY ?? 0;
+  rulesStore.prevHoveredObjectId = rulesStore.hoveredObjectId;
+  rulesStore.hoveredObjectId = state.hoveredObjectId;
+  rulesStore.touchCount = input.touchCount ?? 0;
+  rulesStore.pinchScale = input.pinchScale ?? 1;
+  if (input.tilt) rulesStore.tilt = input.tilt;
+  rulesStore.deviceShaken = Boolean(input.deviceShaken);
+  if (input.gamepadButtons) rulesStore.gamepadButtons = input.gamepadButtons;
+  if (input.gamepadAxes) rulesStore.gamepadAxes = input.gamepadAxes;
+  rulesStore.gamepadConnected = Boolean(input.gamepadConnected);
+  if (input.deviceKind) rulesStore.deviceKind = input.deviceKind;
+  if (input.orientation) rulesStore.orientation = input.orientation;
+  if (input.windowFocused !== undefined) rulesStore.windowFocused = input.windowFocused;
+
+  // Recoger eventos automáticos de movimiento/salud/pantalla/estado por objeto
+  const autoEvents: RuleTriggerDispatch[] = [...rulesStore.eventQueue];
+  rulesStore.eventQueue = [];
+
+  for (const evName of emittedThisFrame) {
+    autoEvents.push({ event: 'custom.event', eventName: evName });
+  }
+  if (portalEventsThisFrame.includes('adClosed')) autoEvents.push({ event: 'portal.adClosed' });
+  if (portalEventsThisFrame.includes('rewarded')) autoEvents.push({ event: 'portal.rewarded' });
+  for (const cVar of countdownZeroThisFrame) {
+    autoEvents.push({ event: 'countdown.zero', variable: cVar });
+  }
+  if (input.typedText) autoEvents.push({ event: 'input.text', value: input.typedText });
+  if (input.windowFocused === false && state.prevWindowFocused !== false) autoEvents.push({ event: 'window.blur' });
+  if (input.windowFocused === true && state.prevWindowFocused === false) autoEvents.push({ event: 'window.focus' });
+  state.prevWindowFocused = input.windowFocused ?? true;
+  if (input.windowResized) autoEvents.push({ event: 'window.resize' });
+  if (input.gamepadConnected && !state.prevGamepadConnected) autoEvents.push({ event: 'gamepad.connected' });
+  if (input.gamepadConnected === false && state.prevGamepadConnected) autoEvents.push({ event: 'gamepad.disconnected' });
+  state.prevGamepadConnected = Boolean(input.gamepadConnected);
+
+  if (rulesStore.hoveredObjectId && rulesStore.hoveredObjectId !== rulesStore.prevHoveredObjectId) {
+    autoEvents.push({ event: 'mouse.enter', ownerId: rulesStore.hoveredObjectId });
+  }
+  if (rulesStore.prevHoveredObjectId && rulesStore.hoveredObjectId !== rulesStore.prevHoveredObjectId) {
+    autoEvents.push({ event: 'mouse.exit', ownerId: rulesStore.prevHoveredObjectId });
+  }
+
+  for (const obj of objects) {
+    const body = state.bodies.get(obj.id);
+    if (body) {
+      const wasG = state.prevGrounded?.get(obj.id) ?? false;
+      if (!wasG && body.grounded) autoEvents.push({ event: 'movement.landed', ownerId: obj.id });
+      if (wasG && !body.grounded && body.vy < -20) autoEvents.push({ event: 'movement.jumped', ownerId: obj.id });
+      if (!body.grounded && body.vy > 20 && (body.ay >= 0)) autoEvents.push({ event: 'movement.falling', ownerId: obj.id });
+      state.prevGrounded?.set(obj.id, body.grounded);
+
+      const prevHp = state.prevHealth?.get(obj.id) ?? body.health;
+      if (body.health !== prevHp) {
+        autoEvents.push({ event: 'health.changed', ownerId: obj.id, value: body.health });
+        const pct = body.maxHealth > 0 ? (body.health / body.maxHealth) * 100 : 0;
+        if (pct > 0 && pct <= 25) autoEvents.push({ event: 'health.lowPct', ownerId: obj.id, value: pct });
+        if (body.health >= body.maxHealth && body.maxHealth > 0) autoEvents.push({ event: 'health.full', ownerId: obj.id });
+      }
+      state.prevHealth?.set(obj.id, body.health);
+    }
+    const onScr = adapter2d.isObjectOnScreen(obj.id);
+    const wasOnScr = state.prevOnScreen?.has(obj.id) ?? onScr;
+    if (onScr && !wasOnScr) autoEvents.push({ event: 'object.enterScreen', ownerId: obj.id });
+    if (!onScr && wasOnScr) autoEvents.push({ event: 'object.exitScreen', ownerId: obj.id });
+    if (onScr) state.prevOnScreen?.add(obj.id);
+    else state.prevOnScreen?.delete(obj.id);
+
+    const curState = obj.stateMachine?.currentState ?? '';
+    const prevState = state.prevStates?.get(obj.id) ?? '';
+    if (curState && curState !== prevState) {
+      autoEvents.push({ event: 'state.changed', ownerId: obj.id, eventName: curState });
+      state.prevStates?.set(obj.id, curState);
+    }
+  }
+
   for (const mech of mechanics) {
-    let triggered = false;
     const ev = mech.trigger.event;
-    const collisionPairs: ActionTargetContext[] = [];
+    if (ev === 'rule.subroutine') continue;
+
+    let triggered = false;
+    const matchedContexts: Array<{ ownerId?: string; otherId?: string }> = [];
 
     if (ev === 'scene.start' && !state.sceneStarted) {
       triggered = true;
     } else if (ev === 'scene.paused' && state.paused) {
       triggered = true;
+    } else if (ev === 'game.paused' && state.paused) {
+      triggered = true;
+    } else if (ev === 'game.resumed' && !state.paused && state.sceneStarted) {
+      // Disparado al reanudar o mediante cola
+      if (autoEvents.some((a) => a.event === 'game.resumed')) triggered = true;
     } else if (ev === 'tick') {
       triggered = true;
     } else if (ev === 'ui.click') {
-      if (mech.trigger.target && clickedSet.has(mech.trigger.target)) {
-        triggered = true;
-      }
+      if (mech.trigger.target && clickedSet.has(mech.trigger.target)) triggered = true;
     } else if (ev === 'mouse.clickGlobal' && input.pointerJustPressed) {
       triggered = true;
     } else if (ev === 'mouse.hold' && input.pointerDown) {
       triggered = true;
     } else if (ev === 'mouse.release' && input.pointerJustReleased) {
       triggered = true;
+    } else if (ev === 'mouse.rightClick' && input.mouseRightJustPressed) {
+      triggered = true;
+    } else if (ev === 'mouse.doubleClick' && input.mouseDoubleClicked) {
+      triggered = true;
+    } else if (ev === 'mouse.wheel' && (input.wheelDeltaY ?? 0) !== 0) {
+      triggered = true;
     } else if (ev === 'touch.swipe' && input.swipeDir) {
       const expected = mech.trigger.swipeDir ?? 'any';
-      if (expected === 'any' || expected === input.swipeDir) {
-        triggered = true;
-      }
-    } else if (ev === 'portal.adClosed' && portalEventsThisFrame.includes('adClosed')) {
+      if (expected === 'any' || expected === input.swipeDir) triggered = true;
+    } else if (ev === 'touch.tap' && input.pointerJustPressed) {
       triggered = true;
-    } else if (ev === 'portal.rewarded' && portalEventsThisFrame.includes('rewarded')) {
+    } else if (ev === 'touch.doubleTap' && (input.justDoubleTapped || input.mouseDoubleClicked)) {
       triggered = true;
-    } else if (ev === 'countdown.zero' && countdownZeroThisFrame.length > 0) {
-      if (!mech.trigger.variable || countdownZeroThisFrame.includes(mech.trigger.variable)) {
-        triggered = true;
-      }
-    } else if (ev === 'custom.event') {
-      if (mech.trigger.eventName && emittedThisFrame.includes(mech.trigger.eventName)) {
-        triggered = true;
-      }
-    } else if (ev === 'variable.changed') {
-      const vn = mech.trigger.variable;
-      if (vn && state.variables.get(vn) !== state.prevVariables.get(vn)) {
-        triggered = true;
-      }
-    } else if (ev === 'health.zero') {
-      if (mech.trigger.target && zeroHealthObjectIds.has(mech.trigger.target)) {
-        triggered = true;
-      }
+    } else if (ev === 'touch.longPress' && input.justLongPressed) {
+      triggered = true;
+    } else if (ev === 'drag.start' && input.dragState === 'start') {
+      triggered = true;
+    } else if (ev === 'drag.move' && input.dragState === 'move') {
+      triggered = true;
+    } else if (ev === 'drag.end' && input.dragState === 'end') {
+      triggered = true;
+    } else if (ev === 'touch.pinch' && input.pinchScale !== undefined && Math.abs(input.pinchScale - 1) > 0.01) {
+      triggered = true;
+    } else if (ev === 'touch.multi' && (input.touchCount ?? 0) >= 2) {
+      triggered = true;
+    } else if (ev === 'device.tilt' && input.tilt && (Math.abs(input.tilt.beta) > 5 || Math.abs(input.tilt.gamma) > 5)) {
+      triggered = true;
+    } else if (ev === 'device.shake' && input.deviceShaken) {
+      triggered = true;
     } else if (ev === 'input.pressed' || ev === 'input.held' || ev === 'input.released') {
       const key = mech.trigger.key ?? 'Space';
       const isDown = isKeyPressed(key, input);
@@ -3127,14 +3113,139 @@ export function stepSimulation(
       if (ev === 'input.pressed' && isDown && !wasDown) triggered = true;
       else if (ev === 'input.held' && isDown) triggered = true;
       else if (ev === 'input.released' && !isDown && wasDown) triggered = true;
+    } else if (ev === 'input.anyKey') {
+      const keys = adapter2d.getAllPressedKeys();
+      if (keys.some((k) => !isKeyPressed(k, state.prevInput))) triggered = true;
+    } else if (ev === 'input.combo') {
+      const parts = String(mech.trigger.keyCombo ?? mech.trigger.key ?? '').split('+').map((s) => s.trim()).filter(Boolean);
+      if (parts.length > 0 && parts.every((k) => isKeyPressed(k, input)) && parts.some((k) => !isKeyPressed(k, state.prevInput))) {
+        triggered = true;
+      }
+    } else if (ev === 'input.sequence') {
+      const seq = String(mech.trigger.keyCombo ?? mech.trigger.key ?? '').split('>').map((s) => s.trim()).filter(Boolean);
+      if (seq.length > 0) {
+        const prog = rulesStore.sequenceProgress.get(mech.id) ?? { idx: 0, lastTime: -10 };
+        if (rulesStore.elapsed - prog.lastTime > 1.2) prog.idx = 0;
+        const expectedKey = seq[prog.idx];
+        if (expectedKey && isKeyPressed(expectedKey, input) && !isKeyPressed(expectedKey, state.prevInput)) {
+          prog.idx += 1;
+          prog.lastTime = rulesStore.elapsed;
+          if (prog.idx >= seq.length) {
+            prog.idx = 0;
+            triggered = true;
+          }
+          rulesStore.sequenceProgress.set(mech.id, prog);
+        }
+      }
+    } else if (ev === 'input.doubleTap') {
+      const key = mech.trigger.key ?? 'KeyD';
+      if (isKeyPressed(key, input) && !isKeyPressed(key, state.prevInput)) {
+        const prevT = rulesStore.doubleTapLastTime.get(`${mech.id}:${key}`) ?? -10;
+        if (rulesStore.elapsed - prevT <= 0.35) triggered = true;
+        rulesStore.doubleTapLastTime.set(`${mech.id}:${key}`, rulesStore.elapsed);
+      }
+    } else if (ev === 'gamepad.button') {
+      const btn = Number(mech.trigger.gamepadButton ?? 0);
+      if (rulesStore.gamepadButtons[btn]) triggered = true;
+    } else if (ev === 'gamepad.axis') {
+      const ax = Number(mech.trigger.gamepadAxis ?? 0);
+      if (Math.abs(rulesStore.gamepadAxes[ax] ?? 0) > 0.2) triggered = true;
     } else if (ev === 'timer.elapsed') {
       const interval = Math.max(0.05, Number(mech.trigger.intervalSec ?? 1));
-      const acc = (state.timerAccumulators.get(mech.id) ?? 0) + dt;
+      const acc = (state.timerAccumulators.get(mech.id) ?? 0) + effectiveDt;
       if (acc >= interval) {
         state.timerAccumulators.set(mech.id, acc - interval);
         triggered = true;
       } else {
         state.timerAccumulators.set(mech.id, acc);
+      }
+    } else if (ev === 'timer.random') {
+      const minS = Math.max(0.05, Number(mech.trigger.minIntervalSec ?? 1));
+      const maxS = Math.max(minS, Number(mech.trigger.maxIntervalSec ?? 3));
+      if (!rulesStore.randomTimerTargets.has(mech.id)) {
+        rulesStore.randomTimerTargets.set(mech.id, minS + Math.random() * (maxS - minS));
+      }
+      const acc = (state.timerAccumulators.get(mech.id) ?? 0) + effectiveDt;
+      const tgtS = rulesStore.randomTimerTargets.get(mech.id)!;
+      if (acc >= tgtS) {
+        state.timerAccumulators.set(mech.id, 0);
+        rulesStore.randomTimerTargets.set(mech.id, minS + Math.random() * (maxS - minS));
+        triggered = true;
+      } else {
+        state.timerAccumulators.set(mech.id, acc);
+      }
+    } else if (ev === 'music.beat') {
+      const bpm = Math.max(20, Number(mech.trigger.bpm ?? 120));
+      const beatSec = 60 / bpm;
+      const curBeat = Math.floor(rulesStore.elapsed / beatSec);
+      const prevBeat = rulesStore.beatLastCount.get(mech.id) ?? -1;
+      if (curBeat > prevBeat && rulesStore.elapsed > 0) {
+        rulesStore.beatLastCount.set(mech.id, curBeat);
+        triggered = true;
+      }
+    } else if (ev === 'world.timeReached') {
+      const targetHour = Number(mech.trigger.targetHour ?? 18);
+      if (Math.abs(rulesStore.worldTimeOfDay - targetHour) < 0.15) triggered = true;
+    } else if (ev === 'time.elapsedReached') {
+      const targetSec = Number(mech.trigger.intervalSec ?? mech.trigger.threshold ?? 10);
+      const k = `elapsed:${mech.id}`;
+      if (rulesStore.elapsed >= targetSec && !rulesStore.thresholdCrossed.get(k)) {
+        rulesStore.thresholdCrossed.set(k, true);
+        triggered = true;
+      }
+    } else if (ev === 'variable.changed') {
+      const vn = mech.trigger.variable;
+      if (vn && state.variables.get(vn) !== state.prevVariables.get(vn)) triggered = true;
+    } else if (ev === 'variable.threshold') {
+      const vn = mech.trigger.variable;
+      const th = Number(mech.trigger.threshold ?? 10);
+      if (vn) {
+        const curV = Number(state.variables.get(vn) ?? 0);
+        const crossed = curV >= th;
+        const wasCrossed = rulesStore.thresholdCrossed.get(`${mech.id}:${vn}`) ?? false;
+        if (crossed && !wasCrossed) triggered = true;
+        rulesStore.thresholdCrossed.set(`${mech.id}:${vn}`, crossed);
+      }
+    } else if (ev === 'health.zero') {
+      if (mech.trigger.target && zeroHealthObjectIds.has(mech.trigger.target)) triggered = true;
+    } else if (ev === 'object.near' || ev === 'object.far' || ev === 'ai.seesObject') {
+      const src = (mech.trigger.sourceObjectId ? objectMap.get(mech.trigger.sourceObjectId) : players[0]) ?? players[0];
+      const tgt = mech.trigger.target ? (objectMap.get(mech.trigger.target) ?? objects.find((o) => o.name === mech.trigger.target || o.tags?.includes(mech.trigger.target!))) : undefined;
+      if (src && tgt && src.visible && tgt.visible) {
+        const d = Math.hypot(src.transform.x - tgt.transform.x, src.transform.y - tgt.transform.y);
+        const rad = Number(mech.trigger.radius ?? 160);
+        if (ev === 'object.near' && d <= rad) {
+          triggered = true;
+          matchedContexts.push({ ownerId: src.id, otherId: tgt.id });
+        } else if (ev === 'object.far' && d > rad) {
+          triggered = true;
+          matchedContexts.push({ ownerId: src.id, otherId: tgt.id });
+        } else if (ev === 'ai.seesObject' && d <= rad && adapter2d.hasLineOfSight(src.id, tgt.id)) {
+          triggered = true;
+          matchedContexts.push({ ownerId: src.id, otherId: tgt.id });
+        }
+      }
+    } else if (ev === 'area.enter' || ev === 'area.exit') {
+      const targetObjs = objects.filter((o) => matchesCollisionTarget(o, mech));
+      const sources = mech.trigger.sourceObjectId
+        ? [objectMap.get(mech.trigger.sourceObjectId)].filter((x): x is GameObjectData => Boolean(x && x.visible))
+        : players;
+      for (const areaObj of targetObjs) {
+        for (const src of sources) {
+          if (src.id === areaObj.id) continue;
+          const pairKey = `${mech.id}:${src.id}:${areaObj.id}`;
+          const inside = adapter2d.isObjectInArea(src.id, areaObj.id, mech.trigger.radius);
+          if (inside) {
+            nextActiveAreas.add(pairKey);
+            if (ev === 'area.enter' && !(state.activeAreas?.has(pairKey))) {
+              triggered = true;
+              matchedContexts.push({ ownerId: src.id, otherId: areaObj.id });
+            }
+          } else if (ev === 'area.exit' && state.activeAreas?.has(pairKey)) {
+            triggered = true;
+            matchedContexts.push({ ownerId: src.id, otherId: areaObj.id });
+          }
+        }
       }
     } else if (
       ev === 'collision.enter' ||
@@ -3175,30 +3286,60 @@ export function stepSimulation(
               nextSet.add(pairKey);
               if ((ev === 'collision.enter' || ev === 'trigger.enter') && !prevSet.has(pairKey)) {
                 triggered = true;
-                collisionPairs.push({ owner: src, other: targetObj });
+                matchedContexts.push({ ownerId: src.id, otherId: targetObj.id });
               } else if (ev === 'collision.stay') {
                 triggered = true;
-                collisionPairs.push({ owner: src, other: targetObj });
+                matchedContexts.push({ ownerId: src.id, otherId: targetObj.id });
               }
             } else if ((ev === 'collision.exit' || ev === 'trigger.exit') && prevSet.has(pairKey)) {
               triggered = true;
-              collisionPairs.push({ owner: src, other: targetObj });
+              matchedContexts.push({ ownerId: src.id, otherId: targetObj.id });
             }
           }
         }
       }
+    } else {
+      // Disparadores guiados por eventos despachados (inventario, misiones, salud, movimiento, diálogo, etc.)
+      for (const ae of autoEvents) {
+        if (ae.event !== ev) continue;
+        if (mech.trigger.eventName && ae.eventName && mech.trigger.eventName !== ae.eventName) continue;
+        if (mech.trigger.variable && ae.variable && mech.trigger.variable !== ae.variable) continue;
+        if (mech.trigger.itemId && ae.itemId && mech.trigger.itemId !== ae.itemId) continue;
+        if (mech.trigger.questId && ae.questId && mech.trigger.questId !== ae.questId) continue;
+        if (mech.trigger.sourceObjectId && ae.ownerId && mech.trigger.sourceObjectId !== ae.ownerId) continue;
+        triggered = true;
+        if (ae.ownerId || ae.otherId) matchedContexts.push({ ownerId: ae.ownerId, otherId: ae.otherId });
+      }
     }
 
-    if (triggered && evaluateConditions(mech, state, objectMap, input)) {
-      if (collisionPairs.length > 0) {
-        for (const pair of collisionPairs) {
-          executeActionList(mech.actions, mech.id, state, objectMap, pair);
+    if (triggered) {
+      if (matchedContexts.length > 0) {
+        for (const pairCtx of matchedContexts) {
+          executeMechanicWithBranches(mech, adapter2d, pairCtx);
         }
       } else {
-        executeActionList(mech.actions, mech.id, state, objectMap);
+        executeMechanicWithBranches(mech, adapter2d);
       }
     }
   }
+
+  // Procesar eventos encadenados que se hayan encolado al ejecutar acciones en este tick
+  if (rulesStore.eventQueue.length > 0) {
+    const chained = rulesStore.eventQueue.splice(0, rulesStore.eventQueue.length);
+    for (const ce of chained) {
+      for (const mech of mechanics) {
+        if (mech.trigger.event !== ce.event) continue;
+        if (mech.trigger.eventName && ce.eventName && mech.trigger.eventName !== ce.eventName) continue;
+        if (mech.trigger.variable && ce.variable && mech.trigger.variable !== ce.variable) continue;
+        if (mech.trigger.itemId && ce.itemId && mech.trigger.itemId !== ce.itemId) continue;
+        if (mech.trigger.questId && ce.questId && mech.trigger.questId !== ce.questId) continue;
+        executeMechanicWithBranches(mech, adapter2d, { ownerId: ce.ownerId, otherId: ce.otherId });
+      }
+    }
+  }
+  state.activeAreas = nextActiveAreas;
+  const sScore = Number(state.variables.get('puntos') ?? state.score) || 0;
+  state.score = sScore;
 
   // 5b. Ejecutar Scripts JS de Escena y Objetos + parpadeo de luces 2D
   for (const obj of objects) {
@@ -3609,6 +3750,12 @@ export function stepSimulation(
         }
       }
     }
+  }
+
+  if (state.rulesStore?.cameraBounds) {
+    const b = state.rulesStore.cameraBounds;
+    state.cameraPos.x = Math.max(b.minX, Math.min(b.maxX, state.cameraPos.x));
+    state.cameraPos.y = Math.max(b.minY, Math.min(b.maxY, state.cameraPos.y));
   }
 
   return state;

@@ -11,20 +11,29 @@
  */
 
 import type {
-  ActionDefinition,
   AnimationStateMachineConfig,
-  ConditionDefinition,
   GameMechanic,
   GameObjectData,
   NavMeshData,
+  ParticleEmitterConfig,
+  ProjectVariableValue,
   SceneContextType,
   SceneData,
   SmartCameraConfig,
   Transform3D,
 } from '../core/types';
-import type { NexusPluginPackage, NexusScriptAsset } from '../../project/models/project';
+import type { NexusPluginPackage, NexusScriptAsset, PrefabDefinition } from '../../project/models/project';
 import { compileRuntimePlugins, type CompiledRuntimePlugin } from '../../plugins/pluginSystem';
-import { compareValues, evaluateNumericExpression, type VariableMap } from '../runtime/expressionEvaluator';
+import type { VariableMap } from '../runtime/expressionEvaluator';
+import {
+  createRulesRuntimeStore,
+  executeMechanicWithBranches,
+  stepRulesRuntimeMaintenance,
+  type RuleObjectSnapshot,
+  type RuleRuntimeAdapter,
+  type RulesRuntimeStore,
+  type RuleTriggerDispatch,
+} from '../runtime/rulesRuntime';
 import {
   beginSmartCameraSwitch,
   createInitialSmartCameraState,
@@ -234,9 +243,10 @@ export function createSimulation3DState(
   initialVars?: VariableMap,
   audioHooks?: Runtime3DAudioHooks,
   sceneHooks?: Runtime3DSceneHooks,
-  plugins: NexusPluginPackage[] = []
+  plugins: NexusPluginPackage[] = [],
+  prefabs: PrefabDefinition[] = []
 ) {
-  const variables: VariableMap = new Map<string, number | boolean | string>();
+  const variables: VariableMap = new Map<string, ProjectVariableValue>();
   if (initialVars) {
     for (const [k, v] of initialVars.entries()) {
       variables.set(k, v);
@@ -244,6 +254,19 @@ export function createSimulation3DState(
   }
   if (!variables.has('puntos')) variables.set('puntos', 0);
   if (!variables.has('salud')) variables.set('salud', 100);
+  const initialVarDefaults: VariableMap = new Map(variables.entries());
+  const prefabMap3d = new Map<string, PrefabDefinition>(prefabs.map((p) => [p.id, p]));
+  const rulesStore: RulesRuntimeStore = createRulesRuntimeStore({
+    worldTimeOfDay: scene.lighting?.timeOfDay ?? 13,
+    dayNightSpeed: scene.lighting?.dayNightEnabled ? (scene.lighting?.dayNightSpeed ?? 0.25) : 0,
+  });
+  let prevVariables3d: VariableMap = new Map(variables.entries());
+  const prevGrounded3d = new Map<string, boolean>();
+  const prevWater3d = new Set<string>();
+  const activeAreas3d = new Set<string>();
+  const activeTriggers3d = new Set<string>();
+  const prevHeldKeys3d = new Set<string>();
+  const prevHp3d = new Map<string, number>();
 
   const objects: Sim3DObjectState[] = scene.objects.map((src) => {
     const t3 = defaultTransform3D(src);
@@ -654,10 +677,11 @@ export function createSimulation3DState(
       return Array.isArray(o.tags) && o.tags.includes(tag);
     },
     addTag(tag) {
+      if (!Array.isArray(o.tags)) o.tags = [];
       if (tag && !o.tags.includes(tag)) o.tags.push(tag);
     },
     removeTag(tag) {
-      o.tags = o.tags.filter((t) => t !== tag);
+      o.tags = (o.tags ?? []).filter((t) => t !== tag);
     },
     moveTowards(
       targetOrX: { x: number; y: number; z?: number } | number,
@@ -1409,352 +1433,730 @@ export function createSimulation3DState(
     },
   });
 
-  const evaluateCondition = (c: ConditionDefinition, selfObj?: Sim3DObjectState): boolean => {
-    switch (c.type) {
-      case 'variable.compare': {
-        const lhs = c.variable ? variables.get(c.variable) ?? 0 : 0;
-        const rhs = c.secondaryVariable ? variables.get(c.secondaryVariable) : c.value;
-        return compareValues(lhs, c.operator ?? '==', rhs);
-      }
-      case 'object.visible': {
-        const t = resolveObjectRef(c.target) ?? selfObj;
-        return Boolean(t?.visible);
-      }
-      case 'object.grounded': {
-        const t = resolveObjectRef(c.target) ?? selfObj;
-        return Boolean(t?.isGrounded);
-      }
-      case 'input.held':
-        return Boolean(c.key && activeHeldKeys.has(c.key));
-      case 'distance.less':
-      case 'distance.greater': {
-        const a = resolveObjectRef(c.target) ?? selfObj;
-        const b = resolveObjectRef(c.secondaryTarget);
-        if (!a || !b) return false;
-        const dist = Math.hypot(a.t3.x - b.t3.x, a.t3.y - b.t3.y, a.t3.z - b.t3.z);
-        const th = Number(c.value ?? 5);
-        return c.type === 'distance.less' ? dist < th : dist > th;
-      }
-      case 'random.chance':
-        return Math.random() * 100 <= Number(c.value ?? 50);
-      default:
-        return true;
-    }
+  const to3DRuleSnapshot = (o: Sim3DObjectState): RuleObjectSnapshot => ({
+    id: o.id,
+    name: o.name,
+    visible: o.visible,
+    layer: o.layer ?? 'Default',
+    tags: o.tags ?? [],
+    x: o.t3.x,
+    y: o.t3.y,
+    z: o.t3.z,
+    vx: o.vx,
+    vy: o.vy,
+    vz: o.vz,
+    rotation: o.t3.ry,
+    scaleX: o.t3.sx,
+    scaleY: o.t3.sy,
+    scaleZ: o.t3.sz,
+    opacity: o.source.opacity ?? 1,
+    color: o.source.mesh3d?.color ?? '#ffffff',
+    grounded: o.isGrounded,
+    onWall: false,
+    onCeiling: false,
+    inWater: inWaterObjects.has(o.id),
+    flippedX: false,
+    animating: Boolean(o.activeClip || o.currentAnimState),
+    health: o.hp,
+    maxHealth: o.maxHp,
+    stateName: o.currentAnimState || String(o.source.stateMachine?.currentState ?? ''),
+    parentId: o.source.parentId ?? null,
+  });
+
+  const resolveRuleObj3D = (
+    ref?: unknown,
+    ctx?: { ownerId?: string; otherId?: string }
+  ): Sim3DObjectState | undefined => {
+    if (!ref) return undefined;
+    const raw = String(ref).trim();
+    if (!raw) return undefined;
+    const s = raw.startsWith('$var:') ? String(variables.get(raw.slice(5)) ?? '') : raw;
+    if (s === '$self' || s === 'self') return ctx?.ownerId ? objById.get(ctx.ownerId) : undefined;
+    if (s === '$other' || s === 'other') return ctx?.otherId ? objById.get(ctx.otherId) : undefined;
+    const varTarget = variables.get(s);
+    if (typeof varTarget === 'string' && objById.has(varTarget)) return objById.get(varTarget);
+    const direct = objById.get(s);
+    if (direct) return direct;
+    return objects.find((o) => o.name === s);
   };
 
-  const executeAction = (act: ActionDefinition, owner?: Sim3DObjectState, other?: Sim3DObjectState) => {
-    const p = act.parameters ?? {};
-    const api = createApi(0);
-    const targetObj =
-      p.target === '$other'
-        ? other ?? null
-        : p.target === '$self'
-          ? owner ?? null
-          : resolveObjectRef(String(p.target ?? '')) ?? owner ?? null;
-
-    switch (act.type) {
-      case 'variable.set':
-        if (typeof p.variable === 'string') {
-          variables.set(p.variable, evaluateNumericExpression(String(p.value ?? 0), variables));
-        }
-        break;
-      case 'variable.add':
-        if (typeof p.variable === 'string') {
-          api.vars.add(p.variable, evaluateNumericExpression(String(p.amount ?? 1), variables));
-        }
-        break;
-      case 'audio.play':
-        audioHooks?.playSfx?.(String(p.assetId ?? p.preset ?? 'coin'), Number(p.volume ?? 1));
-        break;
-      case 'music.play':
-        if (typeof p.assetId === 'string') audioHooks?.playMusic?.(p.assetId, Number(p.volume ?? 0.8));
-        break;
-      case 'music.stop':
-        audioHooks?.stopMusic?.();
-        break;
-      case 'object.destroy':
-      case 'object.hide':
-        setVis3D(targetObj, false);
-        break;
-      case 'object.show':
-        setVis3D(targetObj, true);
-        break;
-      case 'object.teleport':
-        if (targetObj) {
-          targetObj.t3.x = Number(p.x ?? targetObj.t3.x);
-          targetObj.t3.y = Number(p.y ?? targetObj.t3.y);
-          targetObj.t3.z = Number(p.z ?? targetObj.t3.z);
-        }
-        break;
-      case 'physics.impulse':
-        if (targetObj) {
-          targetObj.vx += Number(p.ix ?? 0);
-          targetObj.vy += Number(p.iy ?? 7);
-          targetObj.vz += Number(p.iz ?? 0);
-        }
-        break;
-      case 'camera.switch': {
-        const cam = resolveObjectRef(String(p.cameraId ?? p.target ?? ''));
-        if (cam) beginSmartCameraSwitch(cameraState, cam.id, Number(p.duration ?? 0.65));
-        break;
+  const create3DRulesAdapter = (): RuleRuntimeAdapter => ({
+    store: rulesStore,
+    variables,
+    initialVariableDefaults: initialVarDefaults,
+    sceneId: scene.id,
+    sceneName: scene.name,
+    levelNumber: Math.max(1, Number((scene as unknown as { levelNumber?: number }).levelNumber ?? 1)),
+    allMechanics: scene.mechanics ?? [],
+    listObjects: () => objects.map(to3DRuleSnapshot),
+    getObject: (ref, ctx) => {
+      const o = resolveRuleObj3D(ref, ctx);
+      return o ? to3DRuleSnapshot(o) : null;
+    },
+    resolveTargetId: (ref, ctx) => resolveRuleObj3D(ref, ctx)?.id ?? null,
+    isKeyHeld: (key) => activeHeldKeys.has(key),
+    isKeyJustPressed: (key) => activeJustPressedKeys.has(key),
+    getAllPressedKeys: () => Array.from(activeHeldKeys),
+    areObjectsTouching: (aId, bId) => {
+      const pair = [aId, bId].sort().join('|');
+      if (prevCollisions.has(pair)) return true;
+      const a = objById.get(aId);
+      const b = objById.get(bId);
+      if (!a || !b || !a.visible || !b.visible) return false;
+      const wA = getWorldT3(a);
+      const wB = getWorldT3(b);
+      const heA = getHalfExtents3D(a);
+      const heB = getHalfExtents3D(b);
+      return (
+        Math.abs(wA.x - wB.x) <= heA.x + heB.x &&
+        Math.abs(wA.y - wB.y) <= heA.y + heB.y &&
+        Math.abs(wA.z - wB.z) <= heA.z + heB.z
+      );
+    },
+    isObjectInArea: (objId, areaId, radiusOverride) => {
+      const a = objById.get(objId);
+      const area = objById.get(areaId);
+      if (!a || !area || !a.visible || !area.visible) return false;
+      const wA = getWorldT3(a);
+      const wB = getWorldT3(area);
+      if (radiusOverride !== undefined) {
+        return Math.hypot(wA.x - wB.x, wA.y - wB.y, wA.z - wB.z) <= radiusOverride;
       }
-      case 'vehicle.enterExit': {
-        if (vehicleToggledThisStep) break;
-        const actor =
-          (typeof p.actorId === 'string' && p.actorId ? resolveObjectRef(p.actorId) : null) ??
-          resolvePlayerActor();
-        if (!actor) break;
-        const maxDist = Number(p.maxDistance ?? 12);
-        const preferredVeh =
-          (typeof p.vehicleId === 'string' && p.vehicleId ? resolveObjectRef(p.vehicleId) : null) ??
-          (typeof p.target === 'string' && p.target ? resolveObjectRef(p.target) : null);
+      const he = getHalfExtents3D(area);
+      return (
+        Math.abs(wA.x - wB.x) <= Math.max(0.5, he.x) &&
+        Math.abs(wA.y - wB.y) <= Math.max(1.5, he.y) &&
+        Math.abs(wA.z - wB.z) <= Math.max(0.5, he.z)
+      );
+    },
+    isObjectOnScreen: (objId) => {
+      const o = objById.get(objId);
+      if (!o || !o.visible) return false;
+      const dx = o.t3.x - cameraState.posX;
+      const dy = o.t3.y - cameraState.posY;
+      const dz = o.t3.z - cameraState.posZ;
+      return Math.hypot(dx, dy, dz) <= 120;
+    },
+    hasLineOfSight: (aId, bId) => {
+      const a = objById.get(aId);
+      const b = objById.get(bId);
+      if (!a || !b) return false;
+      const ignore = new Set([aId, bId]);
+      const dx = b.t3.x - a.t3.x;
+      const dy = b.t3.y - a.t3.y;
+      const dz = b.t3.z - a.t3.z;
+      const steps = Math.max(2, Math.ceil(Math.hypot(dx, dy, dz) / 0.8));
+      for (let i = 1; i < steps; i++) {
+        const t = i / steps;
+        const px = a.t3.x + dx * t;
+        const py = a.t3.y + 0.5 + dy * t;
+        const pz = a.t3.z + dz * t;
+        for (const sol of objects) {
+          if (ignore.has(sol.id) || !isVis3D(sol) || sol.type !== 'mesh_3d') continue;
+          const shape = sol.source.mesh3d?.shape;
+          if (shape === 'terrain' || shape === 'water' || shape === 'plane' || shape === 'grass_field') continue;
+          if (sol.source.physics3d?.enabled === false || sol.source.physics3d?.isTrigger) continue;
+          const sw = getWorldT3(sol);
+          const he = getHalfExtents3D(sol);
+          if (
+            Math.abs(px - sw.x) <= he.x &&
+            Math.abs(py - sw.y) <= he.y &&
+            Math.abs(pz - sw.z) <= he.z
+          ) {
+            return false;
+          }
+        }
+      }
+      return true;
+    },
+    canReachObject: (aId, bId) => {
+      const a = objById.get(aId);
+      const b = objById.get(bId);
+      if (!a || !b) return false;
+      if (!navMesh) return true;
+      const path = findNavMeshPath(navMesh, { x: a.t3.x, z: a.t3.z }, { x: b.t3.x, z: b.t3.z });
+      return path.length > 0 || Math.hypot(a.t3.x - b.t3.x, a.t3.z - b.t3.z) <= 2;
+    },
+    isAudioPlaying: () => false,
+    setObjectVisible: (id, visible) => {
+      setVis3D(objById.get(id), visible);
+    },
+    destroyObject: (id) => {
+      const f = objById.get(id);
+      if (f && f.visible) {
+        setVis3D(f, false);
+        rulesStore.eventQueue.push({ event: 'object.destroyed', ownerId: id });
+      }
+    },
+    moveObject: (id, dx, dy, dz = 0) => {
+      const o = objById.get(id);
+      if (o) {
+        o.t3.x += dx;
+        o.t3.y += dy;
+        o.t3.z += dz;
+        trimeshCache.delete(id);
+      }
+    },
+    teleportObject: (id, x, y, z, toCheckpoint) => {
+      const o = objById.get(id);
+      if (!o) return;
+      if (toCheckpoint) {
+        o.t3.x = o.originT3.x;
+        o.t3.y = o.originT3.y;
+        o.t3.z = o.originT3.z;
+      } else {
+        if (x !== undefined) o.t3.x = x;
+        if (y !== undefined) o.t3.y = y;
+        if (z !== undefined) o.t3.z = z;
+      }
+      o.vx = 0;
+      o.vy = 0;
+      o.vz = 0;
+      trimeshCache.delete(id);
+    },
+    spawnObjectClone: (templateId, x, y, z = 0) => {
+      const tpl = resolveRuleObj3D(templateId);
+      if (!tpl) return null;
+      const h = createApi(0).spawnPrefab(tpl.id, x, y, z);
+      if (h) rulesStore.eventQueue.push({ event: 'object.created', ownerId: h.id });
+      return h?.id ?? null;
+    },
+    spawnPrefab: (prefabId, x, y, z = 0) => {
+      const pf = prefabMap3d.get(prefabId) ?? Array.from(prefabMap3d.values()).find((p) => p.name === prefabId);
+      if (!pf) {
+        const h = createApi(0).spawnPrefab(prefabId, x, y, z);
+        if (h) {
+          rulesStore.eventQueue.push({ event: 'object.created', ownerId: h.id });
+          return [h.id];
+        }
+        return [];
+      }
+      const createdIds: string[] = [];
+      const rootOld = pf.objects.find((o: GameObjectData) => o.id === pf.rootObjectId) ?? pf.objects[0];
+      const baseT = rootOld?.transform3d ?? { x: 0, y: 0, z: 0 };
+      const idRemap = new Map<string, string>();
+      for (const o of pf.objects) idRemap.set(o.id, `inst3d_${Date.now()}_${++spawnCounter}`);
+      for (const orig of pf.objects) {
+        const copySrc: GameObjectData = structuredClone(orig);
+        copySrc.id = idRemap.get(orig.id)!;
+        copySrc.prefabId = pf.id;
+        copySrc.parentId = orig.parentId && idRemap.has(orig.parentId) ? idRemap.get(orig.parentId)! : null;
+        const ot = defaultTransform3D(copySrc);
+        if (copySrc.parentId === null) {
+          ot.x = x + (ot.x - baseT.x);
+          ot.y = y + (ot.y - baseT.y);
+          ot.z = z + (ot.z - baseT.z);
+        }
+        copySrc.transform3d = { ...ot };
+        const simCopy: Sim3DObjectState = {
+          id: copySrc.id,
+          name: copySrc.name,
+          type: copySrc.type,
+          visible: copySrc.visible,
+          layer: copySrc.layer ?? 'Default',
+          tags: [...(copySrc.tags ?? [])],
+          t3: ot,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          isGrounded: false,
+          coyoteTimer: 0,
+          jumpBufferTimer: 0,
+          jumpsUsed: 0,
+          hp: 100,
+          maxHp: 100,
+          invulnTimer: 0,
+          currentAnimState: '',
+          activeClip: '',
+          activeAnimAssetId: null,
+          blendDuration: 0.25,
+          animTimeScale: 1,
+          animLoopMode: 'LoopRepeat',
+          animProgress: 0,
+          animFinished: false,
+          originT3: { x: ot.x, y: ot.y, z: ot.z },
+          patrolPhase: 0,
+          waypointIndex: 0,
+          waypointForward: true,
+          scriptData: {},
+          navPath: [],
+          navTimer: 0,
+          source: copySrc,
+        };
+        objects.push(simCopy);
+        objById.set(simCopy.id, simCopy);
+        createdIds.push(simCopy.id);
+        rulesStore.eventQueue.push({ event: 'object.created', ownerId: simCopy.id });
+      }
+      return createdIds;
+    },
+    setObjectProperty: (id, prop, val) => {
+      const o = objById.get(id);
+      if (!o) return;
+      const num = Number(val);
+      if (prop === 'x' && Number.isFinite(num)) o.t3.x = num;
+      else if (prop === 'y' && Number.isFinite(num)) o.t3.y = num;
+      else if (prop === 'z' && Number.isFinite(num)) o.t3.z = num;
+      else if ((prop === 'rotation' || prop === 'ry') && Number.isFinite(num)) o.t3.ry = num;
+      else if (prop === 'rx' && Number.isFinite(num)) o.t3.rx = num;
+      else if (prop === 'rz' && Number.isFinite(num)) o.t3.rz = num;
+      else if (prop === 'scaleX' && Number.isFinite(num)) o.t3.sx = num;
+      else if (prop === 'scaleY' && Number.isFinite(num)) o.t3.sy = num;
+      else if (prop === 'scaleZ' && Number.isFinite(num)) o.t3.sz = num;
+      else if (prop === 'opacity' && Number.isFinite(num)) o.source.opacity = Math.max(0, Math.min(1, num));
+      else if (prop === 'text' && o.source.text) o.source.text.text = String(val ?? '');
+      trimeshCache.delete(id);
+    },
+    rotateObjectToward: (id, targetId) => {
+      const o = objById.get(id);
+      const t = objById.get(targetId);
+      if (o && t) {
+        o.t3.ry = (Math.atan2(t.t3.x - o.t3.x, t.t3.z - o.t3.z) * 180) / Math.PI;
+      }
+    },
+    flashObjectOrScreen: (targetId, color) => {
+      if (targetId) {
+        const o = objById.get(targetId);
+        if (o?.source.mesh3d) o.source.mesh3d.color = color;
+      }
+    },
+    toggleComponent: (id, compType, mode) => {
+      const o = objById.get(id);
+      if (!o) return;
+      for (const c of o.source.components ?? []) {
+        if (c.type === compType) c.enabled = mode === 'toggle' ? !c.enabled : mode === 'true';
+      }
+    },
+    addTag: (id, tag) => {
+      const o = objById.get(id);
+      if (o && tag) {
+        if (!Array.isArray(o.tags)) o.tags = [];
+        if (!o.tags.includes(tag)) o.tags.push(tag);
+      }
+    },
+    removeTag: (id, tag) => {
+      const o = objById.get(id);
+      if (o) o.tags = (o.tags ?? []).filter((t) => t !== tag);
+    },
+    setLayer: (id, layer) => {
+      const o = objById.get(id);
+      if (o) o.layer = layer;
+    },
+    setSolid: (id, solid) => {
+      const o = objById.get(id);
+      if (!o) return;
+      if (!o.source.physics3d) {
+        o.source.physics3d = { enabled: solid, bodyType: 'static', shape: 'box', mass: 1, restitution: 0.1, friction: 0.7, isTrigger: !solid, gravityScale: 1 };
+      } else {
+        o.source.physics3d.isTrigger = !solid;
+        o.source.physics3d.enabled = true;
+      }
+    },
+    setParent: (id, parentId) => {
+      const o = objById.get(id);
+      if (o) o.source.parentId = parentId;
+    },
+    setFlip: () => {},
+    setSpriteOrColor: (id, _assetId, color) => {
+      const o = objById.get(id);
+      if (o?.source.mesh3d && color) o.source.mesh3d.color = color;
+    },
+    applyImpulse: (id, ix, iy, iz = 0) => {
+      const o = objById.get(id);
+      if (o) {
+        o.vx += ix;
+        o.vy += iy;
+        o.vz += iz;
+      }
+    },
+    applyForce: (id, fx, fy, fz = 0) => {
+      const o = objById.get(id);
+      if (o) {
+        o.vx += fx * 0.016;
+        o.vy += fy * 0.016;
+        o.vz += fz * 0.016;
+      }
+    },
+    setVelocity: (id, vx, vy, vz) => {
+      const o = objById.get(id);
+      if (o) {
+        if (vx !== undefined) o.vx = vx;
+        if (vy !== undefined) o.vy = vy;
+        if (vz !== undefined) o.vz = vz;
+      }
+    },
+    setPhysicsParam: (id, key, value) => {
+      const apply = (o: Sim3DObjectState) => {
+        if (!o.source.physics3d) return;
+        if (key === 'gravityScale') o.source.physics3d.gravityScale = value;
+        else if (key === 'mass') o.source.physics3d.mass = value;
+        else if (key === 'friction') o.source.physics3d.friction = value;
+        else if (key === 'restitution') o.source.physics3d.restitution = value;
+      };
+      if (id) {
+        const o = objById.get(id);
+        if (o) apply(o);
+      } else {
+        for (const o of objects) apply(o);
+      }
+    },
+    raycast: (fromId, angleDeg, maxDist) => {
+      const o = objById.get(fromId);
+      if (!o) return { hit: false, x: 0, y: 0, z: 0 };
+      const rad = (angleDeg * Math.PI) / 180;
+      const res = createApi(0).world.raycast(o.t3.x, o.t3.y + 0.5, o.t3.z, Math.sin(rad), 0, Math.cos(rad), maxDist);
+      return { hit: res.hit, targetId: res.objectId, x: res.x, y: res.y, z: res.z };
+    },
+    explosion: (cx, cy, cz, radius, force, damage) => {
+      const expCfg: ParticleEmitterConfig = {
+        enabled: true,
+        preset: 'explosion',
+        rate: 30,
+        maxParticles: 60,
+        speedMin: 40,
+        speedMax: 180,
+        angleDeg: -90,
+        spreadDeg: 180,
+        gravity: 160,
+        sizeStart: 12,
+        sizeEnd: 2,
+        lifetime: 0.7,
+        colorStart: '#fb923c',
+        colorEnd: '#dc2626',
+        blendAlpha: 1,
+        ...getParticlePresetDefaults('explosion'),
+      };
+      particlePool.burst('explosion', cx, cy, cz, 28, expCfg, true);
+      for (const o of objects) {
+        if (!o.visible) continue;
+        const dx = o.t3.x - cx;
+        const dy = o.t3.y - cy;
+        const dz = o.t3.z - cz;
+        const d = Math.hypot(dx, dy, dz);
+        if (d <= radius && d > 0.01) {
+          const k = 1 - d / radius;
+          o.vx += (dx / d) * force * k;
+          o.vy += Math.max(2, (dy / d) * force * k);
+          o.vz += (dz / d) * force * k;
+          if (damage > 0) o.hp = Math.max(0, o.hp - damage * k);
+        }
+      }
+    },
+    damageObject: (id, amount, invulnSec) => {
+      const o = objById.get(id);
+      if (!o || o.invulnTimer > 0) return;
+      o.hp = Math.max(0, o.hp - amount);
+      o.invulnTimer = invulnSec;
+      if (o.id === resolvePlayerActor()?.id) variables.set('salud', Math.round(o.hp));
+      rulesStore.eventQueue.push({ event: 'health.changed', ownerId: id });
+      if (o.hp <= 0) {
+        o.visible = false;
+        rulesStore.eventQueue.push({ event: 'health.zero', ownerId: id });
+      }
+    },
+    healObject: (id, amount) => {
+      const o = objById.get(id);
+      if (!o) return;
+      o.hp = Math.min(o.maxHp, o.hp + amount);
+      if (o.id === resolvePlayerActor()?.id) variables.set('salud', Math.round(o.hp));
+      rulesStore.eventQueue.push({ event: 'health.changed', ownerId: id });
+    },
+    setMaxHealth: (id, maxHp, healFull) => {
+      const o = objById.get(id);
+      if (!o) return;
+      o.maxHp = maxHp;
+      o.hp = healFull ? maxHp : Math.min(o.hp, maxHp);
+    },
+    reviveObject: (id, pct) => {
+      const o = objById.get(id);
+      if (!o) return;
+      o.visible = true;
+      o.hp = Math.max(1, (o.maxHp * Math.max(1, Math.min(100, pct))) / 100);
+    },
+    playAnimation: (id, clip) => {
+      const o = objById.get(id);
+      if (o) makeHandle(o).setAnimState(clip);
+    },
+    playTween: (id, trackName) => {
+      const o = objById.get(id);
+      if (o?.source.tweens) {
+        for (const tr of o.source.tweens) {
+          if (!trackName || tr.name === trackName || tr.id === trackName) {
+            tweenStates3D.set(`${o.id}:${tr.id}`, { elapsed: 0, playing: true });
+          }
+        }
+      }
+    },
+    setObjectState: (id, stateName) => {
+      const o = objById.get(id);
+      if (o) {
+        makeHandle(o).setAnimState(stateName);
+        if (!o.source.stateMachine) o.source.stateMachine = { currentState: stateName, states: [stateName] };
+        else {
+          o.source.stateMachine.currentState = stateName;
+          if (!o.source.stateMachine.states.includes(stateName)) o.source.stateMachine.states.push(stateName);
+        }
+      }
+    },
+    cameraShake: (intensity, duration) => {
+      createApi(0).camera.shake(intensity, duration);
+    },
+    cameraFollow: (targetId) => {
+      cameraFollowOverride3D = targetId;
+      cameraManualLock = false;
+    },
+    cameraMoveTo: (x, y, z = 0) => {
+      createApi(0).camera.setPosition(x, y, z);
+    },
+    cameraSwitch: (camId) => {
+      const cam = resolveObjectRef(camId);
+      if (cam) beginSmartCameraSwitch(cameraState, cam.id, 0.65);
+    },
+    emitParticles: (x, y, z, _preset, color, count) => {
+      const vfxCfg: ParticleEmitterConfig = {
+        enabled: true,
+        preset: 'sparks',
+        rate: 30,
+        maxParticles: 80,
+        speedMin: 30,
+        speedMax: 140,
+        angleDeg: -90,
+        spreadDeg: 180,
+        gravity: 120,
+        sizeStart: 8,
+        sizeEnd: 2,
+        lifetime: 0.6,
+        colorEnd: color || '#ef4444',
+        blendAlpha: 1,
+        ...getParticlePresetDefaults('sparks'),
+        colorStart: color || '#fbbf24',
+      };
+      particlePool.burst('vfx', x, y, z, count, vfxCfg, true);
+    },
+    playAudio: (kind, p) => {
+      if (kind === 'synth') audioHooks?.playSfx?.(String(p.preset ?? 'coin'), Number(p.volume ?? 1));
+      else if (kind === 'asset' && (p.assetId || p.asset)) audioHooks?.playSfx?.(String(p.assetId ?? p.asset), Number(p.volume ?? 1));
+      else if (kind === 'musicPlay' && (p.assetId || p.asset)) audioHooks?.playMusic?.(String(p.assetId ?? p.asset), Number(p.volume ?? 0.85));
+      else if (kind === 'musicStop' || kind === 'musicPause') audioHooks?.stopMusic?.();
+      else if (kind === 'setVolume') audioHooks?.setBusVolume?.((p.channel as 'master' | 'music' | 'sfx' | 'ui') ?? 'master', Number(p.volume ?? 0.8));
+      else if (kind === 'mute') audioHooks?.setBusMuted?.((p.channel as 'master' | 'music' | 'sfx' | 'ui') ?? 'master', p.muted !== false);
+    },
+    sceneCommand: (kind, sceneId) => {
+      if (kind === 'load' && sceneId) sceneHooks?.loadScene?.(sceneId);
+      else if (kind === 'nextLevel') sceneHooks?.nextLevel?.();
+      else if (kind === 'restart') sceneHooks?.restartScene?.();
+    },
+    saveCheckpoint: (id) => {
+      const o = objById.get(id);
+      if (o) o.originT3 = { x: o.t3.x, y: o.t3.y, z: o.t3.z };
+    },
+    setTile: () => {},
+    setAmbientLight: (color, intensity) => {
+      sunOverride.color = color;
+      sunOverride.intensity = intensity;
+      if (scene.lighting) {
+        scene.lighting.ambientColor = color;
+        scene.lighting.ambientIntensity = intensity;
+      }
+    },
+    setSkyColor: (skyColor) => {
+      scene.backgroundColor = skyColor;
+    },
+    playSequence: (sequenceId) => {
+      const seq = (scene.sequences ?? []).find((s) => s.id === sequenceId || s.name === sequenceId);
+      if (seq) sequenceStates3D.set(seq.id, { sequenceId: seq.id, elapsed: 0, playing: true, lastEvalTime: 0 });
+    },
+    startDialogue: (dialogueId) => {
+      sceneHooks?.startDialogue?.(dialogueId);
+    },
+    uiInterfaceCommand: (op, target) => {
+      sceneHooks?.uiControl?.(op, target);
+    },
+    setAiMode: (id, mode, p) => {
+      const o = objById.get(id);
+      if (!o) return;
+      if (!o.source.aiAgent) {
+        o.source.aiAgent = {
+          enabled: mode !== 'stop',
+          speed: Number(p.speed ?? 4),
+          acceleration: 12,
+          avoidanceRadius: 1,
+          stoppingDistance: 1.5,
+          mode: mode === 'stop' ? 'idle' : mode === 'moveTo' ? 'moveTo' : 'chase',
+          targetObjectId: String(p.chaseTargetId ?? ''),
+          targetX: Number(p.x ?? o.t3.x),
+          targetY: Number(p.y ?? o.t3.y),
+          targetZ: Number(p.z ?? o.t3.z),
+        };
+      } else {
+        o.source.aiAgent.enabled = mode !== 'stop';
+        o.source.aiAgent.mode = mode === 'stop' ? 'idle' : mode === 'moveTo' ? 'moveTo' : 'chase';
+        if (p.chaseTargetId) o.source.aiAgent.targetObjectId = String(p.chaseTargetId);
+        if (p.x !== undefined) o.source.aiAgent.targetX = Number(p.x);
+        if (p.z !== undefined) o.source.aiAgent.targetZ = Number(p.z);
+        if (mode === 'stop') o.navPath = [];
+      }
+    },
+    toggleVehicle: (actorIdArg?: string, vehicleIdArg?: string) => {
+      if (vehicleToggledThisStep) return;
+      const actor =
+        (actorIdArg ? resolveObjectRef(actorIdArg) : null) ??
+        resolvePlayerActor();
+      if (!actor) return;
+      const maxDist = 12;
+      const preferredVeh = vehicleIdArg ? resolveObjectRef(vehicleIdArg) : null;
 
-        if (activeMountedVehicleId) {
-          const curVeh =
-            objById.get(activeMountedVehicleId) ??
-            (preferredVeh?.source.vehicle?.enabled ? preferredVeh : null);
-          if (curVeh && actor.id !== curVeh.id) {
-            const exitOffsetX = Number(p.exitOffsetX ?? 2.6);
-            const yaw = (curVeh.t3.ry * Math.PI) / 180;
-            actor.t3.x = curVeh.t3.x + Math.cos(yaw) * exitOffsetX;
-            actor.t3.z = curVeh.t3.z - Math.sin(yaw) * exitOffsetX;
-            const gY = groundHeightAt(scene, actor.t3.x, actor.t3.z);
-            const heA = getHalfExtents3D(actor);
-            actor.t3.y = Math.max(curVeh.t3.y + 0.5, gY + heA.y);
-            actor.t3.rx = 0;
-            actor.t3.rz = 0;
+      if (activeMountedVehicleId) {
+        const curVeh =
+          objById.get(activeMountedVehicleId) ??
+          (preferredVeh?.source.vehicle?.enabled ? preferredVeh : null);
+        if (curVeh && actor.id !== curVeh.id) {
+          const exitOffsetX = 2.6;
+          const yaw = (curVeh.t3.ry * Math.PI) / 180;
+          actor.t3.x = curVeh.t3.x + Math.cos(yaw) * exitOffsetX;
+          actor.t3.z = curVeh.t3.z - Math.sin(yaw) * exitOffsetX;
+          const gY = groundHeightAt(scene, actor.t3.x, actor.t3.z);
+          const heA = getHalfExtents3D(actor);
+          actor.t3.y = Math.max(curVeh.t3.y + 0.5, gY + heA.y);
+          actor.t3.rx = 0;
+          actor.t3.rz = 0;
+          actor.vx = 0;
+          actor.vy = 0;
+          actor.vz = 0;
+          actor.visible = true;
+          activeMountedVehicleId = null;
+          mountedActorId = null;
+          cameraFollowOverride3D = null;
+          cameraManualLock = false;
+          vehicleToggledThisStep = true;
+          rulesStore.eventQueue.push({ event: 'vehicle.exited', ownerId: actor.id, otherId: curVeh.id });
+        }
+      } else {
+        let vehTarget: Sim3DObjectState | null =
+          preferredVeh && preferredVeh.source.vehicle?.enabled ? preferredVeh : null;
+        if (!vehTarget) {
+          let bestDist = Infinity;
+          for (const cand of objects) {
+            if (!cand.visible || cand.id === actor.id || !cand.source.vehicle?.enabled) continue;
+            const xzD = Math.hypot(actor.t3.x - cand.t3.x, actor.t3.z - cand.t3.z);
+            if (xzD > maxDist) continue;
+            const d3 = Math.hypot(actor.t3.x - cand.t3.x, actor.t3.y - cand.t3.y, actor.t3.z - cand.t3.z);
+            if (d3 < bestDist) {
+              bestDist = d3;
+              vehTarget = cand;
+            }
+          }
+        }
+        if (vehTarget && vehTarget.id !== actor.id) {
+          const dist = Math.hypot(actor.t3.x - vehTarget.t3.x, actor.t3.z - vehTarget.t3.z);
+          if (dist <= maxDist) {
+            const vCfg = vehTarget.source.vehicle;
+            const vKind = vCfg?.vehicleKind ?? 'car';
+            const isSaddle =
+              vCfg?.mountStyle === 'saddle' ||
+              (!vCfg?.mountStyle && (vKind === 'moto' || vKind === 'horse'));
+            activeMountedVehicleId = vehTarget.id;
+            mountedActorId = actor.id;
             actor.vx = 0;
             actor.vy = 0;
             actor.vz = 0;
-            actor.visible = true;
-            activeMountedVehicleId = null;
-            mountedActorId = null;
-            cameraFollowOverride3D = null;
+            if (isSaddle) {
+              actor.visible = true;
+              const pos = computeSaddleWorldPosition(
+                vehTarget.t3,
+                vehTarget.t3,
+                vCfg?.seatOffset ?? { x: 0, y: vKind === 'horse' ? 1.05 : 0.85, z: -0.1 }
+              );
+              actor.t3.x = pos.x;
+              actor.t3.y = pos.y;
+              actor.t3.z = pos.z;
+              actor.t3.rx = vehTarget.t3.rx;
+              actor.t3.ry = vehTarget.t3.ry;
+              actor.t3.rz = vehTarget.t3.rz;
+            } else {
+              actor.visible = false;
+              actor.t3.x = vehTarget.t3.x;
+              actor.t3.y = vehTarget.t3.y;
+              actor.t3.z = vehTarget.t3.z;
+            }
+            cameraFollowOverride3D = vCfg?.parts?.cameraId || vehTarget.id;
             cameraManualLock = false;
             vehicleToggledThisStep = true;
-          }
-        } else {
-          let vehTarget: Sim3DObjectState | null =
-            preferredVeh && preferredVeh.source.vehicle?.enabled ? preferredVeh : null;
-          if (!vehTarget) {
-            let bestDist = Infinity;
-            for (const cand of objects) {
-              if (!cand.visible || cand.id === actor.id || !cand.source.vehicle?.enabled) continue;
-              const xzD = Math.hypot(actor.t3.x - cand.t3.x, actor.t3.z - cand.t3.z);
-              if (xzD > maxDist) continue;
-              const d3 = Math.hypot(actor.t3.x - cand.t3.x, actor.t3.y - cand.t3.y, actor.t3.z - cand.t3.z);
-              if (d3 < bestDist) {
-                bestDist = d3;
-                vehTarget = cand;
-              }
-            }
-          }
-          if (vehTarget && vehTarget.id !== actor.id) {
-            const dist = Math.hypot(actor.t3.x - vehTarget.t3.x, actor.t3.z - vehTarget.t3.z);
-            if (dist <= maxDist) {
-              const vCfg = vehTarget.source.vehicle;
-              const vKind = vCfg?.vehicleKind ?? 'car';
-              const isSaddle =
-                vCfg?.mountStyle === 'saddle' ||
-                (!vCfg?.mountStyle && (vKind === 'moto' || vKind === 'horse'));
-              activeMountedVehicleId = vehTarget.id;
-              mountedActorId = actor.id;
-              actor.vx = 0;
-              actor.vy = 0;
-              actor.vz = 0;
-              if (isSaddle) {
-                actor.visible = true;
-                const pos = computeSaddleWorldPosition(
-                  vehTarget.t3,
-                  vehTarget.t3,
-                  vCfg?.seatOffset ?? { x: 0, y: vKind === 'horse' ? 1.05 : 0.85, z: -0.1 }
-                );
-                actor.t3.x = pos.x;
-                actor.t3.y = pos.y;
-                actor.t3.z = pos.z;
-                actor.t3.rx = vehTarget.t3.rx;
-                actor.t3.ry = vehTarget.t3.ry;
-                actor.t3.rz = vehTarget.t3.rz;
-              } else {
-                actor.visible = false;
-                actor.t3.x = vehTarget.t3.x;
-                actor.t3.y = vehTarget.t3.y;
-                actor.t3.z = vehTarget.t3.z;
-              }
-              cameraFollowOverride3D = vCfg?.parts?.cameraId || vehTarget.id;
-              cameraManualLock = false;
-              vehicleToggledThisStep = true;
-            }
+            rulesStore.eventQueue.push({ event: 'vehicle.entered', ownerId: actor.id, otherId: vehTarget.id });
           }
         }
-        break;
       }
-      case 'camera.shake':
-        api.camera.shake(Number(p.intensity ?? 0.35), Number(p.duration ?? 0.25));
-        break;
-      case 'anim3d.setState':
-        if (targetObj && typeof p.stateName === 'string') {
-          makeHandle(targetObj).setAnimState(p.stateName);
+    },
+    callScript: (scriptId, methodName, ownerId) => {
+      const api = createApi(0);
+      if (ownerId) {
+        const owner = objById.get(ownerId);
+        if (owner) {
+          const h = makeHandle(owner);
+          h.call(methodName);
+          return;
         }
-        break;
-      case 'vfx.emit': {
-        const ref = targetObj;
-        const x = Number(p.x ?? ref?.t3.x ?? 0);
-        const y = Number(p.y ?? ref?.t3.y ?? 1);
-        const z = Number(p.z ?? ref?.t3.z ?? 0);
-        const count = Number(p.count ?? 22);
-        const emitterCfg = ref?.source.particleEmitter ?? {
-          enabled: true,
-          preset: 'sparks',
-          rate: 30,
-          maxParticles: 150,
-          speedMin: 40,
-          speedMax: 160,
-          angleDeg: -90,
-          spreadDeg: 360,
-          gravity: 160,
-          sizeStart: 0.45,
-          sizeEnd: 0.05,
-          lifetime: 0.75,
-          colorStart: String(p.color ?? '#fbbf24'),
-          colorEnd: '#ef4444',
-          blendAlpha: 0.9,
-          alphaStart: 1,
-          alphaEnd: 0,
-        };
-        particlePool.burst(ref?.id ?? 'vfx', x, y, z, count, emitterCfg, true);
-        break;
       }
-      case 'ai.chase':
-        if (targetObj) {
-          if (!targetObj.source.aiAgent) {
-            targetObj.source.aiAgent = {
-              enabled: true,
-              speed: Number(p.speed ?? 4),
-              acceleration: 12,
-              avoidanceRadius: 1,
-              stoppingDistance: 1.5,
-              mode: 'chase',
-              targetObjectId: String(p.chaseTargetId ?? ''),
-            };
-          } else {
-            targetObj.source.aiAgent.enabled = true;
-            targetObj.source.aiAgent.mode = 'chase';
-            targetObj.source.aiAgent.targetObjectId = String(p.chaseTargetId ?? '');
-          }
+      if (scriptId) {
+        const entry = compiledScripts.get(scriptId);
+        const fn = entry?.hooks[methodName];
+        if (entry && typeof fn === 'function') {
+          const typedFn = fn as (...a: unknown[]) => unknown;
+          const sh = makeSceneHandle(scriptId, { ...(entry.hooks.params ?? {}) });
+          typedFn(sh, api);
         }
-        break;
-      case 'ai.moveTo':
-        if (targetObj) {
-          if (!targetObj.source.aiAgent) {
-            targetObj.source.aiAgent = {
-              enabled: true,
-              speed: Number(p.speed ?? 4),
-              acceleration: 12,
-              avoidanceRadius: 1,
-              stoppingDistance: 1,
-              mode: 'moveTo',
-              targetX: Number(p.x ?? 0),
-              targetY: Number(p.y ?? 0),
-              targetZ: Number(p.z ?? 0),
-            };
-          } else {
-            targetObj.source.aiAgent.enabled = true;
-            targetObj.source.aiAgent.mode = 'moveTo';
-            targetObj.source.aiAgent.targetX = Number(p.x ?? 0);
-            targetObj.source.aiAgent.targetZ = Number(p.z ?? 0);
-          }
+      }
+    },
+    savePersistentVar: (name, val) => {
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem(`nx_var_${name}`, JSON.stringify(val));
         }
-        break;
-      case 'ai.stop':
-        if (targetObj?.source.aiAgent) {
-          targetObj.source.aiAgent.mode = 'idle';
-          targetObj.navPath = [];
+      } catch {
+        // ignore storage quota errors
+      }
+    },
+    loadPersistentVar: (name) => {
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          const raw = window.localStorage.getItem(`nx_var_${name}`);
+          if (raw != null) return JSON.parse(raw) as ProjectVariableValue;
         }
-        break;
-      case 'script.call':
-        if (typeof p.methodName === 'string' && p.methodName.trim()) {
-          const methodName = p.methodName.trim();
-          const callArgsFor3D = (fn: (...a: unknown[]) => unknown, h: NexusObjectHandle): unknown[] => {
-            if (p.arg !== undefined && p.arg !== '') return [h, p.arg, api];
-            if (fn.length >= 3) return [h, undefined, api];
-            return [h, api];
-          };
-          const explicitTarget =
-            p.target === '$other'
-              ? other ?? null
-              : p.target === '$self'
-                ? owner ?? null
-                : p.target
-                  ? resolveObjectRef(String(p.target))
-                  : null;
-          if (explicitTarget) {
-            const h = makeHandle(explicitTarget);
-            if (p.arg !== undefined && p.arg !== '') h.call(methodName, p.arg);
-            else h.call(methodName);
-          } else if (typeof p.scriptId === 'string' && p.scriptId) {
-            const entry = compiledScripts.get(p.scriptId);
-            const fn = entry?.hooks[methodName];
-            if (entry && typeof fn === 'function') {
-              const typedFn = fn as (...a: unknown[]) => unknown;
-              let invoked = false;
-              for (const obj of objects) {
-                const bind = (obj.source.scriptBindings ?? []).find(
-                  (b) => b.enabled && b.scriptId === p.scriptId
-                );
-                if (bind) {
-                  invoked = true;
-                  try {
-                    const h = makeHandle(obj, { ...(entry.hooks.params ?? {}), ...(bind.params ?? {}) });
-                    typedFn(...callArgsFor3D(typedFn, h));
-                  } catch (err) {
-                    logScriptError(`${obj.id}:${p.scriptId}:${methodName}`, entry.name, err);
-                  }
-                }
-              }
-              if (!invoked) {
-                try {
-                  const sh = makeSceneHandle(p.scriptId, { ...(entry.hooks.params ?? {}) });
-                  typedFn(...callArgsFor3D(typedFn, sh));
-                } catch (err) {
-                  logScriptError(`scene:${p.scriptId}:${methodName}`, entry.name, err);
-                }
-              }
-            }
-          }
+      } catch {
+        // ignore parse errors
+      }
+      return variables.get(name) ?? 0;
+    },
+    submitLeaderboard: () => {},
+    readStorageKey: (key) => {
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          return window.localStorage.getItem(key);
         }
-        break;
-      case 'ui.openInterface':
-        sceneHooks?.uiControl?.('open', String(p.target ?? ''));
-        break;
-      case 'ui.closeInterface':
-        sceneHooks?.uiControl?.('close', String(p.target ?? ''));
-        break;
-      case 'ui.toggleInterface':
-        sceneHooks?.uiControl?.('toggle', String(p.target ?? ''));
-        break;
-      case 'scene.load':
-        sceneHooks?.loadScene?.(String(p.sceneId ?? ''));
-        break;
-      case 'scene.nextLevel':
-        sceneHooks?.nextLevel?.();
-        break;
-      case 'scene.restart':
-        sceneHooks?.restartScene?.();
-        break;
-      case 'event.emit':
-        if (typeof p.eventName === 'string') queuedEvents.push(p.eventName);
-        break;
-      case 'dialogue.start':
-        if (typeof p.dialogueId === 'string') sceneHooks?.startDialogue?.(p.dialogueId);
-        break;
-      case 'i18n.setLocale':
-        if (p.locale === 'es' || p.locale === 'en' || p.locale === 'pt') {
-          sceneHooks?.setLocale?.(p.locale);
+      } catch {
+        // ignore
+      }
+      return null;
+    },
+    writeStorageKey: (key, val) => {
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem(key, val);
         }
-        break;
-    }
-  };
+      } catch {
+        // ignore
+      }
+    },
+    log: (msg) => pushLog(msg),
+    toast: (msg, duration = 2.5) => {
+      activeToasts.push({
+        id: `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        text: msg,
+        remaining: Math.max(0.4, duration),
+      });
+      if (activeToasts.length > 5) activeToasts.shift();
+    },
+  });
 
   const resolvePlayerActor = (): Sim3DObjectState | null =>
     objects.find(
@@ -1891,9 +2293,12 @@ export function createSimulation3DState(
     event: GameMechanic['trigger']['event'],
     owner?: Sim3DObjectState,
     other?: Sim3DObjectState,
-    extra?: { key?: string; eventName?: string }
+    extra?: Partial<RuleTriggerDispatch>
   ) => {
-    const mechs = (scene.mechanics ?? []).filter((m) => m.enabled).sort((a, b) => b.priority - a.priority);
+    const adapter3d = create3DRulesAdapter();
+    const mechs = (scene.mechanics ?? [])
+      .filter((m) => (rulesStore.ruleEnabledOverrides.has(m.id) ? rulesStore.ruleEnabledOverrides.get(m.id)! : m.enabled))
+      .sort((a, b) => b.priority - a.priority);
     for (const m of mechs) {
       if (m.trigger.event !== event) continue;
       if (m.trigger.sourceObjectId && owner && m.trigger.sourceObjectId !== owner.id) continue;
@@ -1902,36 +2307,33 @@ export function createSimulation3DState(
         const matchesOther =
           other.id === tgt || other.name === tgt || other.tags.includes(tgt) || other.layer === tgt;
         if (!matchesOther) continue;
-      } else if (m.trigger.target && event.startsWith('collision.')) {
+      } else if (m.trigger.target && (event.startsWith('collision.') || event.startsWith('trigger.'))) {
         continue;
       }
       if (m.trigger.key && extra?.key && m.trigger.key !== extra.key) continue;
       if (m.trigger.eventName && extra?.eventName && m.trigger.eventName !== extra.eventName) continue;
-      const conds = m.conditions ?? [];
-      const combinator = m.conditionCombinator ?? 'all';
-      const ok =
-        conds.length === 0
-          ? true
-          : combinator === 'any'
-            ? conds.some((c) => evaluateCondition(c, owner))
-            : combinator === 'none'
-              ? !conds.some((c) => evaluateCondition(c, owner))
-              : conds.every((c) => evaluateCondition(c, owner));
-      if (!ok) continue;
-      for (const act of m.actions) {
-        executeAction(act, owner, other);
-      }
+      if (m.trigger.variable && extra?.variable && m.trigger.variable !== extra.variable) continue;
+      if (m.trigger.itemId && extra?.itemId && m.trigger.itemId !== extra.itemId) continue;
+      if (m.trigger.questId && extra?.questId && m.trigger.questId !== extra.questId) continue;
+      executeMechanicWithBranches(m, adapter3d, { ownerId: owner?.id, otherId: other?.id });
     }
   };
 
   const step = (input: Sim3DStepInput) => {
     const dt = Math.min(0.05, Math.max(0.001, input.dt));
-    elapsedTime += dt;
+    const effectiveDt = dt * rulesStore.timeScale;
+    elapsedTime += effectiveDt;
     activeHeldKeys = input.heldKeys;
     activeJustPressedKeys = input.justPressedKeys;
     activeMoveAxisX = input.moveAxisX ?? 0;
     activeMoveAxisY = input.moveAxisY ?? 0;
     vehicleToggledThisStep = false;
+
+    const adapter3dPre = create3DRulesAdapter();
+    stepRulesRuntimeMaintenance(adapter3dPre, effectiveDt);
+    if (rulesStore.dayNightSpeed > 0) {
+      sunOverride.timeOfDay = Number(rulesStore.worldTimeOfDay.toFixed(2));
+    }
 
     // Decrementar toasts dinámicos
     for (let i = activeToasts.length - 1; i >= 0; i--) {
@@ -3943,13 +4345,24 @@ export function createSimulation3DState(
       }
     }
 
-    // 4. Emitir colisiones enter & scripts onCollisionEnter (simétrico para ambos objetos)
+    // 4. Emitir colisiones enter / stay / exit & triggers & scripts onCollisionEnter (simétrico para ambos objetos)
     for (const pair of currentCollisions) {
-      if (!prevCollisions.has(pair)) {
-        const [idA, idB] = pair.split('|');
-        const objA = objects.find((o) => o.id === idA);
-        const objB = objects.find((o) => o.id === idB);
-        if (objA && objB) {
+      const [idA, idB] = pair.split('|');
+      const objA = objects.find((o) => o.id === idA);
+      const objB = objects.find((o) => o.id === idB);
+      if (objA && objB) {
+        const isTrigPair = Boolean(objA.source.physics3d?.isTrigger || objB.source.physics3d?.isTrigger);
+        if (isTrigPair) {
+          activeTriggers3d.add(pair);
+          if (!prevCollisions.has(pair)) {
+            runMechanicsForEvent('trigger.enter', objA, objB);
+            runMechanicsForEvent('trigger.enter', objB, objA);
+          }
+        } else {
+          runMechanicsForEvent('collision.stay', objA, objB);
+          runMechanicsForEvent('collision.stay', objB, objA);
+        }
+        if (!prevCollisions.has(pair)) {
           runMechanicsForEvent('collision.enter', objA, objB);
           runMechanicsForEvent('collision.enter', objB, objA);
           for (const b of objA.source.scriptBindings ?? []) {
@@ -3979,6 +4392,22 @@ export function createSimulation3DState(
                 logScriptError(`${objB.id}:${b.scriptId}:onCollisionEnter`, e.name, err);
               }
             }
+          }
+        }
+      }
+    }
+    for (const oldPair of prevCollisions) {
+      if (!currentCollisions.has(oldPair)) {
+        const [idA, idB] = oldPair.split('|');
+        const objA = objects.find((o) => o.id === idA);
+        const objB = objects.find((o) => o.id === idB);
+        if (objA && objB) {
+          runMechanicsForEvent('collision.exit', objA, objB);
+          runMechanicsForEvent('collision.exit', objB, objA);
+          if (activeTriggers3d.has(oldPair)) {
+            activeTriggers3d.delete(oldPair);
+            runMechanicsForEvent('trigger.exit', objA, objB);
+            runMechanicsForEvent('trigger.exit', objB, objA);
           }
         }
       }
@@ -4151,10 +4580,171 @@ export function createSimulation3DState(
       }
     }
 
+    // Evaluar disparadores avanzados 3D (movimiento, agua, entrada completa, temporizadores, variables, proximidad, áreas)
+    for (const o of objects) {
+      if (!o.visible) continue;
+      const wasG = prevGrounded3d.get(o.id) ?? false;
+      if (!wasG && o.isGrounded) runMechanicsForEvent('movement.landed', o);
+      else if (wasG && !o.isGrounded && o.vy > 0.5) runMechanicsForEvent('movement.jumped', o);
+      else if (!o.isGrounded && o.vy < -2.5) runMechanicsForEvent('movement.falling', o);
+      prevGrounded3d.set(o.id, o.isGrounded);
+
+      const inW = inWaterObjects.has(o.id);
+      if (inW && !prevWater3d.has(o.id)) {
+        prevWater3d.add(o.id);
+        runMechanicsForEvent('water.enter', o);
+      } else if (!inW && prevWater3d.has(o.id)) {
+        prevWater3d.delete(o.id);
+        runMechanicsForEvent('water.exit', o);
+      }
+
+      const prevH = prevHp3d.get(o.id);
+      if (prevH !== undefined && o.hp !== prevH) {
+        runMechanicsForEvent('health.changed', o);
+        if (o.hp <= 0) runMechanicsForEvent('health.zero', o);
+        else if (o.hp >= o.maxHp) runMechanicsForEvent('health.full', o);
+      }
+      prevHp3d.set(o.id, o.hp);
+    }
+
     runMechanicsForEvent('tick');
     for (const k of activeJustPressedKeys) {
       runMechanicsForEvent('input.pressed', undefined, undefined, { key: k });
+      runMechanicsForEvent('input.anyKey', undefined, undefined, { key: k });
+      const prevTap = rulesStore.doubleTapLastTime.get(k) ?? -10;
+      if (rulesStore.elapsed - prevTap <= 0.3) {
+        runMechanicsForEvent('input.doubleTap', undefined, undefined, { key: k });
+        rulesStore.doubleTapLastTime.set(k, -10);
+      } else {
+        rulesStore.doubleTapLastTime.set(k, rulesStore.elapsed);
+      }
     }
+    for (const hk of activeHeldKeys) {
+      runMechanicsForEvent('input.held', undefined, undefined, { key: hk });
+    }
+    for (const pk of prevHeldKeys3d) {
+      if (!activeHeldKeys.has(pk)) runMechanicsForEvent('input.released', undefined, undefined, { key: pk });
+    }
+    prevHeldKeys3d.clear();
+    for (const hk of activeHeldKeys) prevHeldKeys3d.add(hk);
+
+    // Evaluar reglas basadas en tiempo, ritmo BPM, variables, áreas y proximidad
+    const adapter3dLoop = create3DRulesAdapter();
+    const sortedMechs3d = (scene.mechanics ?? [])
+      .filter((m) => (rulesStore.ruleEnabledOverrides.has(m.id) ? rulesStore.ruleEnabledOverrides.get(m.id)! : m.enabled))
+      .sort((a, b) => b.priority - a.priority);
+    const nextAreas3d = new Set<string>();
+    for (const m of sortedMechs3d) {
+      const ev = m.trigger.event;
+      if (ev === 'timer.elapsed') {
+        const interval = Math.max(0.05, Number(m.trigger.intervalSec ?? 1));
+        const acc = (mechanicTimers.get(m.id) ?? 0) + effectiveDt;
+        if (acc >= interval) {
+          mechanicTimers.set(m.id, acc - interval);
+          executeMechanicWithBranches(m, adapter3dLoop);
+        } else {
+          mechanicTimers.set(m.id, acc);
+        }
+      } else if (ev === 'timer.random') {
+        const minS = Math.max(0.05, Number(m.trigger.minIntervalSec ?? 1));
+        const maxS = Math.max(minS, Number(m.trigger.maxIntervalSec ?? 3));
+        if (!rulesStore.randomTimerTargets.has(m.id)) {
+          rulesStore.randomTimerTargets.set(m.id, minS + Math.random() * (maxS - minS));
+        }
+        const acc = (mechanicTimers.get(m.id) ?? 0) + effectiveDt;
+        if (acc >= rulesStore.randomTimerTargets.get(m.id)!) {
+          mechanicTimers.set(m.id, 0);
+          rulesStore.randomTimerTargets.set(m.id, minS + Math.random() * (maxS - minS));
+          executeMechanicWithBranches(m, adapter3dLoop);
+        } else {
+          mechanicTimers.set(m.id, acc);
+        }
+      } else if (ev === 'music.beat') {
+        const bpm = Math.max(20, Number(m.trigger.bpm ?? 120));
+        const curBeat = Math.floor(rulesStore.elapsed / (60 / bpm));
+        const prevBeat = rulesStore.beatLastCount.get(m.id) ?? -1;
+        if (curBeat > prevBeat && rulesStore.elapsed > 0) {
+          rulesStore.beatLastCount.set(m.id, curBeat);
+          executeMechanicWithBranches(m, adapter3dLoop);
+        }
+      } else if (ev === 'world.timeReached') {
+        const targetHour = Number(m.trigger.targetHour ?? 18);
+        if (Math.abs(rulesStore.worldTimeOfDay - targetHour) < 0.15) executeMechanicWithBranches(m, adapter3dLoop);
+      } else if (ev === 'time.elapsedReached') {
+        const targetSec = Number(m.trigger.intervalSec ?? m.trigger.threshold ?? 10);
+        const k = `elapsed:${m.id}`;
+        if (rulesStore.elapsed >= targetSec && !rulesStore.thresholdCrossed.get(k)) {
+          rulesStore.thresholdCrossed.set(k, true);
+          executeMechanicWithBranches(m, adapter3dLoop);
+        }
+      } else if (ev === 'variable.changed') {
+        const vn = m.trigger.variable;
+        if (vn && variables.get(vn) !== prevVariables3d.get(vn)) executeMechanicWithBranches(m, adapter3dLoop);
+      } else if (ev === 'variable.threshold') {
+        const vn = m.trigger.variable;
+        const th = Number(m.trigger.threshold ?? 10);
+        if (vn) {
+          const crossed = Number(variables.get(vn) ?? 0) >= th;
+          const was = rulesStore.thresholdCrossed.get(`${m.id}:${vn}`) ?? false;
+          if (crossed && !was) executeMechanicWithBranches(m, adapter3dLoop);
+          rulesStore.thresholdCrossed.set(`${m.id}:${vn}`, crossed);
+        }
+      } else if (ev === 'input.combo' && m.trigger.comboKeys && m.trigger.comboKeys.length > 0) {
+        if (m.trigger.comboKeys.every((ck) => activeHeldKeys.has(ck))) executeMechanicWithBranches(m, adapter3dLoop);
+      } else if (ev === 'input.sequence' && m.trigger.sequenceKeys && m.trigger.sequenceKeys.length > 0 && activeJustPressedKeys.size > 0) {
+        const seq = m.trigger.sequenceKeys;
+        const prog = rulesStore.sequenceProgress.get(m.id) ?? { idx: 0, lastTime: -10 };
+        const expected = seq[prog.idx];
+        if (rulesStore.elapsed - prog.lastTime > 1.2) prog.idx = 0;
+        if (expected && activeJustPressedKeys.has(expected)) {
+          prog.idx += 1;
+          prog.lastTime = rulesStore.elapsed;
+          if (prog.idx >= seq.length) {
+            prog.idx = 0;
+            executeMechanicWithBranches(m, adapter3dLoop);
+          }
+          rulesStore.sequenceProgress.set(m.id, prog);
+        }
+      } else if (ev === 'object.near' || ev === 'object.far' || ev === 'ai.seesObject') {
+        const pActor = resolvePlayerActor();
+        const src = (m.trigger.sourceObjectId ? objById.get(m.trigger.sourceObjectId) : pActor) ?? pActor;
+        const tgt = m.trigger.target
+          ? objects.find((o) => o.visible && (o.id === m.trigger.target || o.name === m.trigger.target || o.tags.includes(m.trigger.target!) || o.layer === m.trigger.target))
+          : undefined;
+        if (src && tgt && src.visible && tgt.visible) {
+          const d = Math.hypot(src.t3.x - tgt.t3.x, src.t3.y - tgt.t3.y, src.t3.z - tgt.t3.z);
+          const rad = Number(m.trigger.radius ?? 6);
+          if (ev === 'object.near' && d <= rad) executeMechanicWithBranches(m, adapter3dLoop, { ownerId: src.id, otherId: tgt.id });
+          else if (ev === 'object.far' && d > rad) executeMechanicWithBranches(m, adapter3dLoop, { ownerId: src.id, otherId: tgt.id });
+          else if (ev === 'ai.seesObject' && d <= rad && adapter3dLoop.hasLineOfSight(src.id, tgt.id)) {
+            executeMechanicWithBranches(m, adapter3dLoop, { ownerId: src.id, otherId: tgt.id });
+          }
+        }
+      } else if (ev === 'area.enter' || ev === 'area.exit') {
+        const pActor = resolvePlayerActor();
+        const src = (m.trigger.sourceObjectId ? objById.get(m.trigger.sourceObjectId) : pActor) ?? pActor;
+        const areas = objects.filter((o) => o.visible && m.trigger.target && (o.id === m.trigger.target || o.name === m.trigger.target || o.tags.includes(m.trigger.target)));
+        if (src && src.visible) {
+          for (const areaObj of areas) {
+            if (areaObj.id === src.id) continue;
+            const ak = `${m.id}:${src.id}:${areaObj.id}`;
+            const inside = adapter3dLoop.isObjectInArea(src.id, areaObj.id, m.trigger.radius);
+            if (inside) {
+              nextAreas3d.add(ak);
+              if (ev === 'area.enter' && !activeAreas3d.has(ak)) {
+                executeMechanicWithBranches(m, adapter3dLoop, { ownerId: src.id, otherId: areaObj.id });
+              }
+            } else if (ev === 'area.exit' && activeAreas3d.has(ak)) {
+              executeMechanicWithBranches(m, adapter3dLoop, { ownerId: src.id, otherId: areaObj.id });
+            }
+          }
+        }
+      }
+    }
+    activeAreas3d.clear();
+    for (const ak of nextAreas3d) activeAreas3d.add(ak);
+    prevVariables3d = new Map(variables.entries());
+
     // Acceso rápido integrado Tecla E para subir/bajar de cualquier vehículo aunque no tenga mecánica manual
     if (!vehicleToggledThisStep && activeJustPressedKeys.has('KeyE')) {
       const actorQuick = (mountedActorId ? objById.get(mountedActorId) : null) ?? resolvePlayerActor();
@@ -4260,6 +4850,15 @@ export function createSimulation3DState(
           logScriptError(`plugin:${pl.id}:onEvent`, pl.name, err);
         }
       }
+    }
+    while (rulesStore.eventQueue.length > 0) {
+      const ce = rulesStore.eventQueue.shift()!;
+      runMechanicsForEvent(
+        ce.event,
+        ce.ownerId ? objById.get(ce.ownerId) : undefined,
+        ce.otherId ? objById.get(ce.otherId) : undefined,
+        ce
+      );
     }
 
     // 6. Actualizar SmartCamera3D
@@ -4480,6 +5079,7 @@ export function createSimulation3DState(
   return {
     objects,
     variables,
+    rulesStore,
     cameraState,
     particlePool,
     softBodySims,

@@ -23,6 +23,7 @@ export interface CreateObjectOptions {
   z3d?: number;
   color?: string;
   scriptId?: string | null;
+  text?: string;
   html?: string;
   css?: string;
   js?: string;
@@ -154,7 +155,7 @@ export function createGameObject(
           height: options.height ?? 48,
         },
         text: {
-          text: 'Nuevo texto',
+          text: options.text ?? 'Nuevo texto',
           fontSize: 32,
           fontFamily: 'Plus Jakarta Sans',
           color: '#ffffff',

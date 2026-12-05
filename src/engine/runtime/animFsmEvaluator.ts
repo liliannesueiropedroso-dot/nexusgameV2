@@ -1,4 +1,4 @@
-import type { AnimationStateMachineConfig, AnimStateNode } from '../core/types';
+import type { AnimationStateMachineConfig, AnimStateNode, ProjectVariableValue } from '../core/types';
 import { compareValues } from './expressionEvaluator';
 
 export interface AnimFsmRuntimeContext {
@@ -9,7 +9,7 @@ export interface AnimFsmRuntimeContext {
   animProgress?: number;
   heldKeys?: Set<string> | string[];
   justPressedKeys?: Set<string> | string[];
-  variables?: Map<string, number | boolean | string>;
+  variables?: Map<string, ProjectVariableValue>;
 }
 
 export interface AnimFsmEvalResult {

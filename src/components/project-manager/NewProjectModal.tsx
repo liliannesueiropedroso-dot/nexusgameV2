@@ -49,14 +49,22 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
     setMode(nextMode);
     if (nextMode === '3d') {
       if (name === 'Mi Proyecto 2D') setName('Mi Proyecto 3D');
-      if (template === 'platformer_multiscene' || template === 'topdown_adventure') {
-        setTemplate('arena_3d');
-      } else if (template === 'empty_single') {
+      if (
+        template !== 'arena_3d' &&
+        template !== 'platformer_3d' &&
+        template !== 'open_world_3d' &&
+        template !== 'voxel_builder_3d'
+      ) {
         setTemplate('arena_3d');
       }
     } else {
       if (name === 'Mi Proyecto 3D') setName('Mi Proyecto 2D');
-      if (template === 'arena_3d' || template === 'platformer_3d' || template === 'open_world_3d') {
+      if (
+        template === 'arena_3d' ||
+        template === 'platformer_3d' ||
+        template === 'open_world_3d' ||
+        template === 'voxel_builder_3d'
+      ) {
         setTemplate('empty_single');
       }
     }
@@ -196,7 +204,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
               Plantilla inicial
             </span>
             {mode === '3d' ? (
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                 <button
                   type="button"
                   onClick={() => setTemplate('arena_3d')}
@@ -235,6 +243,18 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setTemplate('voxel_builder_3d')}
+                  className={`rounded border p-2 text-left transition-colors ${
+                    template === 'voxel_builder_3d'
+                      ? 'border-amber-500 bg-amber-600/15 text-zinc-100'
+                      : 'border-[#383844] bg-[#232328] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <div className="font-semibold text-[11px]">Constructor Voxel 3D</div>
+                  <div className="mt-0.5 text-[10px] opacity-80">Bloques + Clima + Sin código</div>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setTemplate('empty_single')}
                   className={`rounded border p-2 text-left transition-colors ${
                     template === 'empty_single'
@@ -247,7 +267,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 <button
                   type="button"
                   onClick={() => setTemplate('empty_single')}
@@ -283,6 +303,66 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                 >
                   <div className="font-semibold text-[11px]">Top-Down</div>
                   <div className="mt-0.5 text-[10px] opacity-80">Explorador + Cámara</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTemplate('rpg_quests')}
+                  className={`rounded border p-2 text-left transition-colors ${
+                    template === 'rpg_quests'
+                      ? 'border-emerald-500 bg-emerald-600/15 text-zinc-100'
+                      : 'border-[#383844] bg-[#232328] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <div className="font-semibold text-[11px]">RPG Misiones</div>
+                  <div className="mt-0.5 text-[10px] opacity-80">Quests + Tienda + Diálogo</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTemplate('rhythm_beat')}
+                  className={`rounded border p-2 text-left transition-colors ${
+                    template === 'rhythm_beat'
+                      ? 'border-pink-500 bg-pink-600/15 text-zinc-100'
+                      : 'border-[#383844] bg-[#232328] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <div className="font-semibold text-[11px]">Ritmo (BPM)</div>
+                  <div className="mt-0.5 text-[10px] opacity-80">Compás + Combos + ELSE</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTemplate('tycoon_idle')}
+                  className={`rounded border p-2 text-left transition-colors ${
+                    template === 'tycoon_idle'
+                      ? 'border-amber-500 bg-amber-600/15 text-zinc-100'
+                      : 'border-[#383844] bg-[#232328] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <div className="font-semibold text-[11px]">Tycoon Idle</div>
+                  <div className="mt-0.5 text-[10px] opacity-80">Economía + Guardado</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTemplate('roguelike_dungeon')}
+                  className={`rounded border p-2 text-left transition-colors ${
+                    template === 'roguelike_dungeon'
+                      ? 'border-rose-500 bg-rose-600/15 text-zinc-100'
+                      : 'border-[#383844] bg-[#232328] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <div className="font-semibold text-[11px]">Roguelike</div>
+                  <div className="mt-0.5 text-[10px] opacity-80">Mazmorra Procedural</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTemplate('tower_defense')}
+                  className={`rounded border p-2 text-left transition-colors ${
+                    template === 'tower_defense'
+                      ? 'border-cyan-500 bg-cyan-600/15 text-zinc-100'
+                      : 'border-[#383844] bg-[#232328] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <div className="font-semibold text-[11px]">Tower Defense</div>
+                  <div className="mt-0.5 text-[10px] opacity-80">Oleadas + Torres + Oro</div>
                 </button>
               </div>
             )}

@@ -364,9 +364,33 @@ export function analyzeProjectDiagnostics(
     }
   }
 
-  // 6. Validación de reglas estructuradas (GameMechanic[])
+  // 6. Validación de reglas estructuradas (GameMechanic[]) incluyendo ELSE, ELSE IF, subrutinas y flujo anidado
+  const flattenActions = (list: typeof scene.mechanics extends Array<infer M> ? M extends { actions: infer A } ? A : never : never): Array<{ id: string; type: string; parameters: Record<string, unknown> }> => {
+    const out: Array<{ id: string; type: string; parameters: Record<string, unknown> }> = [];
+    const visit = (arr?: Array<{ id: string; type: string; parameters: Record<string, unknown>; children?: unknown[]; elseChildren?: unknown[] }>) => {
+      if (!Array.isArray(arr)) return;
+      for (const item of arr) {
+        out.push(item);
+        if (Array.isArray(item.children)) visit(item.children as typeof arr);
+        if (Array.isArray(item.elseChildren)) visit(item.elseChildren as typeof arr);
+      }
+    };
+    visit(list as never);
+    return out;
+  };
+
+  const definedSubroutines = new Set<string>();
+  for (const m of scene.mechanics ?? []) {
+    if (m.trigger.event === 'rule.subroutine' || m.subroutineName) {
+      const sName = (m.subroutineName || m.trigger.ruleName || m.name || '').trim();
+      if (sName) definedSubroutines.add(sName);
+    }
+  }
+
   for (const mech of scene.mechanics ?? []) {
     if (!mech.enabled) continue;
+    const localVarNames = new Set((mech.localVariables ?? []).map((lv) => lv.name));
+
     if (
       mech.trigger.event === 'collision.enter' ||
       mech.trigger.event === 'collision.stay' ||
@@ -402,39 +426,63 @@ export function analyzeProjectDiagnostics(
       }
     }
 
-    for (const act of mech.actions) {
+    const allRuleActions = [
+      ...flattenActions(mech.actions as never),
+      ...flattenActions((mech.elseActions ?? []) as never),
+      ...(mech.elseIfBranches ?? []).flatMap((b) => flattenActions(b.actions as never)),
+    ];
+
+    for (const act of allRuleActions) {
       if (
         (act.type === 'variable.add' || act.type === 'variable.set') &&
         typeof act.parameters.variable === 'string' &&
-        act.parameters.variable.trim() &&
-        !varNames.has(act.parameters.variable)
+        act.parameters.variable.trim()
       ) {
-        const missingVarName = act.parameters.variable;
-        diagnostics.push({
-          id: `diag-mech-var-${mech.id}-${act.id}`,
-          severity: 'warning',
-          code: 'UNDEFINED_VARIABLE',
-          title: `Variable "${missingVarName}" no declarada en regla "${mech.name}"`,
-          detail:
-            'Se inicializará en 0 automáticamente al ejecutar, pero conviene declararla en el panel Variables.',
-          mechanicId: mech.id,
-          fix: {
-            label: `Declarar variable "${missingVarName}"`,
-            apply: (proj) => ({
-              ...proj,
-              variables: [
-                ...(proj.variables ?? []),
-                {
-                  id: createId('var'),
-                  name: missingVarName,
-                  scope: 'global',
-                  type: 'number',
-                  initialValue: 0,
-                },
-              ],
-            }),
-          },
-        });
+        const rawVarName = act.parameters.variable.trim();
+        const isLocalRef = rawVarName.startsWith('$local.') && localVarNames.has(rawVarName.slice(7));
+        const isDynamicRef = rawVarName.startsWith('$') || rawVarName.includes('{{');
+        if (!isLocalRef && !isDynamicRef && !varNames.has(rawVarName)) {
+          const missingVarName = rawVarName;
+          diagnostics.push({
+            id: `diag-mech-var-${mech.id}-${act.id}`,
+            severity: 'warning',
+            code: 'UNDEFINED_VARIABLE',
+            title: `Variable "${missingVarName}" no declarada en regla "${mech.name}"`,
+            detail:
+              'Se inicializará en 0 automáticamente al ejecutar, pero conviene declararla en el panel Variables.',
+            mechanicId: mech.id,
+            fix: {
+              label: `Declarar variable "${missingVarName}"`,
+              apply: (proj) => ({
+                ...proj,
+                variables: [
+                  ...(proj.variables ?? []),
+                  {
+                    id: createId('var'),
+                    name: missingVarName,
+                    scope: 'global',
+                    type: 'number',
+                    initialValue: 0,
+                  },
+                ],
+              }),
+            },
+          });
+        }
+      }
+
+      if (act.type === 'rule.call') {
+        const targetRuleName = String(act.parameters.ruleName ?? '').trim();
+        if (targetRuleName && !definedSubroutines.has(targetRuleName)) {
+          diagnostics.push({
+            id: `diag-mech-sub-${mech.id}-${act.id}`,
+            severity: 'warning',
+            code: 'UNDEFINED_SUBROUTINE',
+            title: `Subrutina "${targetRuleName}" no encontrada en regla "${mech.name}"`,
+            detail: 'Crea una regla con disparador "Subrutina / Procedimiento (rule.subroutine)" con ese nombre.',
+            mechanicId: mech.id,
+          });
+        }
       }
 
       if (act.type === 'scene.load' || act.type === 'scene.overlay') {

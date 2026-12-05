@@ -13,6 +13,10 @@ export type MechanicFamily =
   | 'Física y Colisiones'
   | 'Interacción'
   | 'IA de Enemigos'
+  | 'Combate y Oleadas'
+  | 'Inventario y Economía'
+  | 'Mundo y Clima'
+  | 'Flujo y Guardado'
   | 'Audio'
   | 'Cámara'
   | 'Escenas y UI';
@@ -1006,5 +1010,371 @@ export const MECHANICS_CATALOG: MechanicCatalogEntry[] = [
         summary: `Puente de Portal Web integrado en "${target.name}".`,
       };
     },
+  },
+  {
+    id: 'waves.spawner',
+    family: 'Combate y Oleadas',
+    name: 'Generador de Oleadas de Enemigos',
+    description:
+      'Crea una regla sin código que invoca oleadas progresivas de enemigos cada N segundos.',
+    keywords: ['oleada', 'horda', 'tower defense', 'vampire', 'spawner', 'enemigos'],
+    compatibleWith: ['any'],
+    requiresComponents: [],
+    events: ['timer.elapsed'],
+    actions: ['world.spawnWave', 'variable.add', 'ui.notify'],
+    buildApplyPatch: (target, scene) => {
+      const enemyObj =
+        target ??
+        scene.objects.find((o) => o.tags?.includes('Enemy') || o.name.toLowerCase().includes('enem')) ??
+        scene.objects[0];
+      if (!enemyObj) return null;
+      return {
+        addedVariable: {
+          id: createId('var'),
+          name: 'oleada',
+          scope: 'global',
+          type: 'number',
+          initialValue: 1,
+        },
+        addedMechanic: {
+          id: createId('mech'),
+          name: 'Invocar oleada de enemigos',
+          enabled: true,
+          priority: 10,
+          trigger: { event: 'timer.elapsed', intervalSec: 8 },
+          conditions: [],
+          actions: [
+            {
+              id: createId('act'),
+              type: 'world.spawnWave',
+              parameters: { target: enemyObj.id, count: 4, waveNumber: 1, radius: 240 },
+            },
+            {
+              id: createId('act'),
+              type: 'variable.add',
+              parameters: { variable: 'oleada', amount: 1 },
+            },
+            {
+              id: createId('act'),
+              type: 'ui.notify',
+              parameters: { text: '¡Nueva oleada entrante!', duration: 2, color: '#f43f5e' },
+            },
+          ],
+        },
+        summary: `Regla de oleadas vinculada a "${enemyObj.name}".`,
+      };
+    },
+  },
+  {
+    id: 'combat.shooter_cooldown',
+    family: 'Combate y Oleadas',
+    name: 'Disparo Direccional con Enfriamiento',
+    description:
+      'Dispara proyectiles con tecla Espacio respetando cooldown visual sin escribir scripts.',
+    keywords: ['disparar', 'bala', 'proyectil', 'shooter', 'cooldown', 'arma'],
+    compatibleWith: ['sprite', 'rectangle', 'mesh_3d'],
+    requiresComponents: [],
+    events: ['input.pressed'],
+    actions: ['combat.shoot', 'audio.beep'],
+    buildApplyPatch: (target) => {
+      if (!target) return null;
+      return {
+        addedMechanic: {
+          id: createId('mech'),
+          name: `Disparar (${target.name})`,
+          enabled: true,
+          priority: 10,
+          executionMode: 'cooldown',
+          cooldownSec: 0.25,
+          trigger: { event: 'input.pressed', key: 'Space' },
+          conditions: [],
+          actions: [
+            {
+              id: createId('act'),
+              type: 'combat.shoot',
+              parameters: { target: target.id, speed: 520, damage: 20, angle: 0 },
+            },
+            {
+              id: createId('act'),
+              type: 'audio.beep',
+              parameters: { preset: 'laser', channel: 'sfx' },
+            },
+          ],
+        },
+        summary: `Disparo sin código configurado para "${target.name}".`,
+      };
+    },
+  },
+  {
+    id: 'inventory.pickup_rule',
+    family: 'Inventario y Economía',
+    name: 'Recoger Ítem al Inventario',
+    description:
+      'Añade un objeto al inventario persistente al colisionar y reproduce feedback.',
+    keywords: ['inventario', 'mochila', 'recoger', 'item', 'pocion', 'rpg', 'botin'],
+    compatibleWith: ['sprite', 'rectangle', 'circle', 'mesh_3d'],
+    requiresComponents: [],
+    events: ['collision.enter'],
+    actions: ['inventory.addItem', 'object.hide', 'ui.notify'],
+    buildApplyPatch: (target, scene) => {
+      if (!target) return null;
+      const player =
+        scene.objects.find((o) => o.tags?.includes('Player') || o.name.toLowerCase().includes('jug')) ??
+        undefined;
+      return {
+        addedMechanic: {
+          id: createId('mech'),
+          name: `Guardar ${target.name} en inventario`,
+          enabled: true,
+          priority: 10,
+          trigger: {
+            event: 'collision.enter',
+            sourceObjectId: player?.id,
+            target: target.id,
+          },
+          conditions: [{ id: createId('cond'), type: 'object.visible', target: target.id, value: true }],
+          actions: [
+            {
+              id: createId('act'),
+              type: 'inventory.addItem',
+              parameters: { itemId: target.name.toLowerCase().replace(/\s+/g, '_'), amount: 1 },
+            },
+            { id: createId('act'), type: 'object.hide', parameters: { target: target.id } },
+            {
+              id: createId('act'),
+              type: 'ui.notify',
+              parameters: { text: `+1 ${target.name}`, duration: 1.5, color: '#22c55e' },
+            },
+          ],
+        },
+        summary: `Regla de inventario creada para "${target.name}".`,
+      };
+    },
+  },
+  {
+    id: 'economy.shop_buy',
+    family: 'Inventario y Economía',
+    name: 'Compra en Tienda con Monedas',
+    description:
+      'Verifica saldo suficiente y compra un ítem con rama EN CASO CONTRARIO si falta dinero.',
+    keywords: ['tienda', 'comprar', 'monedas', 'oro', 'economia', 'tycoon', 'shop'],
+    compatibleWith: ['any'],
+    requiresComponents: [],
+    events: ['ui.click'],
+    actions: ['economy.buy', 'ui.notify'],
+    buildApplyPatch: (target) => ({
+      addedVariable: {
+        id: createId('var'),
+        name: 'oro',
+        scope: 'global',
+        type: 'number',
+        initialValue: 100,
+      },
+      addedMechanic: {
+        id: createId('mech'),
+        name: `Tienda: comprar con ${target?.name ?? 'botón'}`,
+        enabled: true,
+        priority: 10,
+        trigger: { event: 'ui.click', target: target?.id },
+        conditions: [
+          {
+            id: createId('cond'),
+            type: 'variable.compare',
+            variable: 'oro',
+            operator: '>=',
+            value: 50,
+          },
+        ],
+        actions: [
+          {
+            id: createId('act'),
+            type: 'economy.buy',
+            parameters: { itemId: 'mejora_fuerza', price: 50, currencyVar: 'oro' },
+          },
+          {
+            id: createId('act'),
+            type: 'ui.notify',
+            parameters: { text: '¡Compra realizada (-50 oro)!', duration: 2, color: '#eab308' },
+          },
+        ],
+        elseActions: [
+          {
+            id: createId('act'),
+            type: 'ui.notify',
+            parameters: { text: 'Oro insuficiente (necesitas 50)', duration: 2, color: '#ef4444' },
+          },
+        ],
+      },
+      summary: 'Regla de compra en tienda con verificación SI / EN CASO CONTRARIO creada.',
+    }),
+  },
+  {
+    id: 'quest.rpg_flow',
+    family: 'Interacción',
+    name: 'Flujo de Misión RPG Sin Código',
+    description: 'Inicia una misión activa al empezar la escena y notifica al jugador.',
+    keywords: ['mision', 'quest', 'objetivo', 'rpg', 'historia', 'diario'],
+    compatibleWith: ['any'],
+    requiresComponents: [],
+    events: ['scene.start'],
+    actions: ['quest.start', 'ui.notify'],
+    buildApplyPatch: () => ({
+      addedMechanic: {
+        id: createId('mech'),
+        name: 'Iniciar misión principal',
+        enabled: true,
+        priority: 5,
+        executionMode: 'once',
+        trigger: { event: 'scene.start' },
+        conditions: [],
+        actions: [
+          {
+            id: createId('act'),
+            type: 'quest.start',
+            parameters: { questId: 'mision_principal', title: 'Explorar el Reino', goal: 3 },
+          },
+          {
+            id: createId('act'),
+            type: 'ui.notify',
+            parameters: { text: 'Nueva misión: Explorar el Reino (0/3)', duration: 2.5, color: '#38bdf8' },
+          },
+        ],
+      },
+      summary: 'Regla de misión RPG añadida al inicio de escena.',
+    }),
+  },
+  {
+    id: 'rhythm.beat_combo',
+    family: 'Audio',
+    name: 'Detector de Ritmo / Compás Musical (BPM)',
+    description:
+      'Sincroniza eventos visuales o notas al compás exacto de la música (juegos de ritmo).',
+    keywords: ['ritmo', 'bpm', 'compas', 'musica', 'rhythm', 'nota', 'beat'],
+    compatibleWith: ['any'],
+    requiresComponents: [],
+    events: ['music.beat'],
+    actions: ['variable.add', 'object.flash'],
+    buildApplyPatch: (target) => ({
+      addedVariable: {
+        id: createId('var'),
+        name: 'compas',
+        scope: 'global',
+        type: 'number',
+        initialValue: 0,
+      },
+      addedMechanic: {
+        id: createId('mech'),
+        name: 'Pulso de compás (120 BPM)',
+        enabled: true,
+        priority: 10,
+        trigger: { event: 'music.beat', bpm: 120 },
+        conditions: [],
+        actions: [
+          { id: createId('act'), type: 'variable.add', parameters: { variable: 'compas', amount: 1 } },
+          {
+            id: createId('act'),
+            type: 'object.flash',
+            parameters: { target: target?.id ?? '', color: '#38bdf8', duration: 0.1 },
+          },
+        ],
+      },
+      summary: 'Detector rítmico por compás (120 BPM) configurado.',
+    }),
+  },
+  {
+    id: 'world.weather_daynight',
+    family: 'Mundo y Clima',
+    name: 'Ciclo Día / Noche y Clima Dinámico',
+    description:
+      'Activa el avance de la hora del día y cambia iluminación/clima atmosférico sin código.',
+    keywords: ['clima', 'lluvia', 'nieve', 'dia', 'noche', 'sol', 'ambiente', 'tormenta'],
+    compatibleWith: ['any'],
+    requiresComponents: [],
+    events: ['scene.start'],
+    actions: ['world.setDayNight', 'world.setWeather'],
+    buildApplyPatch: () => ({
+      addedMechanic: {
+        id: createId('mech'),
+        name: 'Atmósfera dinámica (Día/Noche + Clima)',
+        enabled: true,
+        priority: 5,
+        executionMode: 'once',
+        trigger: { event: 'scene.start' },
+        conditions: [],
+        actions: [
+          { id: createId('act'), type: 'world.setDayNight', parameters: { timeOfDay: 14, speed: 0.25 } },
+          { id: createId('act'), type: 'world.setWeather', parameters: { weather: 'rain' } },
+        ],
+      },
+      summary: 'Ciclo Día/Noche y clima dinámico activados al inicio.',
+    }),
+  },
+  {
+    id: 'roguelike.dungeon_gen',
+    family: 'Mundo y Clima',
+    name: 'Generador Procedural de Mazmorra (Semilla)',
+    description:
+      'Genera una matriz procedural determinista guardada en una variable lista para roguelikes.',
+    keywords: ['procedural', 'roguelike', 'mazmorra', 'dungeon', 'semilla', 'mapa'],
+    compatibleWith: ['any'],
+    requiresComponents: [],
+    events: ['scene.start'],
+    actions: ['world.generateProcedural'],
+    buildApplyPatch: () => ({
+      addedVariable: {
+        id: createId('var'),
+        name: 'mapaMazmorra',
+        scope: 'global',
+        type: 'list',
+        initialValue: [],
+      },
+      addedMechanic: {
+        id: createId('mech'),
+        name: 'Generar mazmorra procedural',
+        enabled: true,
+        priority: 10,
+        executionMode: 'once',
+        trigger: { event: 'scene.start' },
+        conditions: [],
+        actions: [
+          {
+            id: createId('act'),
+            type: 'world.generateProcedural',
+            parameters: { seed: '4242', cols: 16, rows: 10, outputVar: 'mapaMazmorra' },
+          },
+        ],
+      },
+      summary: 'Generación procedural guardada en variable lista "mapaMazmorra".',
+    }),
+  },
+  {
+    id: 'save.slot_autosave',
+    family: 'Flujo y Guardado',
+    name: 'Autoguardado en Ranura Persistente',
+    description: 'Guarda variables, inventario, misiones y posición cada 30 segundos.',
+    keywords: ['guardar', 'autoguardado', 'ranura', 'slot', 'save', 'progreso'],
+    compatibleWith: ['any'],
+    requiresComponents: [],
+    events: ['timer.elapsed'],
+    actions: ['storage.saveSlot', 'ui.notify'],
+    buildApplyPatch: () => ({
+      addedMechanic: {
+        id: createId('mech'),
+        name: 'Autoguardado periódico (slot_1)',
+        enabled: true,
+        priority: 20,
+        trigger: { event: 'timer.elapsed', intervalSec: 30 },
+        conditions: [],
+        actions: [
+          { id: createId('act'), type: 'storage.saveSlot', parameters: { slotId: 'slot_1' } },
+          {
+            id: createId('act'),
+            type: 'ui.notify',
+            parameters: { text: 'Partida autoguardada', duration: 1.5, color: '#22c55e' },
+          },
+        ],
+      },
+      summary: 'Autoguardado en ranura "slot_1" cada 30s configurado.',
+    }),
   },
 ];

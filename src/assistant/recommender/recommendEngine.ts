@@ -142,6 +142,48 @@ export function getContextualRecommendations(
         });
       }
     }
+
+    if (selectedObject.role === 'player' && !(scene.mechanics ?? []).some((m) => m.actions.some((a) => a.type === 'combat.shoot'))) {
+      const shootEntry = findCatalog('combat.shooter_cooldown');
+      if (shootEntry) {
+        recs.push({
+          id: `rec-shoot-${selectedObject.id}`,
+          title: `Añadir disparo sin código a ${selectedObject.name}`,
+          reason: 'Dispara proyectiles con Espacio y cooldown visual automático.',
+          priority: 65,
+          catalogEntry: shootEntry,
+          targetObjectId: selectedObject.id,
+        });
+      }
+    }
+
+    if (selectedObject.role === 'npc' && !(scene.mechanics ?? []).some((m) => m.actions.some((a) => a.type === 'quest.start'))) {
+      const questEntry = findCatalog('quest.rpg_flow');
+      if (questEntry) {
+        recs.push({
+          id: `rec-quest-${selectedObject.id}`,
+          title: 'Activar sistema de misiones RPG sin código',
+          reason: 'Añade objetivos con progreso y notificaciones automáticas.',
+          priority: 75,
+          catalogEntry: questEntry,
+          targetObjectId: selectedObject.id,
+        });
+      }
+    }
+
+    if (selectedObject.type === 'ui_button' && !(scene.mechanics ?? []).some((m) => m.actions.some((a) => a.type === 'economy.buy'))) {
+      const shopEntry = findCatalog('economy.shop_buy');
+      if (shopEntry) {
+        recs.push({
+          id: `rec-shop-${selectedObject.id}`,
+          title: `Convertir "${selectedObject.name}" en botón de tienda`,
+          reason: 'Crea una regla SI / EN CASO CONTRARIO que cobra oro y entrega ítems.',
+          priority: 72,
+          catalogEntry: shopEntry,
+          targetObjectId: selectedObject.id,
+        });
+      }
+    }
   } else {
     // Recomendaciones a nivel de escena si no hay selección
     const hasPlayer = scene.objects.some((o) =>
@@ -162,6 +204,19 @@ export function getContextualRecommendations(
             'Conecta tu jugador con los objetos coleccionables usando reglas CUANDO / SI / ENTONCES.',
           priority: 80,
           catalogEntry: collectRule,
+          targetObjectId: null,
+        });
+      }
+    }
+    if (scene.objects.some((o) => o.tags?.includes('Enemy')) && !(scene.mechanics ?? []).some((m) => m.actions.some((a) => a.type === 'world.spawnWave'))) {
+      const waveEntry = findCatalog('waves.spawner');
+      if (waveEntry) {
+        recs.push({
+          id: 'rec-scene-waves',
+          title: 'Añadir generador de oleadas de enemigos',
+          reason: 'Invoca oleadas crecientes automáticamente cada pocos segundos.',
+          priority: 62,
+          catalogEntry: waveEntry,
           targetObjectId: null,
         });
       }

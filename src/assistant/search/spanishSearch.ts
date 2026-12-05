@@ -7,9 +7,19 @@ const SPANISH_SYNONYMS: Record<string, string[]> = {
   saltar: ['salto', 'brincar', 'plataforma', 'plataformas', 'gravedad'],
   moneda: ['gema', 'item', 'coleccionable', 'recoger', 'puntos', 'score'],
   sonido: ['audio', 'musica', 'sfx', 'efecto', 'ruido'],
-  enemigo: ['patrulla', 'perseguir', 'dron', 'ia', 'peligro'],
+  enemigo: ['patrulla', 'perseguir', 'dron', 'ia', 'peligro', 'oleada'],
   chocar: ['colision', 'tocar', 'solido', 'golpe', 'impacto'],
   temblar: ['sacudida', 'shake', 'camara', 'vibrar'],
+  inventario: ['mochila', 'item', 'recoger', 'pocion', 'equipar', 'botin'],
+  mision: ['quest', 'objetivo', 'rpg', 'historia', 'recompensa'],
+  dialogo: ['hablar', 'npc', 'texto', 'subtitulo', 'opcion'],
+  oleada: ['horda', 'wave', 'tower defense', 'spawner', 'enemigos'],
+  ritmo: ['compas', 'bpm', 'beat', 'musica', 'nota'],
+  clima: ['lluvia', 'nieve', 'niebla', 'tormenta', 'ambiente', 'dia', 'noche'],
+  tienda: ['comprar', 'vender', 'oro', 'monedas', 'economia', 'tycoon', 'craftear'],
+  procedural: ['roguelike', 'mazmorra', 'dungeon', 'semilla', 'aleatorio'],
+  guardar: ['save', 'ranura', 'slot', 'autoguardado', 'checkpoint'],
+  disparar: ['bala', 'proyectil', 'shooter', 'arma', 'cooldown'],
 };
 
 export function normalizeSpanishText(text: string): string {

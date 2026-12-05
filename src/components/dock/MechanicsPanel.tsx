@@ -1,5 +1,30 @@
-import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, Link2, Plus, Power, Trash2, Zap } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Backpack,
+  Box,
+  Camera,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Database,
+  Gamepad2,
+  GitBranch,
+  Globe,
+  Link2,
+  MessageSquare,
+  Move,
+  Plus,
+  Power,
+  Search,
+  Sparkles,
+  Swords,
+  Trash2,
+  Volume2,
+  X,
+  Zap,
+} from 'lucide-react';
 import { SYNTH_PRESETS } from '../../engine/audio/audioEngine';
 import { getBehaviorEntry } from '../../engine/components/behaviorRegistry';
 import { BEHAVIOR_DEFINITIONS, getBehaviorLabel } from '../../engine/components/behaviorTypes';
@@ -11,14 +36,34 @@ import {
   type CollisionLayer,
   type ConditionCombinator,
   type ConditionDefinition,
+  type ConditionGroup,
   type ConditionType,
   type GameMechanic,
   type GameObjectData,
+  type MechanicElseIfBranch,
+  type MechanicExecutionMode,
   type MechanicTriggerEvent,
   type ProjectVariable,
+  type RuleLocalVariableDef,
   type SceneData,
   type WiringLink,
 } from '../../engine/core/types';
+import {
+  ACTION_DEFS,
+  ALL_ACTIONS,
+  ALL_CONDITIONS,
+  ALL_TRIGGERS,
+  CONDITION_DEFS,
+  formatRuleNaturalSentence,
+  MECHANIC_CATEGORIES,
+  searchMechanicDefs,
+  TRIGGER_DEFS,
+  type ActionSchemaDef,
+  type ConditionSchemaDef,
+  type MechanicCategoryId,
+  type SchemaParamField,
+  type TriggerSchemaDef,
+} from '../../engine/mechanics/mechanicsSchema';
 import { ARCHETYPE_RECIPES, applyArchetypeToScene } from '../../engine/wiring/archetypes';
 import type {
   NexusScriptAsset,
@@ -46,108 +91,82 @@ interface MechanicsPanelProps {
   onOpenVehicleWizard?: () => void;
 }
 
-const TRIGGER_LABELS: Record<MechanicTriggerEvent, string> = {
-  'scene.start': 'Al iniciar escena (scene.start)',
-  'scene.paused': 'Al pausar escena (scene.paused)',
-  tick: 'En cada fotograma (tick)',
-  'collision.enter': 'Al iniciar colisión (collision.enter)',
-  'collision.stay': 'Mientras colisiona (collision.stay)',
-  'collision.exit': 'Al salir de colisión (collision.exit)',
-  'trigger.enter': 'Al entrar en sensor (trigger.enter)',
-  'trigger.exit': 'Al salir de sensor (trigger.exit)',
-  'input.pressed': 'Al pulsar tecla (input.pressed)',
-  'input.held': 'Mientras se mantiene tecla (input.held)',
-  'input.released': 'Al soltar tecla (input.released)',
-  'ui.click': 'Al hacer clic en botón/objeto (ui.click)',
-  'mouse.clickGlobal': 'Al hacer clic en pantalla (mouse.clickGlobal)',
-  'mouse.hold': 'Mientras se mantiene pulsado ratón/toque (mouse.hold)',
-  'mouse.release': 'Al soltar ratón/toque (mouse.release)',
-  'touch.swipe': 'Al deslizar dedo / swipe (touch.swipe)',
-  'timer.elapsed': 'Cada intervalo de tiempo (timer.elapsed)',
-  'countdown.zero': 'Al llegar variable a 0 (countdown.zero)',
-  'variable.changed': 'Cuando cambia una variable (variable.changed)',
-  'health.zero': 'Cuando la salud llega a 0 (health.zero)',
-  'portal.adClosed': 'Portal SDK: Anuncio cerrado (portal.adClosed)',
-  'portal.rewarded': 'Portal SDK: Anuncio recompensado (portal.rewarded)',
-  'custom.event': 'Al recibir evento personalizado (custom.event)',
-};
+const CATEGORY_ORDER: MechanicCategoryId[] = [
+  'flow',
+  'scene',
+  'objects',
+  'movement',
+  'combat',
+  'input',
+  'variables',
+  'camera',
+  'audio',
+  'ui',
+  'inventory',
+  'platform',
+];
 
-const ACTION_LABELS: Record<ActionType, string> = {
-  'variable.add': 'Sumar a variable',
-  'variable.set': 'Asignar variable',
-  'audio.beep': 'Reproducir sonido sintetizado',
-  'audio.play': 'Reproducir archivo de audio (PC)',
-  'music.play': 'Reproducir música de fondo (music.play)',
-  'music.stop': 'Detener música de fondo (music.stop)',
-  'audio.stopAll': 'Silenciar todos los sonidos (audio.stopAll)',
-  'audio.setVolume': 'Ajustar volumen de canal (audio.setVolume)',
-  'object.destroy': 'Ocultar / destruir objeto',
-  'object.show': 'Mostrar objeto',
-  'object.hide': 'Ocultar objeto',
-  'object.move': 'Desplazar objeto (dx, dy)',
-  'object.teleport': 'Teletransportar objeto (x, y)',
-  'object.spawn': 'Clonar / generar objeto (object.spawn)',
-  'object.setProperty': 'Modificar propiedad (object.setProperty)',
-  'object.rotateToward': 'Rotar mirando a otro objeto',
-  'object.flash': 'Destello de color en objeto/pantalla',
-  'component.toggle': 'Activar / desactivar comportamiento',
-  'physics.impulse': 'Aplicar impulso físico',
-  'physics.force': 'Aplicar fuerza continua',
-  'physics.setVelocity': 'Fijar velocidad (vx, vy)',
-  'health.damage': 'Aplicar daño de salud',
-  'health.heal': 'Curar salud',
-  'animation.play': 'Cambiar clip de animación',
-  'tween.play': 'Reproducir pista Tween (tween.play)',
-  'state.set': 'Cambiar estado del objeto',
-  'scene.load': 'Cargar otra escena / nivel',
-  'scene.overlay': 'Abrir escena superpuesta (Pausa/HUD)',
-  'scene.pop': 'Cerrar escena superpuesta actual',
-  'scene.restart': 'Reiniciar escena actual',
-  'scene.nextLevel': 'Pasar al siguiente nivel',
-  'scene.pause': 'Pausar / reanudar juego (scene.pause)',
-  'checkpoint.save': 'Guardar checkpoint',
-  'prefab.spawn': 'Generar instancia de Prefab',
-  'camera.shake': 'Sacudir cámara',
-  'particles.burst': 'Emitir ráfaga de partículas',
-  'particles.emit': 'Emitir partículas por preset',
-  'storage.save': 'Guardar variable persistente',
-  'storage.load': 'Cargar variable persistente',
-  'leaderboard.submit': 'Enviar puntuación al Ranking',
-  'event.emit': 'Emitir evento personalizado',
-  'script.call': 'Ejecutar función de Script JS (script.call)',
-  'ui.openInterface': 'Abrir Interfaz HTML/CSS/JS',
-  'ui.closeInterface': 'Cerrar Interfaz HTML/CSS/JS',
-  'ui.toggleInterface': 'Alternar Interfaz HTML/CSS/JS',
-  'camera.switch': 'Cambiar Cámara Inteligente 3D',
-  'anim3d.setState': 'Cambiar estado Animación 3D',
-  'vfx.emit': 'Emitir ráfaga VFX 3D/GPU',
-  'ai.chase': 'IA 3D: Perseguir objetivo',
-  'ai.moveTo': 'IA 3D: Mover a coordenada',
-  'ai.stop': 'IA 3D: Detener agente',
-  'dialogue.start': 'Iniciar diálogo ramificado (dialogue.start)',
-  'i18n.setLocale': 'Cambiar idioma activo (i18n.setLocale)',
-  'vehicle.enterExit': 'Entrar / Salir de Vehículo (Tecla E)',
-  wait: 'Esperar N segundos (Wait)',
-};
+function CategoryIcon({ cat, className = 'h-3.5 w-3.5' }: { cat: MechanicCategoryId; className?: string }) {
+  switch (cat) {
+    case 'flow':
+      return <GitBranch className={className} />;
+    case 'scene':
+      return <Clock className={className} />;
+    case 'objects':
+      return <Box className={className} />;
+    case 'movement':
+      return <Move className={className} />;
+    case 'combat':
+      return <Swords className={className} />;
+    case 'input':
+      return <Gamepad2 className={className} />;
+    case 'variables':
+      return <Database className={className} />;
+    case 'camera':
+      return <Camera className={className} />;
+    case 'audio':
+      return <Volume2 className={className} />;
+    case 'ui':
+      return <MessageSquare className={className} />;
+    case 'inventory':
+      return <Backpack className={className} />;
+    case 'platform':
+      return <Globe className={className} />;
+  }
+}
 
-const CONDITION_LABELS: Record<ConditionType, string> = {
-  'variable.compare': 'Comparar variable',
-  'variable.objectCompare': 'Comparar dos variables',
-  boolean: 'Variable booleana verdadera',
-  'object.visible': 'Objeto está visible',
-  'object.grounded': 'Objeto toca el suelo',
-  'object.exists': 'Objeto existe activo',
-  'object.property': 'Propiedad de objeto (x, y, rot, escala...)',
-  'object.hasTag': 'Objeto tiene etiqueta (tag)',
-  'object.animating': 'Objeto está animando sprite',
-  'object.flipped': 'Sprite volteado horizontalmente',
-  'health.compare': 'Comparar salud de objeto',
-  'state.is': 'Estado de objeto es igual a...',
-  'input.held': 'Tecla mantenida pulsada',
-  'distance.less': 'Distancia entre objetos menor que...',
-  'distance.greater': 'Distancia entre objetos mayor que...',
-  'random.chance': 'Probabilidad aleatoria (% 0-100)',
-};
+type PickerTarget =
+  | { kind: 'trigger'; mechId: string }
+  | { kind: 'condition'; apply: (type: ConditionType) => void }
+  | { kind: 'action'; apply: (type: ActionType) => void };
+
+function defaultConditionParams(type: ConditionType, objects: GameObjectData[]): Partial<ConditionDefinition> {
+  const def = CONDITION_DEFS[type];
+  const patch: Record<string, unknown> = {};
+  for (const f of def?.params ?? []) {
+    if (f.defaultValue !== undefined) {
+      patch[f.key] = f.defaultValue;
+    } else if (f.kind === 'object' && f.key === 'target' && objects[0]) {
+      patch[f.key] = objects[0].id;
+    }
+  }
+  return patch as Partial<ConditionDefinition>;
+}
+
+function defaultActionParams(type: ActionType): Record<string, unknown> {
+  const def = ACTION_DEFS[type];
+  const out: Record<string, unknown> = {};
+  for (const f of def?.params ?? []) {
+    if (f.defaultValue !== undefined) {
+      out[f.key] = f.defaultValue;
+    }
+  }
+  if (type === 'audio.beep' && !out.preset) {
+    out.preset = 'coin';
+    out.channel = 'sfx';
+  }
+  return out;
+}
 
 export const MechanicsPanel: React.FC<MechanicsPanelProps> = ({
   mechanics,
@@ -167,6 +186,7 @@ export const MechanicsPanel: React.FC<MechanicsPanelProps> = ({
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(mechanics[0]?.id ?? null);
   const [viewMode, setViewMode] = useState<'rules' | 'wiring'>('rules');
+  const [ruleSearch, setRuleSearch] = useState('');
   const [wireSrcObjId, setWireSrcObjId] = useState<string>('');
   const [wireSrcBeh, setWireSrcBeh] = useState<string>('');
   const [wireSignal, setWireSignal] = useState<string>('onCollected');
@@ -174,6 +194,14 @@ export const MechanicsPanel: React.FC<MechanicsPanelProps> = ({
   const [wireTgtBeh, setWireTgtBeh] = useState<string>('');
   const [wireAction, setWireAction] = useState<string>('receiveItem');
   const [archId, setArchId] = useState<ArchetypeId>('collectible');
+
+  // Picker drawer state
+  const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null);
+  const [pickerQuery, setPickerQuery] = useState('');
+  const [pickerCat, setPickerCat] = useState<MechanicCategoryId | 'all'>('all');
+
+  // Optional sections toggle state
+  const [showLocalVars, setShowLocalVars] = useState(false);
 
   const stopEditableKeyLeak = (e: React.KeyboardEvent<HTMLElement>) => {
     const target = e.target as HTMLElement | null;
@@ -191,6 +219,51 @@ export const MechanicsPanel: React.FC<MechanicsPanelProps> = ({
   const audioAssets = assets.filter((a) => a.kind === 'audio');
   const activeMechanic =
     mechanics.find((m) => m.id === selectedId) ?? mechanics[0] ?? null;
+
+  const varDatalistId = 'nx-rule-vars-datalist';
+  const allVarNames = useMemo(() => {
+    const set = new Set<string>(variables.map((v) => v.name));
+    for (const lv of activeMechanic?.localVariables ?? []) {
+      if (lv.name) set.add(`$local.${lv.name}`);
+    }
+    return Array.from(set);
+  }, [variables, activeMechanic?.localVariables]);
+
+  const filteredMechanics = useMemo(() => {
+    const q = ruleSearch.trim().toLowerCase();
+    if (!q) return mechanics;
+    return mechanics.filter(
+      (m) =>
+        m.name.toLowerCase().includes(q) ||
+        m.trigger.event.toLowerCase().includes(q) ||
+        (TRIGGER_DEFS[m.trigger.event]?.label.toLowerCase().includes(q) ?? false) ||
+        (m.subroutineName?.toLowerCase().includes(q) ?? false)
+    );
+  }, [mechanics, ruleSearch]);
+
+  const groupedTriggers = useMemo(() => {
+    return CATEGORY_ORDER.map((cat) => ({
+      cat,
+      meta: MECHANIC_CATEGORIES[cat],
+      items: ALL_TRIGGERS.filter((t) => t.category === cat),
+    })).filter((g) => g.items.length > 0);
+  }, []);
+
+  const groupedConditions = useMemo(() => {
+    return CATEGORY_ORDER.map((cat) => ({
+      cat,
+      meta: MECHANIC_CATEGORIES[cat],
+      items: ALL_CONDITIONS.filter((c) => c.category === cat),
+    })).filter((g) => g.items.length > 0);
+  }, []);
+
+  const groupedActions = useMemo(() => {
+    return CATEGORY_ORDER.map((cat) => ({
+      cat,
+      meta: MECHANIC_CATEGORIES[cat],
+      items: ALL_ACTIONS.filter((a) => a.category === cat),
+    })).filter((g) => g.items.length > 0);
+  }, []);
 
   const updateMechanic = (id: string, updater: (m: GameMechanic) => GameMechanic) => {
     onChangeMechanics(mechanics.map((m) => (m.id === id ? updater(m) : m)));
@@ -244,15 +317,333 @@ export const MechanicsPanel: React.FC<MechanicsPanelProps> = ({
     setSelectedId(newRule.id);
   };
 
-  const moveAction = (mech: GameMechanic, idx: number, dir: -1 | 1) => {
-    const nextIdx = idx + dir;
-    if (nextIdx < 0 || nextIdx >= mech.actions.length) return;
-    const copy = [...mech.actions];
-    const [item] = copy.splice(idx, 1);
-    copy.splice(nextIdx, 0, item);
-    updateMechanic(mech.id, (m) => ({ ...m, actions: copy }));
+  const openPicker = (target: PickerTarget) => {
+    setPickerQuery('');
+    setPickerCat('all');
+    setPickerTarget(target);
   };
 
+  // Generic Schema Param Renderer
+  const renderSchemaField = (
+    field: SchemaParamField,
+    value: unknown,
+    onChange: (nextVal: unknown) => void,
+    options?: { ariaLabel?: string }
+  ) => {
+    const label = options?.ariaLabel ?? field.label;
+
+    if (field.kind === 'object' || field.kind === 'sourceObject') {
+      return (
+        <div key={field.key} className="min-w-0">
+          <label className="block text-[9.5px] text-zinc-400 mb-0.5 truncate">{field.label}</label>
+          <select
+            aria-label={label}
+            value={String(value ?? '')}
+            onChange={(e) => onChange(e.target.value || undefined)}
+            className="w-full min-w-0 rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-1 text-[11px] text-zinc-100"
+          >
+            <option value="">{field.kind === 'sourceObject' ? 'Cualquier jugador / actor' : 'Por defecto / contexto'}</option>
+            <option value="$self">$self (Emisor)</option>
+            <option value="$other">$other (Otro objeto)</option>
+            {objects.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      );
+    }
+
+    if (field.kind === 'variable') {
+      return (
+        <div key={field.key} className="min-w-0">
+          <label className="block text-[9.5px] text-zinc-400 mb-0.5 truncate">{field.label}</label>
+          <input
+            type="text"
+            list={varDatalistId}
+            aria-label={label}
+            placeholder={field.placeholder ?? 'puntos / $local.x'}
+            value={String(value ?? field.defaultValue ?? '')}
+            onChange={(e) => onChange(e.target.value)}
+            className="w-full min-w-0 rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
+          />
+        </div>
+      );
+    }
+
+    if (field.kind === 'key') {
+      return (
+        <div key={field.key} className="min-w-0">
+          <label className="block text-[9.5px] text-zinc-400 mb-0.5 truncate">{field.label}</label>
+          <KeyCaptureField
+            ariaLabel={label}
+            value={String(value ?? field.defaultValue ?? 'Space')}
+            onChange={(code) => onChange(code)}
+          />
+        </div>
+      );
+    }
+
+    if (field.kind === 'boolean') {
+      const boolVal = value === undefined ? Boolean(field.defaultValue ?? true) : Boolean(value);
+      return (
+        <label
+          key={field.key}
+          className="flex items-center gap-1.5 rounded border border-[#2a2a33] bg-[#18181d] px-2 py-1 text-[10.5px] text-zinc-200 cursor-pointer"
+        >
+          <input
+            type="checkbox"
+            checked={boolVal}
+            onChange={(e) => onChange(e.target.checked)}
+            className="accent-sky-500"
+          />
+          <span className="truncate">{field.label}</span>
+        </label>
+      );
+    }
+
+    if (field.kind === 'color') {
+      return (
+        <div key={field.key} className="min-w-0">
+          <label className="block text-[9.5px] text-zinc-400 mb-0.5 truncate">{field.label}</label>
+          <div className="flex items-center gap-1">
+            <input
+              type="color"
+              aria-label={label}
+              value={String(value ?? field.defaultValue ?? '#ffffff').startsWith('#') ? String(value ?? field.defaultValue ?? '#ffffff') : '#ffffff'}
+              onChange={(e) => onChange(e.target.value)}
+              className="h-6 w-8 shrink-0 cursor-pointer rounded border border-[#32323c] bg-[#141416] p-0.5"
+            />
+            <input
+              type="text"
+              value={String(value ?? field.defaultValue ?? '#ffffff')}
+              onChange={(e) => onChange(e.target.value)}
+              className="min-w-0 flex-1 rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-100"
+            />
+          </div>
+        </div>
+      );
+    }
+
+    if (field.kind === 'operator') {
+      return (
+        <div key={field.key} className="min-w-0">
+          <label className="block text-[9.5px] text-zinc-400 mb-0.5 truncate">{field.label}</label>
+          <select
+            aria-label={label}
+            value={String(value ?? field.defaultValue ?? '==')}
+            onChange={(e) => onChange(e.target.value)}
+            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
+          >
+            <option value="==">==</option>
+            <option value="!=">!=</option>
+            <option value=">">&gt;</option>
+            <option value=">=">&gt;=</option>
+            <option value="<">&lt;</option>
+            <option value="<=">&lt;=</option>
+          </select>
+        </div>
+      );
+    }
+
+    if (field.kind === 'select') {
+      return (
+        <div key={field.key} className="min-w-0">
+          <label className="block text-[9.5px] text-zinc-400 mb-0.5 truncate">{field.label}</label>
+          <select
+            aria-label={label}
+            value={String(value ?? field.defaultValue ?? field.options?.[0]?.value ?? '')}
+            onChange={(e) => onChange(e.target.value)}
+            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
+          >
+            {(field.options ?? []).map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      );
+    }
+
+    if (field.kind === 'scene') {
+      return (
+        <div key={field.key} className="min-w-0">
+          <label className="block text-[9.5px] text-zinc-400 mb-0.5 truncate">{field.label}</label>
+          <select
+            aria-label={label}
+            value={String(value ?? '')}
+            onChange={(e) => onChange(e.target.value)}
+            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-1 text-[11px] text-zinc-100"
+          >
+            <option value="">Seleccionar escena...</option>
+            {scenes.map((sc) => (
+              <option key={sc.id} value={sc.id}>
+                {sc.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      );
+    }
+
+    if (field.kind === 'audio') {
+      return (
+        <div key={field.key} className="min-w-0">
+          <label className="block text-[9.5px] text-zinc-400 mb-0.5 truncate">{field.label}</label>
+          <select
+            aria-label={label}
+            value={String(value ?? '')}
+            onChange={(e) => onChange(e.target.value)}
+            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-1 text-[11px] text-zinc-100"
+          >
+            <option value="">Seleccionar archivo de audio...</option>
+            {audioAssets.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name} ({a.format.toUpperCase()})
+              </option>
+            ))}
+          </select>
+        </div>
+      );
+    }
+
+    if (field.kind === 'prefab') {
+      return (
+        <div key={field.key} className="min-w-0">
+          <label className="block text-[9.5px] text-zinc-400 mb-0.5 truncate">{field.label}</label>
+          <select
+            aria-label={label}
+            value={String(value ?? '')}
+            onChange={(e) => onChange(e.target.value)}
+            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
+          >
+            <option value="">Prefab...</option>
+            {prefabs.map((pf) => (
+              <option key={pf.id} value={pf.id}>
+                {pf.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      );
+    }
+
+    if (field.kind === 'script') {
+      return (
+        <div key={field.key} className="min-w-0">
+          <label className="block text-[9.5px] text-zinc-400 mb-0.5 truncate">{field.label}</label>
+          <select
+            aria-label={label}
+            value={String(value ?? '')}
+            onChange={(e) => onChange(e.target.value)}
+            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
+          >
+            <option value="">Script...</option>
+            {scripts
+              .filter((s) => s.kind === 'script')
+              .map((sc) => (
+                <option key={sc.id} value={sc.id}>
+                  {sc.name}
+                </option>
+              ))}
+          </select>
+        </div>
+      );
+    }
+
+    if (field.kind === 'layer') {
+      return (
+        <div key={field.key} className="min-w-0">
+          <label className="block text-[9.5px] text-zinc-400 mb-0.5 truncate">{field.label}</label>
+          <select
+            aria-label={label}
+            value={String(value ?? '')}
+            onChange={(e) => onChange(e.target.value)}
+            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
+          >
+            <option value="">Cualquier capa</option>
+            {COLLISION_LAYERS.map((l) => (
+              <option key={l} value={l}>
+                {l}
+              </option>
+            ))}
+          </select>
+        </div>
+      );
+    }
+
+    if (field.kind === 'preset') {
+      return (
+        <div key={field.key} className="min-w-0">
+          <label className="block text-[9.5px] text-zinc-400 mb-0.5 truncate">{field.label}</label>
+          <select
+            aria-label={label}
+            value={String(value ?? 'coin')}
+            onChange={(e) => onChange(e.target.value)}
+            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-1 text-[11px] text-zinc-100"
+          >
+            {SYNTH_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      );
+    }
+
+    if (field.kind === 'number') {
+      const strVal = value !== undefined && typeof value === 'string' ? value : null;
+      const isExpr = strVal !== null && (strVal.includes('$') || strVal.includes('{') || Number.isNaN(Number(strVal)));
+      if (isExpr) {
+        return (
+          <div key={field.key} className="min-w-0">
+            <label className="block text-[9.5px] text-zinc-400 mb-0.5 truncate">{field.label} (expr)</label>
+            <input
+              type="text"
+              aria-label={label}
+              value={strVal ?? ''}
+              onChange={(e) => onChange(e.target.value)}
+              className="w-full min-w-0 rounded border border-indigo-500/40 bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-indigo-200"
+            />
+          </div>
+        );
+      }
+      return (
+        <div key={field.key} className="min-w-0">
+          <label className="block text-[9.5px] text-zinc-400 mb-0.5 truncate">{field.label}</label>
+          <NumericInput
+            ariaLabel={label}
+            step={field.step ?? 1}
+            min={field.min}
+            max={field.max}
+            value={Number(value ?? field.defaultValue ?? 0)}
+            onChange={(num) => onChange(num)}
+            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
+          />
+        </div>
+      );
+    }
+
+    // string fallback
+    return (
+      <div key={field.key} className="min-w-0">
+        <label className="block text-[9.5px] text-zinc-400 mb-0.5 truncate">{field.label}</label>
+        <input
+          type="text"
+          aria-label={label}
+          placeholder={field.placeholder ?? field.label}
+          value={value !== undefined ? String(value) : String(field.defaultValue ?? '')}
+          onChange={(e) => onChange(e.target.value)}
+          className="w-full min-w-0 rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
+        />
+      </div>
+    );
+  };
+
+  // Trigger Parameters Renderer
   const renderTriggerInputs = (mech: GameMechanic) => {
     const ev = mech.trigger.event;
     if (
@@ -353,151 +744,666 @@ export const MechanicsPanel: React.FC<MechanicsPanelProps> = ({
       );
     }
 
-    if (ev === 'input.pressed' || ev === 'input.held' || ev === 'input.released') {
-      return (
-        <div>
-          <label className="block text-[10px] text-zinc-400 mb-0.5">
-            Tecla (Event.code universal)
-          </label>
-          <KeyCaptureField
-            ariaLabel="Tecla disparadora"
-            value={mech.trigger.key ?? 'Space'}
-            onChange={(code) =>
-              updateMechanic(mech.id, (m) => ({
-                ...m,
-                trigger: { ...m.trigger, key: code },
-              }))
-            }
-          />
-        </div>
-      );
-    }
+    const trigDef = TRIGGER_DEFS[ev];
+    if (!trigDef || trigDef.params.length === 0) return null;
 
-    if (ev === 'touch.swipe') {
-      return (
-        <div>
-          <label className="block text-[10px] text-zinc-400 mb-0.5">
-            Dirección de deslizamiento (Swipe)
-          </label>
-          <select
-            aria-label="Dirección de swipe"
-            value={mech.trigger.swipeDir ?? 'any'}
-            onChange={(e) =>
-              updateMechanic(mech.id, (m) => ({
-                ...m,
-                trigger: {
-                  ...m.trigger,
-                  swipeDir: e.target.value as GameMechanic['trigger']['swipeDir'],
-                },
-              }))
-            }
-            className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-xs text-zinc-100"
-          >
-            <option value="any">Cualquier dirección</option>
-            <option value="left">Izquierda</option>
-            <option value="right">Derecha</option>
-            <option value="up">Arriba</option>
-            <option value="down">Abajo</option>
-          </select>
-        </div>
-      );
-    }
+    return (
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+        {trigDef.params.map((field) => {
+          const val = (mech.trigger as unknown as Record<string, unknown>)[field.key];
+          return renderSchemaField(field, val, (nextVal) =>
+            updateMechanic(mech.id, (m) => ({
+              ...m,
+              trigger: {
+                ...m.trigger,
+                [field.key]: nextVal,
+              },
+            }))
+          );
+        })}
+      </div>
+    );
+  };
 
-    if (ev === 'ui.click' || ev === 'health.zero') {
-      return (
-        <div>
-          <label className="block text-[10px] text-zinc-400 mb-0.5">Objeto</label>
-          <select
-            aria-label="Objeto disparador"
-            value={mech.trigger.target ?? ''}
-            onChange={(e) =>
-              updateMechanic(mech.id, (m) => ({
-                ...m,
-                trigger: { ...m.trigger, target: e.target.value || undefined },
-              }))
-            }
-            className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-xs text-zinc-100"
+  // Single Condition Card Editor (works for flat list AND nested ConditionGroup AND flow.ifElse)
+  const renderConditionCard = (
+    cond: ConditionDefinition,
+    onPatch: (patch: Partial<ConditionDefinition>) => void,
+    onDelete?: () => void
+  ) => {
+    const def = CONDITION_DEFS[cond.type];
+    const catMeta = def ? MECHANIC_CATEGORIES[def.category] : MECHANIC_CATEGORIES.flow;
+
+    return (
+      <div
+        key={cond.id}
+        className="rounded border border-[#312d24] bg-[#141416] p-1.5 space-y-1.5"
+      >
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            title="Invertir condición (NO)"
+            onClick={() => onPatch({ negated: !cond.negated })}
+            className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9.5px] font-bold border ${
+              cond.negated
+                ? 'border-rose-500/60 bg-rose-500/20 text-rose-300'
+                : 'border-[#32323c] bg-[#1a1a1e] text-zinc-500 hover:text-zinc-200'
+            }`}
           >
-            <option value="">Seleccionar objeto...</option>
-            {objects.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.name}
-              </option>
+            {cond.negated ? 'NO' : 'SI'}
+          </button>
+
+          <select
+            aria-label="Tipo de condición"
+            value={cond.type}
+            onChange={(e) => {
+              const nextType = e.target.value as ConditionType;
+              onPatch({
+                type: nextType,
+                ...defaultConditionParams(nextType, objects),
+              });
+            }}
+            className="min-w-0 flex-1 rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-1 text-[11px] text-zinc-100"
+          >
+            {groupedConditions.map((grp) => (
+              <optgroup key={grp.cat} label={`— ${grp.meta.label} —`}>
+                {grp.items.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
-        </div>
-      );
-    }
 
-    if (ev === 'timer.elapsed') {
-      return (
-        <div>
-          <label className="block text-[10px] text-zinc-400 mb-0.5">
-            Intervalo (segundos)
-          </label>
-          <NumericInput
-            ariaLabel="Intervalo en segundos"
-            min={0.1}
-            step={0.1}
-            value={Number(mech.trigger.intervalSec ?? 1)}
-            onChange={(intervalSec) =>
-              updateMechanic(mech.id, (m) => ({
-                ...m,
-                trigger: { ...m.trigger, intervalSec },
-              }))
+          <button
+            type="button"
+            title="Buscar en catálogo de condiciones"
+            onClick={() =>
+              openPicker({
+                kind: 'condition',
+                apply: (nextType) =>
+                  onPatch({
+                    type: nextType,
+                    ...defaultConditionParams(nextType, objects),
+                  }),
+              })
             }
-            className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 font-mono text-xs text-zinc-100"
-          />
+            className="shrink-0 rounded border border-[#32323c] bg-[#1d1d24] p-1 text-zinc-300 hover:border-amber-500/50 hover:text-amber-300"
+          >
+            <Search className="h-3 w-3" />
+          </button>
+
+          {onDelete && (
+            <button
+              type="button"
+              aria-label="Eliminar condición"
+              onClick={onDelete}
+              className="rounded p-1 text-zinc-500 hover:text-red-400"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          )}
         </div>
-      );
-    }
 
-    if (ev === 'variable.changed' || ev === 'countdown.zero') {
-      return (
-        <input
-          type="text"
-          placeholder={
-            ev === 'countdown.zero'
-              ? 'Variable de cuenta atrás (ej. tiempo)'
-              : 'Nombre de variable (ej. puntos)'
-          }
-          value={mech.trigger.variable ?? ''}
-          onChange={(e) =>
-            updateMechanic(mech.id, (m) => ({
-              ...m,
-              trigger: { ...m.trigger, variable: e.target.value },
-            }))
-          }
-          className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-xs text-zinc-100"
-        />
-      );
-    }
+        <div className="flex items-center gap-1.5">
+          <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[9px] ${catMeta.badgeClass}`}>
+            <CategoryIcon cat={catMeta.id} className="h-2.5 w-2.5" />
+            <span>{catMeta.label}</span>
+          </span>
+        </div>
 
-    if (ev === 'custom.event') {
-      return (
-        <input
-          type="text"
-          placeholder="Nombre del evento (ej. puerta_abierta)"
-          value={mech.trigger.eventName ?? ''}
-          onChange={(e) =>
-            updateMechanic(mech.id, (m) => ({
-              ...m,
-              trigger: { ...m.trigger, eventName: e.target.value },
-            }))
-          }
-          className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-xs text-zinc-100"
-        />
-      );
-    }
+        {/* Specialized condition editors for quick ergonomics */}
+        {cond.type === 'variable.compare' || cond.type === 'health.compare' ? (
+          <div className="grid grid-cols-3 gap-1">
+            {cond.type === 'variable.compare' ? (
+              <input
+                type="text"
+                list={varDatalistId}
+                placeholder="variable / $local.x"
+                value={cond.variable ?? ''}
+                onChange={(e) => onPatch({ variable: e.target.value })}
+                className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
+              />
+            ) : (
+              <select
+                value={cond.target ?? ''}
+                onChange={(e) => onPatch({ target: e.target.value })}
+                className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
+              >
+                <option value="">Objeto...</option>
+                <option value="$self">$self</option>
+                {objects.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <select
+              value={cond.operator ?? '>='}
+              onChange={(e) =>
+                onPatch({ operator: e.target.value as ConditionDefinition['operator'] })
+              }
+              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 font-mono text-[11px] text-zinc-100"
+            >
+              <option value="==">==</option>
+              <option value="!=">!=</option>
+              <option value=">">&gt;</option>
+              <option value=">=">&gt;=</option>
+              <option value="<">&lt;</option>
+              <option value="<=">&lt;=</option>
+            </select>
+            <input
+              type="text"
+              placeholder="valor o expresión"
+              value={String(cond.value ?? 0)}
+              onChange={(e) => onPatch({ value: e.target.value })}
+              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
+            />
+          </div>
+        ) : cond.type === 'object.flipped' ? (
+          <div className="grid grid-cols-2 gap-1">
+            <select
+              value={cond.target ?? ''}
+              onChange={(e) => onPatch({ target: e.target.value })}
+              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
+            >
+              <option value="">Objeto...</option>
+              {objects.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={cond.value === false ? 'false' : 'true'}
+              onChange={(e) => onPatch({ value: e.target.value === 'true' })}
+              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
+            >
+              <option value="true">Mirando izquierda (FlipX)</option>
+              <option value="false">Normal (Derecha)</option>
+            </select>
+          </div>
+        ) : def && def.params.length > 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+            {def.params.map((field) =>
+              renderSchemaField(
+                field,
+                (cond as unknown as Record<string, unknown>)[field.key],
+                (nextVal) => onPatch({ [field.key]: nextVal } as Partial<ConditionDefinition>)
+              )
+            )}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
 
-    return null;
+  // Recursive Nested ConditionGroup Editor (AND / OR / NOT)
+  const renderConditionGroupEditor = (
+    group: ConditionGroup,
+    onChangeGroup: (next: ConditionGroup) => void,
+    depth = 0
+  ): React.ReactNode => {
+    const combinator = group.combinator;
+    const borderTint =
+      depth % 2 === 0
+        ? 'border-amber-500/35 bg-[#191713]'
+        : 'border-violet-500/35 bg-[#171520]';
+
+    return (
+      <div
+        key={group.id}
+        className={`rounded border p-2 space-y-1.5 ${borderTint}`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <div className="flex items-center gap-1">
+            <select
+              aria-label={depth === 0 ? 'Lógica de condiciones' : 'Combinador de subgrupo'}
+              value={combinator}
+              onChange={(e) =>
+                onChangeGroup({ ...group, combinator: e.target.value as ConditionCombinator })
+              }
+              className="rounded border border-[#32323c] bg-[#141416] px-1.5 py-0.5 text-[10px] font-semibold text-amber-200"
+            >
+              <option value="all">Todas (Y / AND)</option>
+              <option value="any">Cualquiera (O / OR)</option>
+              <option value="none">Ninguna (NO / NOT)</option>
+            </select>
+            <label className="inline-flex items-center gap-1 rounded border border-[#32323c] bg-[#141416] px-1.5 py-0.5 text-[10px] text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(group.negated)}
+                onChange={(e) => onChangeGroup({ ...group, negated: e.target.checked })}
+                className="accent-rose-500"
+              />
+              <span>Negar grupo (NO)</span>
+            </label>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() =>
+                onChangeGroup({
+                  ...group,
+                  conditions: [
+                    ...group.conditions,
+                    {
+                      id: createId('cond'),
+                      type: 'variable.compare',
+                      variable: variables[0]?.name ?? 'puntos',
+                      operator: '>=',
+                      value: 1,
+                    },
+                  ],
+                })
+              }
+              className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-amber-500/25"
+            >
+              + Condición
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeGroup({
+                  ...group,
+                  groups: [
+                    ...(group.groups ?? []),
+                    {
+                      id: createId('cgrp'),
+                      combinator: combinator === 'all' ? 'any' : 'all',
+                      conditions: [],
+                      groups: [],
+                    },
+                  ],
+                })
+              }
+              className="rounded border border-violet-500/40 bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300 hover:bg-violet-500/25"
+            >
+              + Subgrupo Y/O/NO
+            </button>
+          </div>
+        </div>
+
+        {group.conditions.map((cond) =>
+          renderConditionCard(
+            cond,
+            (patch) =>
+              onChangeGroup({
+                ...group,
+                conditions: group.conditions.map((c) =>
+                  c.id === cond.id ? { ...c, ...patch } : c
+                ),
+              }),
+            () =>
+              onChangeGroup({
+                ...group,
+                conditions: group.conditions.filter((c) => c.id !== cond.id),
+              })
+          )
+        )}
+
+        {(group.groups ?? []).map((sub) => (
+          <div key={sub.id} className="relative pl-2 border-l-2 border-violet-500/40">
+            <div className="flex justify-end mb-0.5">
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeGroup({
+                    ...group,
+                    groups: (group.groups ?? []).filter((g) => g.id !== sub.id),
+                  })
+                }
+                className="text-[9.5px] text-zinc-500 hover:text-red-400"
+              >
+                Eliminar subgrupo
+              </button>
+            </div>
+            {renderConditionGroupEditor(
+              sub,
+              (nextSub) =>
+                onChangeGroup({
+                  ...group,
+                  groups: (group.groups ?? []).map((g) => (g.id === sub.id ? nextSub : g)),
+                }),
+              depth + 1
+            )}
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  // Recursive Action List Editor (supports top-level, ELSE, ELSE IF, and flow.* nested children/elseChildren!)
+  const renderActionListEditor = (
+    list: ActionDefinition[],
+    onChangeList: (next: ActionDefinition[]) => void,
+    depth = 0
+  ): React.ReactNode => {
+    const moveItem = (idx: number, dir: -1 | 1) => {
+      const nextIdx = idx + dir;
+      if (nextIdx < 0 || nextIdx >= list.length) return;
+      const copy = [...list];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, item);
+      onChangeList(copy);
+    };
+
+    const updateAction = (actId: string, updater: (a: ActionDefinition) => ActionDefinition) => {
+      onChangeList(list.map((a) => (a.id === actId ? updater(a) : a)));
+    };
+
+    return (
+      <div className="space-y-1.5">
+        {list.map((act, idx) => {
+          const def = ACTION_DEFS[act.type];
+          const catMeta = def ? MECHANIC_CATEGORIES[def.category] : MECHANIC_CATEGORIES.flow;
+          const patchParams = (patch: Record<string, unknown>) =>
+            updateAction(act.id, (a) => ({
+              ...a,
+              parameters: { ...a.parameters, ...patch },
+            }));
+
+          return (
+            <div
+              key={act.id}
+              className={`rounded border p-1.5 space-y-1.5 ${
+                depth === 0 ? 'border-[#24322b] bg-[#141416]' : 'border-emerald-700/35 bg-[#121716]'
+              }`}
+            >
+              <div className="flex items-center gap-1">
+                <span className="font-mono text-[10px] text-zinc-500">#{idx + 1}</span>
+                <select
+                  aria-label={depth === 0 ? 'Tipo de acción' : 'Tipo de subacción'}
+                  value={act.type}
+                  onChange={(e) => {
+                    const nextType = e.target.value as ActionType;
+                    updateAction(act.id, (a) => ({
+                      ...a,
+                      type: nextType,
+                      parameters: defaultActionParams(nextType),
+                    }));
+                  }}
+                  className="min-w-0 flex-1 rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-1 text-[11px] text-zinc-100"
+                >
+                  {groupedActions.map((grp) => (
+                    <optgroup key={grp.cat} label={`— ${grp.meta.label} —`}>
+                      {grp.items.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  title="Buscar en catálogo de acciones"
+                  onClick={() =>
+                    openPicker({
+                      kind: 'action',
+                      apply: (nextType) =>
+                        updateAction(act.id, (a) => ({
+                          ...a,
+                          type: nextType,
+                          parameters: defaultActionParams(nextType),
+                        })),
+                    })
+                  }
+                  className="shrink-0 rounded border border-[#32323c] bg-[#1d1d24] p-1 text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-300"
+                >
+                  <Search className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  disabled={idx === 0}
+                  onClick={() => moveItem(idx, -1)}
+                  aria-label="Subir acción"
+                  className="rounded p-0.5 text-zinc-400 hover:text-zinc-100 disabled:opacity-30"
+                >
+                  <ArrowUp className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  disabled={idx === list.length - 1}
+                  onClick={() => moveItem(idx, 1)}
+                  aria-label="Bajar acción"
+                  className="rounded p-0.5 text-zinc-400 hover:text-zinc-100 disabled:opacity-30"
+                >
+                  <ArrowDown className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeList(list.filter((a) => a.id !== act.id))}
+                  aria-label="Eliminar acción"
+                  className="rounded p-0.5 text-zinc-500 hover:text-red-400"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-1.5">
+                <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[9px] ${catMeta.badgeClass}`}>
+                  <CategoryIcon cat={catMeta.id} className="h-2.5 w-2.5" />
+                  <span>{catMeta.label}</span>
+                </span>
+                <span className="font-mono text-[9px] text-zinc-500 truncate">{act.type}</span>
+              </div>
+
+              {/* Specialized high-touch editors + Schema fallback for all 169 actions */}
+              {act.type === 'component.toggle' ? (
+                <div className="grid grid-cols-3 gap-1">
+                  <select
+                    value={String(act.parameters.target ?? '')}
+                    onChange={(e) => patchParams({ target: e.target.value })}
+                    className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
+                  >
+                    <option value="">Objeto...</option>
+                    {objects.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={String(act.parameters.componentType ?? '')}
+                    onChange={(e) => patchParams({ componentType: e.target.value })}
+                    className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
+                  >
+                    <option value="">Comportamiento...</option>
+                    {BEHAVIOR_DEFINITIONS.map((b) => (
+                      <option key={b.type} value={b.type}>
+                        {b.label}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={String(act.parameters.enabled ?? 'toggle')}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      patchParams({
+                        enabled: v === 'true' ? true : v === 'false' ? false : 'toggle',
+                      });
+                    }}
+                    className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
+                  >
+                    <option value="toggle">Alternar</option>
+                    <option value="true">Activar</option>
+                    <option value="false">Desactivar</option>
+                  </select>
+                </div>
+              ) : act.type === 'rule.call' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                  <div className="min-w-0">
+                    <label className="block text-[9.5px] text-zinc-400 mb-0.5">Subrutina</label>
+                    <input
+                      type="text"
+                      list="nx-subroutine-names"
+                      placeholder="Nombre subrutina"
+                      value={String(act.parameters.ruleName ?? '')}
+                      onChange={(e) => patchParams({ ruleName: e.target.value })}
+                      className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[9.5px] text-zinc-400 mb-0.5">Parámetros (k=v, k2=v2)</label>
+                    <input
+                      type="text"
+                      placeholder="cantidad=10, radio=50"
+                      value={String(act.parameters.params ?? '')}
+                      onChange={(e) => patchParams({ params: e.target.value })}
+                      className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
+                    />
+                  </div>
+                </div>
+              ) : (act.type === 'ui.openInterface' ||
+                act.type === 'ui.closeInterface' ||
+                act.type === 'ui.toggleInterface') ? (
+                <select
+                  aria-label="Interfaz widget destino"
+                  value={String(act.parameters.target ?? '')}
+                  onChange={(e) => patchParams({ target: e.target.value })}
+                  className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-1 text-[11px] text-zinc-100"
+                >
+                  <option value="">Seleccionar interfaz (ui_widget)...</option>
+                  {objects
+                    .filter((o) => o.type === 'ui_widget')
+                    .map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.name}
+                      </option>
+                    ))}
+                </select>
+              ) : def && def.params.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {def.params.map((field) =>
+                    renderSchemaField(field, act.parameters[field.key], (nextVal) =>
+                      patchParams({ [field.key]: nextVal })
+                    )
+                  )}
+                </div>
+              ) : null}
+
+              {/* Condition inside flow.ifElse / flow.loopWhile */}
+              {def?.hasCondition && (
+                <div className="rounded border border-amber-500/30 bg-[#171612] p-1.5 space-y-1">
+                  <div className="text-[9.5px] font-semibold uppercase text-amber-300">
+                    Condición del bloque:
+                  </div>
+                  {renderConditionCard(
+                    act.conditions?.[0] ?? {
+                      id: createId('cond'),
+                      type: 'variable.compare',
+                      variable: variables[0]?.name ?? 'puntos',
+                      operator: '>=',
+                      value: 1,
+                    },
+                    (patch) =>
+                      updateAction(act.id, (a) => {
+                        const prevCond = a.conditions?.[0] ?? {
+                          id: createId('cond'),
+                          type: 'variable.compare' as ConditionType,
+                          variable: variables[0]?.name ?? 'puntos',
+                          operator: '>=' as const,
+                          value: 1,
+                        };
+                        return {
+                          ...a,
+                          conditions: [{ ...prevCond, ...patch }],
+                        };
+                      })
+                  )}
+                </div>
+              )}
+
+              {/* Nested children for flow.* container actions */}
+              {def?.hasChildren && (
+                <div className="pl-2 border-l-2 border-emerald-500/40 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[9.5px] font-semibold text-emerald-300">
+                      {act.type === 'flow.ifElse' ? 'Si se cumple (Rama Sí):' : 'Subacciones dentro del bloque:'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateAction(act.id, (a) => ({
+                          ...a,
+                          children: [
+                            ...(a.children ?? []),
+                            {
+                              id: createId('act'),
+                              type: 'variable.add',
+                              parameters: { variable: variables[0]?.name ?? 'puntos', amount: 1 },
+                            },
+                          ],
+                        }))
+                      }
+                      className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
+                    >
+                      + Subacción
+                    </button>
+                  </div>
+                  {renderActionListEditor(
+                    act.children ?? [],
+                    (nextChildren) =>
+                      updateAction(act.id, (a) => ({ ...a, children: nextChildren })),
+                    depth + 1
+                  )}
+                </div>
+              )}
+
+              {/* Else children for flow.ifElse */}
+              {def?.hasElseChildren && (
+                <div className="pl-2 border-l-2 border-rose-500/40 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[9.5px] font-semibold text-rose-300">
+                      Si NO se cumple (En caso contrario):
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateAction(act.id, (a) => ({
+                          ...a,
+                          elseChildren: [
+                            ...(a.elseChildren ?? []),
+                            {
+                              id: createId('act'),
+                              type: 'audio.beep',
+                              parameters: { preset: 'hit', channel: 'sfx' },
+                            },
+                          ],
+                        }))
+                      }
+                      className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-rose-300 hover:bg-rose-500/25"
+                    >
+                      + Subacción ELSE
+                    </button>
+                  </div>
+                  {renderActionListEditor(
+                    act.elseChildren ?? [],
+                    (nextElse) =>
+                      updateAction(act.id, (a) => ({ ...a, elseChildren: nextElse })),
+                    depth + 1
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
   };
 
   const sceneWiringLinks = activeScene?.wiringLinks ?? [];
 
   if (viewMode === 'wiring') {
-    const srcObj = objects.find((o) => o.id === (wireSrcObjId || selectedObjectId || objects[0]?.id)) ?? objects[0];
-    const tgtObj = objects.find((o) => o.id === (wireTgtObjId || objects[1]?.id || objects[0]?.id)) ?? objects[0];
+    const srcObj =
+      objects.find((o) => o.id === (wireSrcObjId || selectedObjectId || objects[0]?.id)) ??
+      objects[0];
+    const tgtObj =
+      objects.find((o) => o.id === (wireTgtObjId || objects[1]?.id || objects[0]?.id)) ??
+      objects[0];
     const srcComp =
       srcObj?.components.find((c) => c.type === wireSrcBeh) ?? srcObj?.components[0];
     const tgtComp =
@@ -533,7 +1439,6 @@ export const MechanicsPanel: React.FC<MechanicsPanelProps> = ({
         </div>
 
         <div className="grid flex-1 min-h-0 grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[#2b2b33]">
-          {/* Objetos con comportamientos y origen */}
           <div className="overflow-y-auto p-2.5 space-y-2">
             <div className="text-[11px] font-semibold text-zinc-300">
               Objetos activos y comportamientos ({objects.length})
@@ -625,7 +1530,6 @@ export const MechanicsPanel: React.FC<MechanicsPanelProps> = ({
             })}
           </div>
 
-          {/* Creador y lista de Cables (WiringLinks) */}
           <div className="overflow-y-auto p-2.5 space-y-2.5">
             <div className="text-[11px] font-semibold text-zinc-300">
               Cables de señales en tiempo real (WiringLinks)
@@ -796,8 +1700,32 @@ export const MechanicsPanel: React.FC<MechanicsPanelProps> = ({
     );
   }
 
+  // Catalog picker filtered items
+  const pickerItems: Array<TriggerSchemaDef | ConditionSchemaDef | ActionSchemaDef> = (() => {
+    if (!pickerTarget) return [];
+    if (pickerTarget.kind === 'trigger') return searchMechanicDefs(ALL_TRIGGERS, pickerQuery, pickerCat);
+    if (pickerTarget.kind === 'condition') return searchMechanicDefs(ALL_CONDITIONS, pickerQuery, pickerCat);
+    return searchMechanicDefs(ALL_ACTIONS, pickerQuery, pickerCat);
+  })();
+
+  const subroutineNames = mechanics
+    .filter((m) => m.trigger.event === 'rule.subroutine' || m.subroutineName)
+    .map((m) => m.subroutineName || m.trigger.ruleName || m.name)
+    .filter(Boolean);
+
   return (
-    <div className="flex h-full min-h-0" onKeyDown={stopEditableKeyLeak}>
+    <div className="relative flex h-full min-h-0" onKeyDown={stopEditableKeyLeak}>
+      <datalist id={varDatalistId}>
+        {allVarNames.map((n) => (
+          <option key={n} value={n} />
+        ))}
+      </datalist>
+      <datalist id="nx-subroutine-names">
+        {subroutineNames.map((n) => (
+          <option key={n} value={n} />
+        ))}
+      </datalist>
+
       {/* Columna izquierda: lista de reglas */}
       <div className="flex w-72 shrink-0 flex-col border-r border-[#2b2b33] bg-[#16161a]">
         <div className="flex items-center justify-between gap-1 border-b border-[#2b2b33] px-2 py-1.5">
@@ -835,14 +1763,28 @@ export const MechanicsPanel: React.FC<MechanicsPanelProps> = ({
           </button>
         </div>
 
+        <div className="border-b border-[#24242c] px-2 py-1">
+          <div className="flex items-center gap-1.5 rounded border border-[#2c2c36] bg-[#111115] px-2 py-1">
+            <Search className="h-3 w-3 text-zinc-500" />
+            <input
+              type="text"
+              placeholder="Filtrar reglas..."
+              value={ruleSearch}
+              onChange={(e) => setRuleSearch(e.target.value)}
+              className="min-w-0 flex-1 bg-transparent text-[11px] text-zinc-200 placeholder-zinc-500 focus:outline-none"
+            />
+          </div>
+        </div>
+
         <div className="flex-1 overflow-y-auto p-1.5 space-y-1">
-          {mechanics.length === 0 ? (
+          {filteredMechanics.length === 0 ? (
             <p className="p-3 text-center text-[11px] text-zinc-500">
               No hay reglas estructuradas. Crea una regla CUANDO / SI / ENTONCES o usa el Asistente.
             </p>
           ) : (
-            mechanics.map((m) => {
+            filteredMechanics.map((m) => {
               const selected = activeMechanic?.id === m.id;
+              const trigDef = TRIGGER_DEFS[m.trigger.event];
               return (
                 <div
                   key={m.id}
@@ -857,9 +1799,16 @@ export const MechanicsPanel: React.FC<MechanicsPanelProps> = ({
                     onClick={() => setSelectedId(m.id)}
                     className="min-w-0 flex-1 text-left truncate"
                   >
-                    <div className="truncate font-medium">{m.name}</div>
+                    <div className="flex items-center gap-1 truncate font-medium">
+                      <span className="truncate">{m.name}</span>
+                      {m.trigger.event === 'rule.subroutine' && (
+                        <span className="shrink-0 rounded bg-amber-500/20 px-1 text-[9px] font-mono text-amber-300">
+                          fn
+                        </span>
+                      )}
+                    </div>
                     <div className="truncate font-mono text-[10px] text-zinc-400">
-                      {m.trigger.event} · {m.actions.length} acc.
+                      {trigDef?.label ?? m.trigger.event} · {m.actions.length} acc.
                     </div>
                   </button>
                   <button
@@ -895,7 +1844,7 @@ export const MechanicsPanel: React.FC<MechanicsPanelProps> = ({
         </div>
       </div>
 
-      {/* Columna derecha: editor estructurado CUANDO / SI / ENTONCES */}
+      {/* Columna derecha: editor estructurado CUANDO / SI / ENTONCES + SI NO, SI + EN CASO CONTRARIO */}
       <div className="flex-1 overflow-y-auto p-3">
         {!activeMechanic ? (
           <div className="flex h-full items-center justify-center text-xs text-zinc-500">
@@ -903,38 +1852,209 @@ export const MechanicsPanel: React.FC<MechanicsPanelProps> = ({
           </div>
         ) : (
           <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                aria-label="Nombre de la regla"
-                value={activeMechanic.name}
-                onChange={(e) =>
-                  updateMechanic(activeMechanic.id, (m) => ({ ...m, name: e.target.value }))
-                }
-                className="min-w-52 flex-1 rounded border border-[#32323c] bg-[#141416] px-2.5 py-1 text-xs font-semibold text-zinc-100 focus:border-blue-500 focus:outline-none"
-              />
-              <label className="flex items-center gap-1.5 text-xs text-zinc-300">
-                <span>Prioridad</span>
-                <NumericInput
-                  ariaLabel="Prioridad de regla"
-                  value={activeMechanic.priority}
-                  onChange={(priority) =>
+            {/* Header de la regla + modo de ejecución + variables locales */}
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  aria-label="Nombre de la regla"
+                  value={activeMechanic.name}
+                  onChange={(e) =>
+                    updateMechanic(activeMechanic.id, (m) => ({ ...m, name: e.target.value }))
+                  }
+                  className="min-w-44 flex-1 rounded border border-[#32323c] bg-[#141416] px-2.5 py-1 text-xs font-semibold text-zinc-100 focus:border-blue-500 focus:outline-none"
+                />
+                <label className="flex items-center gap-1 text-xs text-zinc-300">
+                  <span className="text-[11px] text-zinc-400">Prioridad</span>
+                  <NumericInput
+                    ariaLabel="Prioridad de regla"
+                    value={activeMechanic.priority}
+                    onChange={(priority) =>
+                      updateMechanic(activeMechanic.id, (m) => ({ ...m, priority }))
+                    }
+                    className="w-14 rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 font-mono text-xs text-zinc-100"
+                  />
+                </label>
+
+                <select
+                  aria-label="Modo de ejecución"
+                  value={activeMechanic.executionMode ?? 'always'}
+                  onChange={(e) =>
                     updateMechanic(activeMechanic.id, (m) => ({
                       ...m,
-                      priority,
+                      executionMode: e.target.value as MechanicExecutionMode,
                     }))
                   }
-                  className="w-16 rounded border border-[#32323c] bg-[#141416] px-2 py-1 font-mono text-xs text-zinc-100"
-                />
-              </label>
+                  className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-[11px] text-zinc-200"
+                >
+                  <option value="always">Siempre</option>
+                  <option value="once">Solo 1 vez</option>
+                  <option value="every_n">Cada N veces</option>
+                  <option value="cooldown">Con enfriamiento (Cooldown)</option>
+                </select>
+
+                {activeMechanic.executionMode === 'every_n' && (
+                  <NumericInput
+                    ariaLabel="Cada cuántas veces"
+                    min={1}
+                    value={Number(activeMechanic.everyNTimes ?? 2)}
+                    onChange={(everyNTimes) =>
+                      updateMechanic(activeMechanic.id, (m) => ({ ...m, everyNTimes }))
+                    }
+                    className="w-14 rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 font-mono text-xs text-zinc-100"
+                    title="Cada N veces"
+                  />
+                )}
+
+                {activeMechanic.executionMode === 'cooldown' && (
+                  <NumericInput
+                    ariaLabel="Segundos de cooldown"
+                    min={0.05}
+                    step={0.1}
+                    value={Number(activeMechanic.cooldownSec ?? 1)}
+                    onChange={(cooldownSec) =>
+                      updateMechanic(activeMechanic.id, (m) => ({ ...m, cooldownSec }))
+                    }
+                    className="w-16 rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 font-mono text-xs text-zinc-100"
+                    title="Cooldown (s)"
+                  />
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowLocalVars((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[10.5px] font-medium ${
+                    showLocalVars || (activeMechanic.localVariables?.length ?? 0) > 0
+                      ? 'border-indigo-500/40 bg-indigo-500/15 text-indigo-200'
+                      : 'border-[#32323c] bg-[#141416] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {showLocalVars ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                  <span>Locales ({activeMechanic.localVariables?.length ?? 0})</span>
+                </button>
+              </div>
+
+              {/* Resumen legible natural */}
+              <div className="flex items-center gap-1.5 rounded border border-[#272734] bg-[#121218] px-2.5 py-1 text-[10.5px] text-zinc-300">
+                <Sparkles className="h-3 w-3 shrink-0 text-sky-400" />
+                <span className="truncate font-mono">
+                  {formatRuleNaturalSentence(activeMechanic, objects)}
+                </span>
+              </div>
+
+              {/* Variables locales por regla ($local.*) */}
+              {showLocalVars && (
+                <div className="rounded border border-indigo-500/30 bg-[#14141f] p-2 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10.5px] font-semibold text-indigo-200">
+                      Variables locales de esta regla (accesibles como <code className="font-mono">$local.nombre</code>)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextLv: RuleLocalVariableDef = {
+                          id: createId('lvar'),
+                          name: `temp_${(activeMechanic.localVariables?.length ?? 0) + 1}`,
+                          type: 'number',
+                          initialValue: 0,
+                        };
+                        updateMechanic(activeMechanic.id, (m) => ({
+                          ...m,
+                          localVariables: [...(m.localVariables ?? []), nextLv],
+                        }));
+                      }}
+                      className="rounded border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200 hover:bg-indigo-500/25"
+                    >
+                      + Local
+                    </button>
+                  </div>
+                  {(activeMechanic.localVariables ?? []).map((lv, lIdx) => (
+                    <div key={`${lv.name}-${lIdx}`} className="grid grid-cols-4 gap-1 items-center">
+                      <input
+                        type="text"
+                        placeholder="nombre"
+                        value={lv.name}
+                        onChange={(e) =>
+                          updateMechanic(activeMechanic.id, (m) => ({
+                            ...m,
+                            localVariables: (m.localVariables ?? []).map((x, i) =>
+                              i === lIdx ? { ...x, name: e.target.value } : x
+                            ),
+                          }))
+                        }
+                        className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
+                      />
+                      <select
+                        value={lv.type}
+                        onChange={(e) =>
+                          updateMechanic(activeMechanic.id, (m) => ({
+                            ...m,
+                            localVariables: (m.localVariables ?? []).map((x, i) =>
+                              i === lIdx
+                                ? { ...x, type: e.target.value as RuleLocalVariableDef['type'] }
+                                : x
+                            ),
+                          }))
+                        }
+                        className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
+                      >
+                        <option value="number">Número</option>
+                        <option value="boolean">Booleano</option>
+                        <option value="string">Texto</option>
+                        <option value="list">Lista</option>
+                        <option value="table">Tabla</option>
+                        <option value="vector">Vector</option>
+                        <option value="color">Color</option>
+                      </select>
+                      <input
+                        type="text"
+                        placeholder="Valor inicial"
+                        value={String(lv.initialValue ?? '')}
+                        onChange={(e) =>
+                          updateMechanic(activeMechanic.id, (m) => ({
+                            ...m,
+                            localVariables: (m.localVariables ?? []).map((x, i) =>
+                              i === lIdx ? { ...x, initialValue: e.target.value } : x
+                            ),
+                          }))
+                        }
+                        className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateMechanic(activeMechanic.id, (m) => ({
+                            ...m,
+                            localVariables: (m.localVariables ?? []).filter((_, i) => i !== lIdx),
+                          }))
+                        }
+                        className="justify-self-end rounded p-1 text-zinc-500 hover:text-red-400"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
+            {/* Grid Principal: CUANDO | SI | ENTONCES */}
             <div className="grid grid-cols-1 gap-3 2xl:grid-cols-3">
-              {/* CUANDO */}
+              {/* 1. CUANDO */}
               <div className="min-w-0 rounded border border-sky-500/30 bg-[#15171e] p-2.5 space-y-2">
-                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-sky-400">
-                  <Zap className="h-3.5 w-3.5 shrink-0" />
-                  <span>1. CUANDO (Disparador)</span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-sky-400">
+                    <Zap className="h-3.5 w-3.5 shrink-0" />
+                    <span>1. CUANDO (Disparador)</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openPicker({ kind: 'trigger', mechId: activeMechanic.id })}
+                    className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300 hover:bg-sky-500/25"
+                  >
+                    <Search className="h-2.5 w-2.5" />
+                    <span>Catálogo ({ALL_TRIGGERS.length})</span>
+                  </button>
                 </div>
 
                 <select
@@ -951,568 +2071,358 @@ export const MechanicsPanel: React.FC<MechanicsPanelProps> = ({
                   }
                   className="w-full min-w-0 rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-xs text-zinc-100"
                 >
-                  {(Object.keys(TRIGGER_LABELS) as MechanicTriggerEvent[]).map((ev) => (
-                    <option key={ev} value={ev}>
-                      {TRIGGER_LABELS[ev]}
-                    </option>
+                  {groupedTriggers.map((grp) => (
+                    <optgroup key={grp.cat} label={`— ${grp.meta.label} —`}>
+                      {grp.items.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.label} ({item.id})
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
 
                 {renderTriggerInputs(activeMechanic)}
               </div>
 
-              {/* SI SE CUMPLE */}
+              {/* 2. SI */}
               <div className="min-w-0 rounded border border-amber-500/30 bg-[#191713] p-2.5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <span className="text-[11px] font-bold uppercase tracking-wide text-amber-400">
-                    2. SI ({activeMechanic.conditions.length})
+                    2. SI ({activeMechanic.conditionGroup ? 'Árbol Y/O/NO' : activeMechanic.conditions.length})
                   </span>
                   <div className="flex flex-wrap items-center gap-1">
-                    <select
-                      aria-label="Lógica de condiciones"
-                      value={activeMechanic.conditionCombinator ?? 'all'}
-                      onChange={(e) =>
-                        updateMechanic(activeMechanic.id, (m) => ({
-                          ...m,
-                          conditionCombinator: e.target.value as ConditionCombinator,
-                        }))
-                      }
-                      className="rounded border border-[#32323c] bg-[#141416] px-1.5 py-0.5 text-[10px] text-amber-200"
-                    >
-                      <option value="all">Todas (AND)</option>
-                      <option value="any">Cualquiera (OR)</option>
-                      <option value="none">Ninguna (NOT)</option>
-                    </select>
+                    {!activeMechanic.conditionGroup && (
+                      <>
+                        <select
+                          aria-label="Lógica de condiciones"
+                          value={activeMechanic.conditionCombinator ?? 'all'}
+                          onChange={(e) =>
+                            updateMechanic(activeMechanic.id, (m) => ({
+                              ...m,
+                              conditionCombinator: e.target.value as ConditionCombinator,
+                            }))
+                          }
+                          className="rounded border border-[#32323c] bg-[#141416] px-1.5 py-0.5 text-[10px] text-amber-200"
+                        >
+                          <option value="all">Todas (AND)</option>
+                          <option value="any">Cualquiera (OR)</option>
+                          <option value="none">Ninguna (NOT)</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextCond: ConditionDefinition = {
+                              id: createId('cond'),
+                              type: 'object.visible',
+                              target: objects[0]?.id,
+                              value: true,
+                            };
+                            updateMechanic(activeMechanic.id, (m) => ({
+                              ...m,
+                              conditions: [...m.conditions, nextCond],
+                            }));
+                          }}
+                          className="shrink-0 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-amber-500/25"
+                        >
+                          + Condición
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
-                        const nextCond: ConditionDefinition = {
-                          id: createId('cond'),
-                          type: 'object.visible',
-                          target: objects[0]?.id,
-                          value: true,
-                        };
-                        updateMechanic(activeMechanic.id, (m) => ({
-                          ...m,
-                          conditions: [...m.conditions, nextCond],
-                        }));
+                        if (activeMechanic.conditionGroup) {
+                          const flat = activeMechanic.conditionGroup.conditions;
+                          updateMechanic(activeMechanic.id, (m) => ({
+                            ...m,
+                            conditionGroup: undefined,
+                            conditions: flat,
+                            conditionCombinator: m.conditionGroup?.combinator ?? 'all',
+                          }));
+                        } else {
+                          updateMechanic(activeMechanic.id, (m) => ({
+                            ...m,
+                            conditionGroup: {
+                              id: createId('cgrp'),
+                              combinator: m.conditionCombinator ?? 'all',
+                              conditions: [...m.conditions],
+                              groups: [],
+                            },
+                          }));
+                        }
                       }}
-                      className="shrink-0 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-amber-500/25"
+                      className="shrink-0 rounded border border-violet-500/40 bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300 hover:bg-violet-500/25"
                     >
-                      + Condición
+                      {activeMechanic.conditionGroup ? 'Modo Simple' : '+ Grupos Y/O/NO'}
                     </button>
                   </div>
                 </div>
 
-                {activeMechanic.conditions.length === 0 ? (
+                {activeMechanic.conditionGroup ? (
+                  renderConditionGroupEditor(activeMechanic.conditionGroup, (nextGrp) =>
+                    updateMechanic(activeMechanic.id, (m) => ({
+                      ...m,
+                      conditionGroup: nextGrp,
+                      conditions: nextGrp.conditions,
+                    }))
+                  )
+                ) : activeMechanic.conditions.length === 0 ? (
                   <p className="text-[11px] text-zinc-400">
                     Sin condiciones adicionales (se ejecuta siempre que ocurra el disparador).
                   </p>
                 ) : (
                   <div className="space-y-1.5">
-                    {activeMechanic.conditions.map((cond) => (
+                    {activeMechanic.conditions.map((cond) =>
+                      renderConditionCard(
+                        cond,
+                        (patch) =>
+                          updateMechanic(activeMechanic.id, (m) => ({
+                            ...m,
+                            conditions: m.conditions.map((c) =>
+                              c.id === cond.id ? { ...c, ...patch } : c
+                            ),
+                          })),
+                        () =>
+                          updateMechanic(activeMechanic.id, (m) => ({
+                            ...m,
+                            conditions: m.conditions.filter((c) => c.id !== cond.id),
+                          }))
+                      )
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 3. ENTONCES */}
+              <div className="min-w-0 rounded border border-emerald-500/30 bg-[#131917] p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-emerald-400">
+                    3. ENTONCES ({activeMechanic.actions.length})
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openPicker({
+                          kind: 'action',
+                          apply: (actionType) => {
+                            const nextAct: ActionDefinition = {
+                              id: createId('act'),
+                              type: actionType,
+                              parameters: defaultActionParams(actionType),
+                            };
+                            updateMechanic(activeMechanic.id, (m) => ({
+                              ...m,
+                              actions: [...m.actions, nextAct],
+                            }));
+                          },
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-[#18221e] px-1.5 py-0.5 text-[10px] text-emerald-300 hover:bg-emerald-500/20"
+                    >
+                      <Search className="h-2.5 w-2.5" />
+                      <span>Catálogo ({ALL_ACTIONS.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextAct: ActionDefinition = {
+                          id: createId('act'),
+                          type: 'audio.beep',
+                          parameters: { preset: 'coin', channel: 'sfx' },
+                        };
+                        updateMechanic(activeMechanic.id, (m) => ({
+                          ...m,
+                          actions: [...m.actions, nextAct],
+                        }));
+                      }}
+                      className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
+                    >
+                      + Acción
+                    </button>
+                  </div>
+                </div>
+
+                {renderActionListEditor(activeMechanic.actions, (nextActions) =>
+                  updateMechanic(activeMechanic.id, (m) => ({ ...m, actions: nextActions }))
+                )}
+              </div>
+            </div>
+
+            {/* 4. RAMAS SI NO, SI... (ELSE IF) y EN CASO CONTRARIO (ELSE) */}
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              {/* SI NO, SI... */}
+              <div className="rounded border border-indigo-500/30 bg-[#14141d] p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-indigo-300">
+                    4. SI NO, SI... ({activeMechanic.elseIfBranches?.length ?? 0})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextBranch: MechanicElseIfBranch = {
+                        id: createId('elif'),
+                        conditionCombinator: 'all',
+                        conditions: [
+                          {
+                            id: createId('cond'),
+                            type: 'variable.compare',
+                            variable: variables[0]?.name ?? 'puntos',
+                            operator: '>=',
+                            value: 10,
+                          },
+                        ],
+                        actions: [
+                          {
+                            id: createId('act'),
+                            type: 'audio.beep',
+                            parameters: { preset: 'powerup', channel: 'sfx' },
+                          },
+                        ],
+                      };
+                      updateMechanic(activeMechanic.id, (m) => ({
+                        ...m,
+                        elseIfBranches: [...(m.elseIfBranches ?? []), nextBranch],
+                      }));
+                    }}
+                    className="rounded border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200 hover:bg-indigo-500/25"
+                  >
+                    + Rama ELSE IF
+                  </button>
+                </div>
+
+                {(activeMechanic.elseIfBranches?.length ?? 0) === 0 ? (
+                  <p className="text-[10.5px] text-zinc-500">
+                    Opcional: si las condiciones principales fallan, prueba estas ramas en orden.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {(activeMechanic.elseIfBranches ?? []).map((branch, bIdx) => (
                       <div
-                        key={cond.id}
-                        className="rounded border border-[#312d24] bg-[#141416] p-1.5 space-y-1.5"
+                        key={branch.id}
+                        className="rounded border border-indigo-500/25 bg-[#101018] p-2 space-y-2"
                       >
-                        <div className="flex items-center gap-1">
-                          <select
-                            aria-label="Tipo de condición"
-                            value={cond.type}
-                            onChange={(e) =>
-                              updateMechanic(activeMechanic.id, (m) => ({
-                                ...m,
-                                conditions: m.conditions.map((c) =>
-                                  c.id === cond.id
-                                    ? { ...c, type: e.target.value as ConditionType }
-                                    : c
-                                ),
-                              }))
-                            }
-                            className="min-w-0 flex-1 rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-1 text-[11px] text-zinc-100"
-                          >
-                            {(Object.keys(CONDITION_LABELS) as ConditionType[]).map((ct) => (
-                              <option key={ct} value={ct}>
-                                {CONDITION_LABELS[ct]}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            aria-label="Eliminar condición"
-                            onClick={() =>
-                              updateMechanic(activeMechanic.id, (m) => ({
-                                ...m,
-                                conditions: m.conditions.filter((c) => c.id !== cond.id),
-                              }))
-                            }
-                            className="rounded p-1 text-zinc-500 hover:text-red-400"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10.5px] font-semibold text-indigo-300">
+                            Rama SI NO, SI #{bIdx + 1}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateMechanic(activeMechanic.id, (m) => ({
+                                  ...m,
+                                  elseIfBranches: (m.elseIfBranches ?? []).map((b) =>
+                                    b.id === branch.id
+                                      ? {
+                                          ...b,
+                                          conditions: [
+                                            ...b.conditions,
+                                            {
+                                              id: createId('cond'),
+                                              type: 'variable.compare',
+                                              variable: variables[0]?.name ?? 'puntos',
+                                              operator: '>=',
+                                              value: 1,
+                                            },
+                                          ],
+                                        }
+                                      : b
+                                  ),
+                                }))
+                              }
+                              className="rounded border border-amber-500/35 px-1.5 py-0.5 text-[9.5px] text-amber-300"
+                            >
+                              + SI
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateMechanic(activeMechanic.id, (m) => ({
+                                  ...m,
+                                  elseIfBranches: (m.elseIfBranches ?? []).map((b) =>
+                                    b.id === branch.id
+                                      ? {
+                                          ...b,
+                                          actions: [
+                                            ...b.actions,
+                                            {
+                                              id: createId('act'),
+                                              type: 'audio.beep',
+                                              parameters: { preset: 'coin', channel: 'sfx' },
+                                            },
+                                          ],
+                                        }
+                                      : b
+                                  ),
+                                }))
+                              }
+                              className="rounded border border-emerald-500/35 px-1.5 py-0.5 text-[9.5px] text-emerald-300"
+                            >
+                              + ENTONCES
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateMechanic(activeMechanic.id, (m) => ({
+                                  ...m,
+                                  elseIfBranches: (m.elseIfBranches ?? []).filter(
+                                    (b) => b.id !== branch.id
+                                  ),
+                                }))
+                              }
+                              className="rounded p-0.5 text-zinc-500 hover:text-red-400"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
                         </div>
 
-                        {(cond.type === 'object.visible' ||
-                          cond.type === 'object.grounded' ||
-                          cond.type === 'object.exists' ||
-                          cond.type === 'object.animating') && (
-                          <select
-                            aria-label="Objeto de la condición"
-                            value={cond.target ?? ''}
-                            onChange={(e) =>
-                              updateMechanic(activeMechanic.id, (m) => ({
-                                ...m,
-                                conditions: m.conditions.map((c) =>
-                                  c.id === cond.id ? { ...c, target: e.target.value } : c
-                                ),
-                              }))
-                            }
-                            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-1 text-[11px] text-zinc-100"
-                          >
-                            {objects.map((o) => (
-                              <option key={o.id} value={o.id}>
-                                {o.name}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-
-                        {cond.type === 'object.flipped' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              value={cond.target ?? ''}
-                              onChange={(e) =>
+                        <div className="space-y-1">
+                          {branch.conditions.map((c) =>
+                            renderConditionCard(
+                              c,
+                              (patch) =>
                                 updateMechanic(activeMechanic.id, (m) => ({
                                   ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id ? { ...c, target: e.target.value } : c
-                                  ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              value={cond.value === false ? 'false' : 'true'}
-                              onChange={(e) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id
-                                      ? { ...c, value: e.target.value === 'true' }
-                                      : c
-                                  ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="true">Mirando izquierda (FlipX)</option>
-                              <option value="false">Normal (Derecha)</option>
-                            </select>
-                          </div>
-                        )}
-
-                        {cond.type === 'object.hasTag' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              value={cond.target ?? ''}
-                              onChange={(e) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id ? { ...c, target: e.target.value } : c
-                                  ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <input
-                              type="text"
-                              placeholder="Etiqueta (ej. Enemy)"
-                              value={cond.tag ?? ''}
-                              onChange={(e) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id ? { ...c, tag: e.target.value } : c
-                                  ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {cond.type === 'object.property' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              value={cond.target ?? ''}
-                              onChange={(e) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id ? { ...c, target: e.target.value } : c
-                                  ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              value={cond.property ?? 'x'}
-                              onChange={(e) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id ? { ...c, property: e.target.value } : c
-                                  ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="x">Posición X</option>
-                              <option value="y">Posición Y</option>
-                              <option value="rotation">Rotación</option>
-                              <option value="scaleX">Escala X</option>
-                              <option value="scaleY">Escala Y</option>
-                              <option value="opacity">Opacidad</option>
-                            </select>
-                            <select
-                              value={cond.operator ?? '>='}
-                              onChange={(e) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id
+                                  elseIfBranches: (m.elseIfBranches ?? []).map((b) =>
+                                    b.id === branch.id
                                       ? {
-                                          ...c,
-                                          operator: e.target.value as ConditionDefinition['operator'],
+                                          ...b,
+                                          conditions: b.conditions.map((x) =>
+                                            x.id === c.id ? { ...x, ...patch } : x
+                                          ),
                                         }
-                                      : c
+                                      : b
                                   ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 font-mono text-[11px] text-zinc-100"
-                            >
-                              <option value="==">==</option>
-                              <option value="!=">!=</option>
-                              <option value=">">&gt;</option>
-                              <option value=">=">&gt;=</option>
-                              <option value="<">&lt;</option>
-                              <option value="<=">&lt;=</option>
-                            </select>
-                            <NumericInput
-                              ariaLabel="Valor de comparación"
-                              step={0.1}
-                              value={Number(cond.value ?? 0)}
-                              onChange={(value) =>
+                                })),
+                              () =>
                                 updateMechanic(activeMechanic.id, (m) => ({
                                   ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id ? { ...c, value } : c
-                                  ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {cond.type === 'variable.objectCompare' && (
-                          <div className="grid grid-cols-3 gap-1">
-                            <input
-                              type="text"
-                              placeholder="Var A"
-                              value={cond.variable ?? ''}
-                              onChange={(e) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id ? { ...c, variable: e.target.value } : c
-                                  ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                            />
-                            <select
-                              value={cond.operator ?? '>='}
-                              onChange={(e) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id
+                                  elseIfBranches: (m.elseIfBranches ?? []).map((b) =>
+                                    b.id === branch.id
                                       ? {
-                                          ...c,
-                                          operator: e.target.value as ConditionDefinition['operator'],
+                                          ...b,
+                                          conditions: b.conditions.filter((x) => x.id !== c.id),
                                         }
-                                      : c
+                                      : b
                                   ),
                                 }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 font-mono text-[11px] text-zinc-100"
-                            >
-                              <option value="==">==</option>
-                              <option value="!=">!=</option>
-                              <option value=">">&gt;</option>
-                              <option value=">=">&gt;=</option>
-                              <option value="<">&lt;</option>
-                              <option value="<=">&lt;=</option>
-                            </select>
-                            <input
-                              type="text"
-                              placeholder="Var B"
-                              value={cond.secondaryVariable ?? ''}
-                              onChange={(e) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id
-                                      ? { ...c, secondaryVariable: e.target.value }
-                                      : c
-                                  ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
+                            )
+                          )}
+                        </div>
 
-                        {(cond.type === 'variable.compare' || cond.type === 'health.compare') && (
-                          <div className="grid grid-cols-3 gap-1">
-                            {cond.type === 'variable.compare' ? (
-                              <input
-                                type="text"
-                                placeholder="variable"
-                                value={cond.variable ?? ''}
-                                onChange={(e) =>
-                                  updateMechanic(activeMechanic.id, (m) => ({
-                                    ...m,
-                                    conditions: m.conditions.map((c) =>
-                                      c.id === cond.id ? { ...c, variable: e.target.value } : c
-                                    ),
-                                  }))
-                                }
-                                className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                              />
-                            ) : (
-                              <select
-                                value={cond.target ?? ''}
-                                onChange={(e) =>
-                                  updateMechanic(activeMechanic.id, (m) => ({
-                                    ...m,
-                                    conditions: m.conditions.map((c) =>
-                                      c.id === cond.id ? { ...c, target: e.target.value } : c
-                                    ),
-                                  }))
-                                }
-                                className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                              >
-                                {objects.map((o) => (
-                                  <option key={o.id} value={o.id}>
-                                    {o.name}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-                            <select
-                              value={cond.operator ?? '>='}
-                              onChange={(e) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id
-                                      ? {
-                                          ...c,
-                                          operator: e.target.value as ConditionDefinition['operator'],
-                                        }
-                                      : c
-                                  ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 font-mono text-[11px] text-zinc-100"
-                            >
-                              <option value="==">==</option>
-                              <option value="!=">!=</option>
-                              <option value=">">&gt;</option>
-                              <option value=">=">&gt;=</option>
-                              <option value="<">&lt;</option>
-                              <option value="<=">&lt;=</option>
-                            </select>
-                            <input
-                              type="text"
-                              placeholder="valor"
-                              value={String(cond.value ?? 0)}
-                              onChange={(e) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id ? { ...c, value: e.target.value } : c
-                                  ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {cond.type === 'boolean' && (
-                          <input
-                            type="text"
-                            placeholder="Nombre de variable booleana"
-                            value={cond.variable ?? ''}
-                            onChange={(e) =>
-                              updateMechanic(activeMechanic.id, (m) => ({
-                                ...m,
-                                conditions: m.conditions.map((c) =>
-                                  c.id === cond.id ? { ...c, variable: e.target.value } : c
-                                ),
-                              }))
-                            }
-                            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                          />
-                        )}
-
-                        {cond.type === 'state.is' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              value={cond.target ?? ''}
-                              onChange={(e) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id ? { ...c, target: e.target.value } : c
-                                  ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <input
-                              type="text"
-                              placeholder="Estado (ej. atacando)"
-                              value={String(cond.value ?? '')}
-                              onChange={(e) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id ? { ...c, value: e.target.value } : c
-                                  ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {cond.type === 'input.held' && (
-                          <KeyCaptureField
-                            ariaLabel="Tecla condición"
-                            value={cond.key ?? 'Space'}
-                            onChange={(code) =>
-                              updateMechanic(activeMechanic.id, (m) => ({
-                                ...m,
-                                conditions: m.conditions.map((c) =>
-                                  c.id === cond.id ? { ...c, key: code } : c
-                                ),
-                              }))
-                            }
-                          />
-                        )}
-
-                        {(cond.type === 'distance.less' || cond.type === 'distance.greater') && (
-                          <div className="grid grid-cols-3 gap-1">
-                            <select
-                              value={cond.target ?? ''}
-                              onChange={(e) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id ? { ...c, target: e.target.value } : c
-                                  ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              value={cond.secondaryTarget ?? ''}
-                              onChange={(e) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id ? { ...c, secondaryTarget: e.target.value } : c
-                                  ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <NumericInput
-                              ariaLabel="Distancia"
-                              value={Number(cond.value ?? 120)}
-                              onChange={(value) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id ? { ...c, value } : c
-                                  ),
-                                }))
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 font-mono text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {cond.type === 'random.chance' && (
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[10px] text-zinc-400">Probabilidad (%):</span>
-                            <NumericInput
-                              ariaLabel="Probabilidad porcentual"
-                              min={0}
-                              max={100}
-                              value={Number(cond.value ?? 50)}
-                              onChange={(value) =>
-                                updateMechanic(activeMechanic.id, (m) => ({
-                                  ...m,
-                                  conditions: m.conditions.map((c) =>
-                                    c.id === cond.id ? { ...c, value } : c
-                                  ),
-                                }))
-                              }
-                              className="flex-1 rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                            />
-                          </div>
+                        {renderActionListEditor(
+                          branch.actions,
+                          (nextActs) =>
+                            updateMechanic(activeMechanic.id, (m) => ({
+                              ...m,
+                              elseIfBranches: (m.elseIfBranches ?? []).map((b) =>
+                                b.id === branch.id ? { ...b, actions: nextActs } : b
+                              ),
+                            })),
+                          1
                         )}
                       </div>
                     ))}
@@ -1520,1098 +2430,164 @@ export const MechanicsPanel: React.FC<MechanicsPanelProps> = ({
                 )}
               </div>
 
-              {/* ENTONCES EJECUTAR */}
-              <div className="min-w-0 rounded border border-emerald-500/30 bg-[#131917] p-2.5 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="text-[11px] font-bold uppercase tracking-wide text-emerald-400">
-                    3. ENTONCES ({activeMechanic.actions.length})
+              {/* EN CASO CONTRARIO (ELSE) */}
+              <div className="rounded border border-rose-500/30 bg-[#1a1316] p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-rose-300">
+                    5. EN CASO CONTRARIO ({activeMechanic.elseActions?.length ?? 0})
                   </span>
                   <button
                     type="button"
-                    onClick={() => {
-                      const nextAct: ActionDefinition = {
-                        id: createId('act'),
-                        type: 'audio.beep',
-                        parameters: { preset: 'coin', channel: 'sfx' },
-                      };
+                    onClick={() =>
                       updateMechanic(activeMechanic.id, (m) => ({
                         ...m,
-                        actions: [...m.actions, nextAct],
-                      }));
-                    }}
-                    className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
+                        elseActions: [
+                          ...(m.elseActions ?? []),
+                          {
+                            id: createId('act'),
+                            type: 'audio.beep',
+                            parameters: { preset: 'hit', channel: 'sfx' },
+                          },
+                        ],
+                      }))
+                    }
+                    className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/25"
                   >
-                    + Acción
+                    + Acción ELSE
                   </button>
                 </div>
 
-                <div className="space-y-1.5">
-                  {activeMechanic.actions.map((act, idx) => {
-                    const patchParams = (patch: Record<string, unknown>) =>
-                      updateMechanic(activeMechanic.id, (m) => ({
-                        ...m,
-                        actions: m.actions.map((a) =>
-                          a.id === act.id
-                            ? { ...a, parameters: { ...a.parameters, ...patch } }
-                            : a
-                        ),
-                      }));
-
-                    return (
-                      <div
-                        key={act.id}
-                        className="rounded border border-[#24322b] bg-[#141416] p-1.5 space-y-1.5"
-                      >
-                        <div className="flex items-center gap-1">
-                          <span className="font-mono text-[10px] text-zinc-500">#{idx + 1}</span>
-                          <select
-                            aria-label="Tipo de acción"
-                            value={act.type}
-                            onChange={(e) =>
-                              updateMechanic(activeMechanic.id, (m) => ({
-                                ...m,
-                                actions: m.actions.map((a) =>
-                                  a.id === act.id
-                                    ? { ...a, type: e.target.value as ActionType }
-                                    : a
-                                ),
-                              }))
-                            }
-                            className="min-w-0 flex-1 rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-1 text-[11px] text-zinc-100"
-                          >
-                            {(Object.keys(ACTION_LABELS) as ActionType[]).map((at) => (
-                              <option key={at} value={at}>
-                                {ACTION_LABELS[at]}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            disabled={idx === 0}
-                            onClick={() => moveAction(activeMechanic, idx, -1)}
-                            aria-label="Subir acción"
-                            className="rounded p-0.5 text-zinc-400 hover:text-zinc-100 disabled:opacity-30"
-                          >
-                            <ArrowUp className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={idx === activeMechanic.actions.length - 1}
-                            onClick={() => moveAction(activeMechanic, idx, 1)}
-                            aria-label="Bajar acción"
-                            className="rounded p-0.5 text-zinc-400 hover:text-zinc-100 disabled:opacity-30"
-                          >
-                            <ArrowDown className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateMechanic(activeMechanic.id, (m) => ({
-                                ...m,
-                                actions: m.actions.filter((a) => a.id !== act.id),
-                              }))
-                            }
-                            aria-label="Eliminar acción"
-                            className="rounded p-0.5 text-zinc-500 hover:text-red-400"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
-
-                        {(act.type === 'variable.add' || act.type === 'variable.set') && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <input
-                              type="text"
-                              placeholder="puntos"
-                              value={String(act.parameters.variable ?? 'puntos')}
-                              onChange={(e) => patchParams({ variable: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                            />
-                            <input
-                              type="text"
-                              placeholder="10"
-                              value={String(
-                                act.type === 'variable.add'
-                                  ? act.parameters.amount ?? 10
-                                  : act.parameters.value ?? 0
-                              )}
-                              onChange={(e) =>
-                                patchParams(
-                                  act.type === 'variable.add'
-                                    ? { amount: e.target.value }
-                                    : { value: e.target.value }
-                                )
-                              }
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {act.type === 'audio.beep' && (
-                          <div className="space-y-1">
-                            <select
-                              aria-label="Sonido sintetizado"
-                              value={String(act.parameters.preset ?? 'coin')}
-                              onChange={(e) => patchParams({ preset: e.target.value, channel: 'sfx' })}
-                              className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-1 text-[11px] text-zinc-100"
-                            >
-                              {SYNTH_PRESETS.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.label}
-                                </option>
-                              ))}
-                            </select>
-                            <div className="grid grid-cols-3 gap-1">
-                              <NumericInput
-                                ariaLabel="Volumen"
-                                step={0.1}
-                                min={0}
-                                max={2}
-                                title="Volumen (0 - 2)"
-                                placeholder="Vol 1"
-                                value={Number(act.parameters.volume ?? 1)}
-                                onChange={(volume) => patchParams({ volume })}
-                                className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[10px] text-zinc-100"
-                              />
-                              <NumericInput
-                                ariaLabel="Pitch"
-                                step={0.1}
-                                min={0.3}
-                                max={3}
-                                title="Tono / Pitch (0.5 - 2)"
-                                placeholder="Pitch 1"
-                                value={Number(act.parameters.pitch ?? 1)}
-                                onChange={(pitch) => patchParams({ pitch })}
-                                className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[10px] text-zinc-100"
-                              />
-                              <NumericInput
-                                ariaLabel="Variación aleatoria de tono"
-                                step={0.05}
-                                min={0}
-                                max={1}
-                                title="Variación aleatoria de tono"
-                                placeholder="Var tono"
-                                value={Number(act.parameters.randomPitch ?? 0)}
-                                onChange={(randomPitch) => patchParams({ randomPitch })}
-                                className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[10px] text-zinc-100"
-                              />
-                            </div>
-                          </div>
-                        )}
-
-                        {act.type === 'audio.play' && (
-                          <div className="space-y-1">
-                            <select
-                              aria-label="Archivo de audio"
-                              value={String(act.parameters.assetId ?? '')}
-                              onChange={(e) => patchParams({ assetId: e.target.value })}
-                              className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-1 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Seleccionar archivo de audio...</option>
-                              {audioAssets.map((a) => (
-                                <option key={a.id} value={a.id}>
-                                  {a.name} ({a.format.toUpperCase()})
-                                </option>
-                              ))}
-                            </select>
-                            <div className="grid grid-cols-3 gap-1">
-                              <select
-                                aria-label="Canal de audio"
-                                value={String(act.parameters.channel ?? 'sfx')}
-                                onChange={(e) => patchParams({ channel: e.target.value })}
-                                className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[10px] text-zinc-100"
-                              >
-                                <option value="sfx">SFX</option>
-                                <option value="music">Música</option>
-                                <option value="ui">UI</option>
-                              </select>
-                              <NumericInput
-                                ariaLabel="Volumen"
-                                step={0.1}
-                                min={0}
-                                max={1.5}
-                                title="Volumen"
-                                placeholder="Volumen"
-                                value={Number(act.parameters.volume ?? 1)}
-                                onChange={(volume) => patchParams({ volume })}
-                                className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[10px] text-zinc-100"
-                              />
-                              <NumericInput
-                                ariaLabel="Pitch"
-                                step={0.1}
-                                min={0.3}
-                                max={2.5}
-                                title="Tono / Pitch"
-                                placeholder="Pitch"
-                                value={Number(act.parameters.pitch ?? 1)}
-                                onChange={(pitch) => patchParams({ pitch })}
-                                className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[10px] text-zinc-100"
-                              />
-                            </div>
-                            <label className="flex items-center gap-1.5 text-[10px] text-zinc-300 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(act.parameters.loop)}
-                                onChange={(e) => patchParams({ loop: e.target.checked })}
-                                className="accent-sky-500"
-                              />
-                              <span>Repetir en bucle</span>
-                            </label>
-                          </div>
-                        )}
-
-                        {act.type === 'music.play' && (
-                          <div className="space-y-1">
-                            <select
-                              aria-label="Pista musical a reproducir"
-                              value={String(act.parameters.assetId ?? '')}
-                              onChange={(e) => patchParams({ assetId: e.target.value })}
-                              className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-1 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Seleccionar pista musical (PC)...</option>
-                              {audioAssets.map((a) => (
-                                <option key={a.id} value={a.id}>
-                                  🎵 {a.name} ({a.format.toUpperCase()})
-                                </option>
-                              ))}
-                            </select>
-                            <div className="flex items-center gap-2 text-[10px] text-zinc-300">
-                              <NumericInput
-                                ariaLabel="Volumen música"
-                                step={0.05}
-                                min={0}
-                                max={1.5}
-                                title="Volumen música"
-                                value={Number(act.parameters.volume ?? 0.85)}
-                                onChange={(volume) => patchParams({ volume })}
-                                className="w-16 rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[10px] text-zinc-100"
-                              />
-                              <label className="flex items-center gap-1 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={act.parameters.loop !== false}
-                                  onChange={(e) => patchParams({ loop: e.target.checked })}
-                                  className="accent-sky-500"
-                                />
-                                <span>Bucle</span>
-                              </label>
-                              <label className="flex items-center gap-1 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={act.parameters.keepIfSame !== false}
-                                  onChange={(e) => patchParams({ keepIfSame: e.target.checked })}
-                                  className="accent-sky-500"
-                                />
-                                <span>Continuar si ya suena</span>
-                              </label>
-                            </div>
-                          </div>
-                        )}
-
-                        {act.type === 'audio.setVolume' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              value={String(act.parameters.channel ?? 'master')}
-                              onChange={(e) => patchParams({ channel: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="master">Maestro</option>
-                              <option value="music">Música</option>
-                              <option value="sfx">Efectos (SFX)</option>
-                              <option value="ui">Interfaz (UI)</option>
-                            </select>
-                            <NumericInput
-                              ariaLabel="Volumen canal"
-                              min={0}
-                              max={1}
-                              step={0.05}
-                              value={Number(act.parameters.volume ?? 0.8)}
-                              onChange={(volume) => patchParams({ volume })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {(act.type === 'object.destroy' ||
-                          act.type === 'object.show' ||
-                          act.type === 'object.hide' ||
-                          act.type === 'particles.burst' ||
-                          act.type === 'checkpoint.save') && (
-                          <select
-                            aria-label="Objeto destino de acción"
-                            value={String(act.parameters.target ?? '')}
-                            onChange={(e) => patchParams({ target: e.target.value })}
-                            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-1 text-[11px] text-zinc-100"
-                          >
-                            <option value="">Objeto disparador / actual</option>
-                            {objects.map((o) => (
-                              <option key={o.id} value={o.id}>
-                                {o.name}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-
-                        {act.type === 'animation.play' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              aria-label="Objeto a animar"
-                              value={String(act.parameters.target ?? '')}
-                              onChange={(e) => patchParams({ target: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Objeto disparador</option>
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <input
-                              type="text"
-                              placeholder="Clip (idle/walk/jump)"
-                              value={String(act.parameters.clip ?? '')}
-                              onChange={(e) => patchParams({ clip: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {act.type === 'tween.play' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              value={String(act.parameters.target ?? '')}
-                              onChange={(e) => patchParams({ target: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Objeto...</option>
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <input
-                              type="text"
-                              placeholder="Nombre pista (opcional)"
-                              value={String(act.parameters.trackName ?? '')}
-                              onChange={(e) => patchParams({ trackName: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {act.type === 'particles.emit' && (
-                          <div className="grid grid-cols-3 gap-1">
-                            <select
-                              value={String(act.parameters.target ?? '')}
-                              onChange={(e) => patchParams({ target: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Disparador</option>
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              value={String(act.parameters.preset ?? 'explosion')}
-                              onChange={(e) => patchParams({ preset: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="explosion">Explosión</option>
-                              <option value="fire">Fuego</option>
-                              <option value="smoke">Humo</option>
-                              <option value="sparks">Chispas</option>
-                              <option value="magic">Magia</option>
-                              <option value="dust">Polvo</option>
-                              <option value="rain">Lluvia</option>
-                              <option value="snow">Nieve</option>
-                            </select>
-                            <NumericInput
-                              ariaLabel="Cantidad de partículas"
-                              min={1}
-                              max={80}
-                              title="Cantidad"
-                              value={Number(act.parameters.count ?? 20)}
-                              onChange={(count) => patchParams({ count })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {act.type === 'object.spawn' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              aria-label="Objeto plantilla a clonar"
-                              value={String(act.parameters.target ?? '')}
-                              onChange={(e) => patchParams({ target: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Plantilla...</option>
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              aria-label="En posición de objeto"
-                              value={String(act.parameters.atObjectId ?? '')}
-                              onChange={(e) => patchParams({ atObjectId: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Posición plantilla / X,Y</option>
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  En {o.name}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-
-                        {act.type === 'object.setProperty' && (
-                          <div className="grid grid-cols-3 gap-1">
-                            <select
-                              value={String(act.parameters.target ?? '')}
-                              onChange={(e) => patchParams({ target: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Objeto...</option>
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              value={String(act.parameters.property ?? 'opacity')}
-                              onChange={(e) => patchParams({ property: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="opacity">Opacidad</option>
-                              <option value="rotation">Rotación</option>
-                              <option value="scaleX">Escala X</option>
-                              <option value="scaleY">Escala Y</option>
-                              <option value="x">Pos X</option>
-                              <option value="y">Pos Y</option>
-                              <option value="flipX">Flip X (true/false)</option>
-                              <option value="text">Texto</option>
-                            </select>
-                            <input
-                              type="text"
-                              placeholder="Valor"
-                              value={String(act.parameters.value ?? '')}
-                              onChange={(e) => patchParams({ value: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {act.type === 'object.rotateToward' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              value={String(act.parameters.target ?? '')}
-                              onChange={(e) => patchParams({ target: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Objeto que rota...</option>
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              value={String(act.parameters.lookAtTarget ?? '')}
-                              onChange={(e) => patchParams({ lookAtTarget: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Mirar hacia...</option>
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-
-                        {act.type === 'object.flash' && (
-                          <div className="grid grid-cols-3 gap-1">
-                            <select
-                              value={String(act.parameters.target ?? '')}
-                              onChange={(e) => patchParams({ target: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Toda la pantalla</option>
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <input
-                              type="color"
-                              value={String(act.parameters.color ?? '#ffffff')}
-                              onChange={(e) => patchParams({ color: e.target.value })}
-                              className="h-6 w-full cursor-pointer rounded border border-[#32323c] bg-[#141416] p-0.5"
-                            />
-                            <NumericInput
-                              ariaLabel="Duración destello"
-                              min={0.05}
-                              max={2}
-                              step={0.05}
-                              value={Number(act.parameters.duration ?? 0.15)}
-                              onChange={(duration) => patchParams({ duration })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {act.type === 'component.toggle' && (
-                          <div className="grid grid-cols-3 gap-1">
-                            <select
-                              value={String(act.parameters.target ?? '')}
-                              onChange={(e) => patchParams({ target: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Objeto...</option>
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              value={String(act.parameters.componentType ?? '')}
-                              onChange={(e) => patchParams({ componentType: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Comportamiento...</option>
-                              {BEHAVIOR_DEFINITIONS.map((b) => (
-                                <option key={b.type} value={b.type}>
-                                  {b.label}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              value={String(act.parameters.enabled ?? 'toggle')}
-                              onChange={(e) => {
-                                const v = e.target.value;
-                                patchParams({
-                                  enabled: v === 'true' ? true : v === 'false' ? false : 'toggle',
-                                });
-                              }}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="toggle">Alternar</option>
-                              <option value="true">Activar</option>
-                              <option value="false">Desactivar</option>
-                            </select>
-                          </div>
-                        )}
-
-                        {(act.type === 'storage.save' || act.type === 'storage.load') && (
-                          <input
-                            type="text"
-                            placeholder="Nombre variable (vacío = todas persistentes)"
-                            value={String(act.parameters.variable ?? '')}
-                            onChange={(e) => patchParams({ variable: e.target.value })}
-                            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                          />
-                        )}
-
-                        {act.type === 'leaderboard.submit' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <input
-                              type="text"
-                              placeholder="Variable puntuación (puntos)"
-                              value={String(act.parameters.variable ?? 'puntos')}
-                              onChange={(e) => patchParams({ variable: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                            />
-                            <input
-                              type="text"
-                              placeholder="Nombre jugador"
-                              value={String(act.parameters.playerName ?? 'Jugador')}
-                              onChange={(e) => patchParams({ playerName: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {(act.type === 'object.move' ||
-                          act.type === 'object.teleport' ||
-                          act.type === 'physics.impulse' ||
-                          act.type === 'physics.force' ||
-                          act.type === 'physics.setVelocity') && (
-                          <div className={act.type === 'physics.impulse' ? 'grid grid-cols-4 gap-1' : 'grid grid-cols-3 gap-1'}>
-                            <select
-                              aria-label="Objeto destino de física o movimiento"
-                              value={String(act.parameters.target ?? '')}
-                              onChange={(e) => patchParams({ target: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Objeto...</option>
-                              <option value="$self">$self (Emisor)</option>
-                              <option value="$other">$other (Colisión)</option>
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <NumericInput
-                              ariaLabel="Valor X o velocidad X"
-                              placeholder={act.type === 'physics.impulse' ? 'ix' : 'X / vx'}
-                              value={Number(
-                                act.parameters.dx ??
-                                  act.parameters.x ??
-                                  act.parameters.ix ??
-                                  act.parameters.vx ??
-                                  act.parameters.fx ??
-                                  0
-                              )}
-                              onChange={(v) => {
-                                if (act.type === 'object.move') patchParams({ dx: v });
-                                else if (act.type === 'object.teleport') patchParams({ x: v });
-                                else if (act.type === 'physics.force') patchParams({ fx: v });
-                                else if (act.type === 'physics.impulse') patchParams({ ix: v });
-                                else patchParams({ vx: v });
-                              }}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                            />
-                            <NumericInput
-                              ariaLabel="Valor Y o velocidad Y"
-                              placeholder={act.type === 'physics.impulse' ? 'iy' : 'Y / vy'}
-                              value={Number(
-                                act.parameters.dy ??
-                                  act.parameters.y ??
-                                  act.parameters.iy ??
-                                  act.parameters.vy ??
-                                  act.parameters.fy ??
-                                  0
-                              )}
-                              onChange={(v) => {
-                                if (act.type === 'object.move') patchParams({ dy: v });
-                                else if (act.type === 'object.teleport') patchParams({ y: v });
-                                else if (act.type === 'physics.force') patchParams({ fy: v });
-                                else if (act.type === 'physics.impulse') patchParams({ iy: v });
-                                else patchParams({ vy: v });
-                              }}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                            />
-                            {act.type === 'physics.impulse' && (
-                              <NumericInput
-                                ariaLabel="Impulso Z (3D)"
-                                placeholder="iz"
-                                value={Number(act.parameters.iz ?? 0)}
-                                onChange={(iz) => patchParams({ iz })}
-                                className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                              />
-                            )}
-                          </div>
-                        )}
-
-                        {(act.type === 'health.damage' || act.type === 'health.heal') && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              value={String(act.parameters.target ?? '')}
-                              onChange={(e) => patchParams({ target: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Objeto...</option>
-                              <option value="$self">$self (Emisor)</option>
-                              <option value="$other">$other (Colisión)</option>
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <NumericInput
-                              ariaLabel="Cantidad de salud o daño"
-                              min={1}
-                              value={Number(act.parameters.amount ?? 10)}
-                              onChange={(amount) => patchParams({ amount })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {act.type === 'state.set' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              value={String(act.parameters.target ?? '')}
-                              onChange={(e) => patchParams({ target: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Objeto...</option>
-                              <option value="$self">$self (Emisor)</option>
-                              <option value="$other">$other (Colisión)</option>
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  {o.name}
-                                </option>
-                              ))}
-                            </select>
-                            <input
-                              type="text"
-                              placeholder="nuevo estado"
-                              value={String(act.parameters.state ?? 'idle')}
-                              onChange={(e) => patchParams({ state: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {(act.type === 'scene.load' || act.type === 'scene.overlay') && (
-                          <select
-                            aria-label="Escena destino"
-                            value={String(act.parameters.sceneId ?? '')}
-                            onChange={(e) => patchParams({ sceneId: e.target.value })}
-                            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-1 text-[11px] text-zinc-100"
-                          >
-                            <option value="">Seleccionar escena...</option>
-                            {scenes.map((sc) => (
-                              <option key={sc.id} value={sc.id}>
-                                {sc.name}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-
-                        {act.type === 'prefab.spawn' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              aria-label="Prefab a instanciar"
-                              value={String(act.parameters.prefabId ?? '')}
-                              onChange={(e) => patchParams({ prefabId: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Prefab...</option>
-                              {prefabs.map((pf) => (
-                                <option key={pf.id} value={pf.id}>
-                                  {pf.name}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              aria-label="Objeto ancla de spawn"
-                              value={String(act.parameters.atObjectId ?? '')}
-                              onChange={(e) => patchParams({ atObjectId: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Posición fija (640,360)</option>
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>
-                                  En {o.name}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-
-                        {act.type === 'camera.shake' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <NumericInput
-                              ariaLabel="Intensidad de sacudida"
-                              min={1}
-                              value={Number(act.parameters.intensity ?? 10)}
-                              onChange={(intensity) => patchParams({ intensity })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                              title="Intensidad (px)"
-                            />
-                            <NumericInput
-                              ariaLabel="Duración de sacudida"
-                              min={0.05}
-                              step={0.05}
-                              value={Number(act.parameters.duration ?? 0.25)}
-                              onChange={(duration) => patchParams({ duration })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                              title="Duración (s)"
-                            />
-                          </div>
-                        )}
-
-                        {act.type === 'event.emit' && (
-                          <input
-                            type="text"
-                            placeholder="Nombre del evento"
-                            value={String(act.parameters.eventName ?? '')}
-                            onChange={(e) => patchParams({ eventName: e.target.value })}
-                            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                          />
-                        )}
-
-                        {act.type === 'script.call' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              aria-label="Objeto destino para script"
-                              value={String(act.parameters.target ?? '')}
-                              onChange={(e) => patchParams({ target: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Cualquier objeto / Escena</option>
-                              <option value="$self">$self (Emisor)</option>
-                              <option value="$other">$other (Colisión)</option>
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>{o.name}</option>
-                              ))}
-                            </select>
-                            <select
-                              aria-label="Script JS destino"
-                              value={String(act.parameters.scriptId ?? '')}
-                              onChange={(e) => patchParams({ scriptId: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Script por nombre...</option>
-                              {scripts.filter((s) => s.kind === 'script').map((sc) => (
-                                <option key={sc.id} value={sc.id}>{sc.name}</option>
-                              ))}
-                            </select>
-                            <input
-                              type="text"
-                              placeholder="función (ej: activate)"
-                              value={String(act.parameters.methodName ?? 'activate')}
-                              onChange={(e) => patchParams({ methodName: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                            />
-                            <input
-                              type="text"
-                              placeholder="arg opcional (ej: 10)"
-                              value={act.parameters.arg !== undefined ? String(act.parameters.arg) : ''}
-                              onChange={(e) => {
-                                const raw = e.target.value;
-                                patchParams({
-                                  arg: raw === '' ? undefined : !Number.isNaN(Number(raw)) ? Number(raw) : raw,
-                                });
-                              }}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {(act.type === 'ui.openInterface' ||
-                          act.type === 'ui.closeInterface' ||
-                          act.type === 'ui.toggleInterface') && (
-                          <select
-                            aria-label="Interfaz widget destino"
-                            value={String(act.parameters.target ?? '')}
-                            onChange={(e) => patchParams({ target: e.target.value })}
-                            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-1 text-[11px] text-zinc-100"
-                          >
-                            <option value="">Seleccionar interfaz (ui_widget)...</option>
-                            {objects.filter((o) => o.type === 'ui_widget').map((o) => (
-                              <option key={o.id} value={o.id}>{o.name}</option>
-                            ))}
-                          </select>
-                        )}
-
-                        {act.type === 'camera.switch' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              aria-label="Cámara o punto objetivo destino"
-                              value={String(act.parameters.cameraId ?? act.parameters.cameraObjectId ?? '')}
-                              onChange={(e) => patchParams({ cameraId: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Seleccionar cámara u objeto...</option>
-                              {objects
-                                .filter((o) => o.type === 'camera_3d' || o.type === 'mesh_3d')
-                                .map((o) => (
-                                  <option key={o.id} value={o.id}>
-                                    {o.type === 'camera_3d' ? `📷 ${o.name}` : o.name}
-                                  </option>
-                                ))}
-                            </select>
-                            <NumericInput
-                              ariaLabel="Duración transición de cámara"
-                              min={0}
-                              step={0.1}
-                              value={Number(act.parameters.duration ?? act.parameters.blendSec ?? 0.5)}
-                              onChange={(duration) => patchParams({ duration })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                              title="Duración transición (s)"
-                            />
-                          </div>
-                        )}
-
-                        {act.type === 'anim3d.setState' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              value={String(act.parameters.target ?? '')}
-                              onChange={(e) => patchParams({ target: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Objeto 3D...</option>
-                              {objects.filter((o) => o.type === 'mesh_3d').map((o) => (
-                                <option key={o.id} value={o.id}>{o.name}</option>
-                              ))}
-                            </select>
-                            <input
-                              type="text"
-                              placeholder="Estado (Idle, Run...)"
-                              value={String(act.parameters.stateName ?? 'Idle')}
-                              onChange={(e) => patchParams({ stateName: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                            />
-                          </div>
-                        )}
-
-                        {act.type === 'vfx.emit' && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              value={String(act.parameters.target ?? '')}
-                              onChange={(e) => patchParams({ target: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">En origen...</option>
-                              {objects.map((o) => (
-                                <option key={o.id} value={o.id}>{o.name}</option>
-                              ))}
-                            </select>
-                            <NumericInput
-                              ariaLabel="Cantidad partículas VFX"
-                              min={4}
-                              max={200}
-                              value={Number(act.parameters.count ?? 24)}
-                              onChange={(count) => patchParams({ count })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                              title="Cantidad partículas"
-                            />
-                          </div>
-                        )}
-
-                        {(act.type === 'ai.chase' || act.type === 'ai.moveTo' || act.type === 'ai.stop') && (
-                          <div className="grid grid-cols-2 gap-1">
-                            <select
-                              value={String(act.parameters.target ?? '')}
-                              onChange={(e) => patchParams({ target: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Agente IA...</option>
-                              {objects.filter((o) => o.type === 'mesh_3d').map((o) => (
-                                <option key={o.id} value={o.id}>{o.name}</option>
-                              ))}
-                            </select>
-                            {act.type === 'ai.chase' ? (
-                              <select
-                                value={String(act.parameters.chaseTargetId ?? '')}
-                                onChange={(e) => patchParams({ chaseTargetId: e.target.value })}
-                                className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                              >
-                                <option value="">Objetivo a perseguir...</option>
-                                {objects.map((o) => (
-                                  <option key={o.id} value={o.id}>{o.name}</option>
-                                ))}
-                              </select>
-                            ) : act.type === 'ai.moveTo' ? (
-                              <div className="grid grid-cols-2 gap-1">
-                                <NumericInput
-                                  ariaLabel="Destino IA X"
-                                  value={Number(act.parameters.x ?? 0)}
-                                  onChange={(x) => patchParams({ x })}
-                                  className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 font-mono text-[11px] text-zinc-100"
-                                  title="X"
-                                />
-                                <NumericInput
-                                  ariaLabel="Destino IA Z"
-                                  value={Number(act.parameters.z ?? 0)}
-                                  onChange={(z) => patchParams({ z })}
-                                  className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 font-mono text-[11px] text-zinc-100"
-                                  title="Z"
-                                />
-                              </div>
-                            ) : (
-                              <span className="text-[10px] text-zinc-500 self-center">Detiene agente</span>
-                            )}
-                          </div>
-                        )}
-
-                        {act.type === 'dialogue.start' && (
-                          <input
-                            type="text"
-                            placeholder="ID del diálogo (ej: dlg_1)"
-                            value={String(act.parameters.dialogueId ?? '')}
-                            onChange={(e) => patchParams({ dialogueId: e.target.value })}
-                            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                          />
-                        )}
-
-                        {act.type === 'i18n.setLocale' && (
-                          <select
-                            aria-label="Idioma a activar"
-                            value={String(act.parameters.locale ?? 'es')}
-                            onChange={(e) => patchParams({ locale: e.target.value })}
-                            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 text-[11px] text-zinc-100"
-                          >
-                            <option value="es">Español (es)</option>
-                            <option value="en">English (en)</option>
-                            <option value="pt">Português (pt)</option>
-                          </select>
-                        )}
-
-                        {act.type === 'vehicle.enterExit' && (
-                          <div className="grid grid-cols-3 gap-1">
-                            <select
-                              aria-label="Personaje conductor"
-                              value={String(act.parameters.actorId ?? '')}
-                              onChange={(e) => patchParams({ actorId: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Jugador (auto)</option>
-                              {objects.filter((o) => o.type === 'mesh_3d').map((o) => (
-                                <option key={o.id} value={o.id}>{o.name}</option>
-                              ))}
-                            </select>
-                            <select
-                              aria-label="Vehículo destino"
-                              value={String(act.parameters.vehicleId ?? '')}
-                              onChange={(e) => patchParams({ vehicleId: e.target.value })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1 py-0.5 text-[11px] text-zinc-100"
-                            >
-                              <option value="">Vehículo...</option>
-                              {objects.filter((o) => o.vehicle?.enabled || o.type === 'mesh_3d').map((o) => (
-                                <option key={o.id} value={o.id}>{o.name}</option>
-                              ))}
-                            </select>
-                            <NumericInput
-                              ariaLabel="Distancia al bajar del vehículo"
-                              min={0.5}
-                              max={12}
-                              step={0.2}
-                              value={Number(act.parameters.exitOffsetX ?? 2.6)}
-                              onChange={(exitOffsetX) => patchParams({ exitOffsetX })}
-                              className="rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                              title="Offset X al bajar (m)"
-                            />
-                          </div>
-                        )}
-
-                        {act.type === 'wait' && (
-                          <NumericInput
-                            ariaLabel="Segundos de espera"
-                            min={0.05}
-                            step={0.05}
-                            placeholder="Segundos"
-                            value={Number(act.parameters.seconds ?? 0.5)}
-                            onChange={(seconds) => patchParams({ seconds })}
-                            className="w-full rounded border border-[#32323c] bg-[#1a1a1e] px-1.5 py-0.5 font-mono text-[11px] text-zinc-100"
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                {(activeMechanic.elseActions?.length ?? 0) === 0 ? (
+                  <p className="text-[10.5px] text-zinc-500">
+                    Opcional: acciones a ejecutar cuando el disparador ocurra pero ninguna condición se cumpla.
+                  </p>
+                ) : (
+                  renderActionListEditor(
+                    activeMechanic.elseActions ?? [],
+                    (nextElse) =>
+                      updateMechanic(activeMechanic.id, (m) => ({ ...m, elseActions: nextElse })),
+                    1
+                  )
+                )}
               </div>
             </div>
           </div>
         )}
       </div>
+
+      {/* Modal / Drawer Buscador del Catálogo Completo (113 CUANDO / 71 SI / 169 ENTONCES) */}
+      {pickerTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={() => setPickerTarget(null)}
+        >
+          <div
+            className="flex max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-[#323240] bg-[#14141a] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#282834] px-4 py-2.5">
+              <div className="text-sm font-semibold text-zinc-100">
+                {pickerTarget.kind === 'trigger'
+                  ? `Catálogo de Disparadores CUANDO (${ALL_TRIGGERS.length})`
+                  : pickerTarget.kind === 'condition'
+                    ? `Catálogo de Condiciones SI (${ALL_CONDITIONS.length})`
+                    : `Catálogo de Acciones ENTONCES (${ALL_ACTIONS.length})`}
+              </div>
+              <button
+                type="button"
+                aria-label="Cerrar catálogo"
+                onClick={() => setPickerTarget(null)}
+                className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="border-b border-[#282834] p-3 space-y-2">
+              <div className="flex items-center gap-2 rounded border border-[#343444] bg-[#0e0e13] px-2.5 py-1.5">
+                <Search className="h-4 w-4 text-zinc-400" />
+                <input
+                  type="text"
+                  autoFocus
+                  placeholder="Busca en español: inventario, misión, diálogo, clima, ritmo, partícula, guardar..."
+                  value={pickerQuery}
+                  onChange={(e) => setPickerQuery(e.target.value)}
+                  className="min-w-0 flex-1 bg-transparent text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1">
+                <button
+                  type="button"
+                  onClick={() => setPickerCat('all')}
+                  className={`rounded border px-2 py-0.5 text-[10.5px] font-medium ${
+                    pickerCat === 'all'
+                      ? 'border-blue-500 bg-blue-500/20 text-blue-200'
+                      : 'border-[#2e2e3a] bg-[#1a1a22] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Todas
+                </button>
+                {CATEGORY_ORDER.map((cat) => {
+                  const meta = MECHANIC_CATEGORIES[cat];
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setPickerCat(cat)}
+                      className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10.5px] font-medium ${
+                        pickerCat === cat
+                          ? meta.badgeClass
+                          : 'border-[#2e2e3a] bg-[#1a1a22] text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <CategoryIcon cat={cat} className="h-3 w-3" />
+                      <span>{meta.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid flex-1 grid-cols-1 sm:grid-cols-2 gap-1.5 overflow-y-auto p-3">
+              {pickerItems.map((item) => {
+                const meta = MECHANIC_CATEGORIES[item.category];
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      if (pickerTarget.kind === 'trigger') {
+                        updateMechanic(pickerTarget.mechId, (m) => ({
+                          ...m,
+                          trigger: {
+                            ...m.trigger,
+                            event: item.id as MechanicTriggerEvent,
+                          },
+                        }));
+                      } else if (pickerTarget.kind === 'condition') {
+                        pickerTarget.apply(item.id as ConditionType);
+                      } else {
+                        pickerTarget.apply(item.id as ActionType);
+                      }
+                      setPickerTarget(null);
+                    }}
+                    className="flex flex-col items-start rounded border border-[#282834] bg-[#191922] p-2 text-left hover:border-blue-500/60 hover:bg-[#1e1e2c]"
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-zinc-100">{item.label}</span>
+                      <span className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[9px] ${meta.badgeClass}`}>
+                        <CategoryIcon cat={item.category} className="h-2.5 w-2.5" />
+                        <span>{meta.label.split(' ')[0]}</span>
+                      </span>
+                    </div>
+                    <div className="mt-0.5 font-mono text-[10px] text-zinc-400">{item.id}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -1,4 +1,5 @@
 import type { Html5CompileOptions } from './portalSdks';
+import { buildHtml5RulesRuntimeScript } from './rulesExportRuntime';
 
 function escapeHtml(text: string): string {
   return text
@@ -616,6 +617,8 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     if (Math.abs(tgt - cur) <= maxDelta) return tgt;
     return cur + Math.sign(tgt - cur) * maxDelta;
   }
+
+  ${buildHtml5RulesRuntimeScript()}
 
   var PLATFORMER_PROFILES = {
     preciso: { maxSpeed: 220, acceleration: 1500, deceleration: 2100, airControl: 0.85, groundFriction: 1.0, jumpForce: 500, gravity: 1280, fallGravityMultiplier: 1.35, maxFallSpeed: 760, coyoteTime: 0.1, jumpBuffer: 0.1, variableJumpCut: 0.52, maxJumps: 1 },
@@ -1925,12 +1928,26 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       };
     }
 
+    var sharedRulesMeta2D = {
+      inventory: new Map(),
+      quests: new Map(),
+      storyFlags: new Set(),
+      saveSlots: new Map(),
+      economy: { currencyVar: 'puntos', equippedSlot: null }
+    };
+
     function buildSimState(sourceScene) {
       var sc = cloneData(sourceScene);
-      var vars = new Map();
-      (gameData.variables || []).forEach(function (v) { vars.set(v.name, v.initialValue); });
+      var rStore = nxCreateRulesStore(scenes, gameData.variables || []);
+      rStore.inventory = sharedRulesMeta2D.inventory;
+      rStore.quests = sharedRulesMeta2D.quests;
+      rStore.storyFlags = sharedRulesMeta2D.storyFlags;
+      rStore.saveSlots = sharedRulesMeta2D.saveSlots;
+      rStore.economy = sharedRulesMeta2D.economy;
+      var vars = rStore.variables;
       persistentVars.forEach(function (val, key) { vars.set(key, val); });
       if (!vars.has('puntos')) vars.set('puntos', 0);
+      rStore.prevVariables = new Map(vars);
       var bodies = new Map();
       (sc.objects || []).forEach(function (o) { bodies.set(o.id, createBodyForObj(o)); });
       return {
@@ -1938,6 +1955,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         elapsed: 0,
         bodies: bodies,
         variables: vars,
+        rulesStore: rStore,
         prevVariables: new Map(vars),
         persistentVarNames: new Set(persistentVarNames),
         leaderboard: sharedLeaderboard.slice(0, 10),
@@ -1947,6 +1965,13 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         sceneStarted: false,
         activeCollisions: new Set(),
         activeTriggers: new Set(),
+        activeAreas: new Set(),
+        wasFallingSet: new Set(),
+        wasWallSet: new Set(),
+        prevHealthMap: new Map(),
+        prevStateMap: new Map(),
+        screenVisMap: new Map(),
+        knownObjIds: new Set((sc.objects || []).map(function (o) { return o.id; })),
         prevInput: { left: false, right: false, up: false, down: false, jump: false, action1: false, action2: false, pressedKeys: [], pointerDown: false },
         timerAcc: new Map(),
         runtimeTimers: new Map(),
@@ -2306,10 +2331,13 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     toastHost2D.style.cssText = 'position:absolute;top:16px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;z-index:45;';
     var dialogueHost2D = document.createElement('div');
     dialogueHost2D.style.cssText = 'position:absolute;left:50%;bottom:24px;transform:translateX(-50%);width:min(680px,92%);pointer-events:auto;z-index:55;display:none;';
+    var rulesOverlayHost2D = document.createElement('div');
+    rulesOverlayHost2D.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:60;';
     uiOverlay.appendChild(widgetsHost2D);
     uiOverlay.appendChild(dynWidgetsHost2D);
     uiOverlay.appendChild(toastHost2D);
     uiOverlay.appendChild(dialogueHost2D);
+    uiOverlay.appendChild(rulesOverlayHost2D);
     document.getElementById('nx-root').appendChild(uiOverlay);
 
     var assetPathMap2D = new Map();
@@ -2460,11 +2488,17 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
           else activeSim.variables.set(ch.actionVar, ch.actionValue !== undefined ? ch.actionValue : true);
         }
         if (ch.actionEvent) activeSim.emittedEvents.push(ch.actionEvent);
+        if (activeSim.rulesStore) activeSim.rulesStore.eventQueue.push({ event: 'dialogue.choice', extra: { choiceIndex: choiceIdx, choiceText: ch.text } });
         nextId = ch.nextNodeId || null;
       } else if (activeDialogue2D.choices && activeDialogue2D.choices.length > 0) {
         return;
       }
-      if (!g || !nextId) { activeDialogue2D = null; renderDialogueOverlay2D(); return; }
+      if (!g || !nextId) {
+        activeDialogue2D = null;
+        if (activeSim.rulesStore) activeSim.rulesStore.eventQueue.push({ event: 'dialogue.ended' });
+        renderDialogueOverlay2D();
+        return;
+      }
       openDialogueNode2D(g, nextId);
     }
 
@@ -3383,7 +3417,12 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       ensureAudio();
       var code = e.code || e.key;
       if (code) {
-        if (!pressedKeys.has(code)) justPressedKeys2d.add(code);
+        if (!pressedKeys.has(code)) {
+          justPressedKeys2d.add(code);
+          if (activeSim && activeSim.rulesStore && e.key && e.key.length === 1) {
+            activeSim.rulesStore.eventQueue.push({ event: 'input.text', extra: { value: e.key, text: e.key } });
+          }
+        }
         pressedKeys.add(code);
       }
       syncLegacyKeys();
@@ -3393,7 +3432,25 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       if (code) pressedKeys.delete(code);
       syncLegacyKeys();
     });
-    window.addEventListener('blur', clearAllInput);
+    window.addEventListener('blur', function () {
+      clearAllInput();
+      if (activeSim && activeSim.rulesStore) activeSim.rulesStore.eventQueue.push({ event: 'window.blur' });
+    });
+    window.addEventListener('focus', function () {
+      if (activeSim && activeSim.rulesStore) activeSim.rulesStore.eventQueue.push({ event: 'window.focus' });
+    });
+    window.addEventListener('resize', function () {
+      if (activeSim && activeSim.rulesStore) activeSim.rulesStore.eventQueue.push({ event: 'window.resize' });
+    });
+    window.addEventListener('orientationchange', function () {
+      if (activeSim && activeSim.rulesStore) activeSim.rulesStore.eventQueue.push({ event: 'window.orientation' });
+    });
+    window.addEventListener('gamepadconnected', function () {
+      if (activeSim && activeSim.rulesStore) activeSim.rulesStore.eventQueue.push({ event: 'gamepad.connected' });
+    });
+    window.addEventListener('gamepaddisconnected', function () {
+      if (activeSim && activeSim.rulesStore) activeSim.rulesStore.eventQueue.push({ event: 'gamepad.disconnected' });
+    });
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) clearAllInput();
     });
@@ -3437,7 +3494,18 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       var pt = toWorldCoords(e.clientX, e.clientY);
       input.pointerX = pt.x; input.pointerY = pt.y;
       if (!activeSim) return;
+      if (input.pointerDown && activeSim.rulesStore) {
+        activeSim.rulesStore.eventQueue.push({ event: 'drag.move' });
+      }
       var hid = pickClickableAt(e.clientX, e.clientY, true);
+      if (hid && hid !== activeSim.hoveredObjectId && activeSim.rulesStore) {
+        var ho = activeSim.scene.objects.find(function (x) { return x.id === hid; });
+        if (ho) activeSim.rulesStore.eventQueue.push({ event: 'mouse.enter', owner: wrapRuleObj2D(ho, activeSim) });
+      }
+      if (activeSim.hoveredObjectId && hid !== activeSim.hoveredObjectId && activeSim.rulesStore) {
+        var po = activeSim.scene.objects.find(function (x) { return x.id === activeSim.hoveredObjectId; });
+        if (po) activeSim.rulesStore.eventQueue.push({ event: 'mouse.exit', owner: wrapRuleObj2D(po, activeSim) });
+      }
       activeSim.hoveredObjectId = hid;
       app.canvas.style.cursor = pickClickableAt(e.clientX, e.clientY, false) ? 'pointer' : 'default';
     });
@@ -3448,11 +3516,27 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       input.pointerDown = true; input.pointerJustPressed = true;
       swipeStart = { x: e.clientX, y: e.clientY };
       if (!activeSim) return;
+      if (activeSim.rulesStore) {
+        if (e.button === 2) activeSim.rulesStore.eventQueue.push({ event: 'mouse.rightClick' });
+        activeSim.rulesStore.eventQueue.push({ event: 'drag.start' });
+      }
       var cid = pickClickableAt(e.clientX, e.clientY, false);
       if (cid) activeSim.clickedObjectIds.push(cid);
     });
+    app.canvas.addEventListener('dblclick', function () {
+      if (activeSim && activeSim.rulesStore) {
+        activeSim.rulesStore.eventQueue.push({ event: 'mouse.doubleClick' });
+        activeSim.rulesStore.eventQueue.push({ event: 'touch.doubleTap' });
+      }
+    });
+    app.canvas.addEventListener('wheel', function (e) {
+      if (activeSim && activeSim.rulesStore) {
+        activeSim.rulesStore.eventQueue.push({ event: 'mouse.wheel', extra: { delta: e.deltaY } });
+      }
+    }, { passive: true });
     window.addEventListener('pointerup', function (e) {
       input.pointerDown = false; input.pointerJustReleased = true;
+      if (activeSim && activeSim.rulesStore) activeSim.rulesStore.eventQueue.push({ event: 'drag.end' });
       if (swipeStart) {
         var dx = e.clientX - swipeStart.x; var dy = e.clientY - swipeStart.y;
         if (Math.hypot(dx, dy) >= 42) {
@@ -3602,6 +3686,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     }
 
     function resolveH(obj, body, solids) {
+      body.onWall = false;
       var cols = getWorldColliders(obj).filter(function (c) { return !c.isSensor; });
       for (var i = 0; i < cols.length; i++) {
         for (var j = 0; j < solids.length; j++) {
@@ -3612,6 +3697,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
             if (body.vx > 0) obj.transform.x -= c.right - s.left;
             else if (body.vx < 0) obj.transform.x += s.right - c.left;
             body.vx = 0;
+            body.onWall = true;
             return true;
           }
         }
@@ -3621,6 +3707,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
 
     function resolveV(obj, body, solids) {
       body.grounded = false;
+      body.onCeiling = false;
       var cols = getWorldColliders(obj).filter(function (c) { return !c.isSensor; });
       for (var i = 0; i < cols.length; i++) {
         for (var j = 0; j < solids.length; j++) {
@@ -3635,7 +3722,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
               continue;
             }
             if (body.vy > 0) { obj.transform.y -= c.bottom - s.top; body.vy = 0; body.grounded = true; }
-            else if (body.vy < 0) { obj.transform.y += s.bottom - c.top; body.vy = 0; }
+            else if (body.vy < 0) { obj.transform.y += s.bottom - c.top; body.vy = 0; body.onCeiling = true; }
           }
         }
       }
@@ -3857,257 +3944,567 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
 
     function resolveActionTarget2D(ref, objMap, ctx) {
       if (!ref) return undefined;
-      var s = String(ref).trim();
+      var s = typeof ref === 'object' ? (ref.__raw ? ref.__raw.id : ref.id) : String(ref).trim();
       if (!s) return undefined;
-      if (s === '$self' || s === 'self') return ctx && ctx.owner ? ctx.owner : undefined;
-      if (s === '$other' || s === 'other') return ctx && ctx.other ? ctx.other : undefined;
+      if (s === '$self' || s === 'self') return ctx && ctx.owner ? (ctx.owner.__raw || ctx.owner) : undefined;
+      if (s === '$other' || s === 'other') return ctx && ctx.other ? (ctx.other.__raw || ctx.other) : undefined;
       var direct = objMap.get(s);
       if (direct) return direct;
       var found;
-      objMap.forEach(function (o) { if (!found && o.name === s) found = o; });
+      objMap.forEach(function (o) { if (!found && (o.name === s || (o.tags && o.tags.indexOf(s) >= 0))) found = o; });
       return found;
     }
 
-    function runActionList(actions, mechId, sim, objMap, ctx) {
-      for (var i = 0; i < actions.length; i++) {
-        var act = actions[i];
-        var p = act.parameters || {};
-        if (act.type === 'wait') {
-          var rem = actions.slice(i + 1);
-          if (rem.length > 0) sim.pendingWaits.push({ remainingSec: Math.max(0.01, Number(p.seconds || p.duration || 0.5)), actions: rem, mechId: mechId, ctx: ctx });
-          break;
-        }
-        if (act.type === 'variable.add') {
-          var vn = String(p.variable || 'puntos');
-          var nv = (Number(sim.variables.get(vn) || 0) || 0) + (Number(p.amount !== undefined ? p.amount : 1) || 0);
-          sim.variables.set(vn, nv);
-          if (sim.persistentVarNames.has(vn)) writeStoredVar(vn, nv);
-          if ((vn === 'puntos' || vn === 'score') && scoreSpan) scoreSpan.textContent = String(nv);
-        } else if (act.type === 'variable.set') {
-          var vs = String(p.variable || 'puntos');
-          var rawVal = p.value;
-          var parsedV = typeof rawVal === 'boolean' || typeof rawVal === 'number' ? rawVal : (!isNaN(Number(rawVal)) && String(rawVal).trim() !== '' ? Number(rawVal) : String(rawVal || ''));
-          sim.variables.set(vs, parsedV);
-          if (sim.persistentVarNames.has(vs)) writeStoredVar(vs, parsedV);
-          if ((vs === 'puntos' || vs === 'score') && scoreSpan) scoreSpan.textContent = String(parsedV);
-        } else if (act.type === 'audio.beep') {
-          var rp = Number(p.randomPitch || 0); var rv = Number(p.randomVolume || 0);
-          var pitch = Number(p.pitch || 1) + (rp > 0 ? (Math.random() * 2 - 1) * rp : 0);
-          var vol = Number(p.volume || 1) + (rv > 0 ? (Math.random() * 2 - 1) * rv : 0);
-          playSynth(p.preset || 'coin', Math.max(0.05, Math.min(2, vol)), pitch, p.channel || 'sfx');
-        } else if (act.type === 'audio.play') {
-          var rpA = Number(p.randomPitch || 0);
-          var pitchA = Number(p.pitch || 1) + (rpA > 0 ? (Math.random() * 2 - 1) * rpA : 0);
-          playAudioAsset(p.assetId || p.asset, Number(p.volume !== undefined ? p.volume : 1), pitchA, p.channel || 'sfx', Boolean(p.loop));
-        } else if (act.type === 'music.play') {
-          playMusicAsset(p.assetId || p.asset, p.volume !== undefined ? Number(p.volume) : 0.85, p.loop !== false, p.keepIfSame !== false);
-        } else if (act.type === 'music.stop') {
-          stopMusic();
-        } else if (act.type === 'audio.stopAll') {
-          stopAllAudio();
-        } else if (act.type === 'audio.setVolume') {
-          var ch = p.channel || 'master';
-          buses[ch] = Math.max(0, Math.min(1, Number(p.volume !== undefined ? p.volume : 0.8)));
-          syncBusGains();
-        } else if (act.type === 'object.destroy' || act.type === 'object.hide') {
-          var to = resolveActionTarget2D(p.target, objMap, ctx);
-          if (to && to.visible) {
-            to.visible = false;
-            (to.components || []).forEach(function (c) {
-              if (c.enabled && c.type === 'audio.sound_trigger' && c.config && c.config.event === 'onDestroy') {
-                var aid = String(c.config.audioAssetId || '');
-                var chD = c.config.channel || 'sfx';
-                var vD = Number(c.config.volume !== undefined ? c.config.volume : 1);
-                var pD = Number(c.config.pitch || 1);
-                if (aid) playAudioAsset(aid, vD, pD, chD, false);
-                else playSynth(c.config.preset || 'hit', vD, pD, chD);
-              }
-            });
+    function wrapRuleObj2D(obj, sim) {
+      if (!obj) return null;
+      if (obj.__raw) obj = obj.__raw;
+      if (obj.__ruleWrap) return obj.__ruleWrap;
+      var w = {
+        __raw: obj,
+        get id() { return obj.id; },
+        get name() { return obj.name; },
+        get tags() { return obj.tags || []; },
+        get layer() { return obj.layer; },
+        get parentId() { return obj.parentId; },
+        get visible() { return obj.visible; },
+        get x() { return obj.transform.x; },
+        get y() { return obj.transform.y; },
+        get z() { return 0; },
+        get screenX() { return (obj.transform.x - sim.cameraPos.x) * resolveZoom2DExport(sim.scene.cameraConfig); },
+        get screenY() { return (obj.transform.y - sim.cameraPos.y) * resolveZoom2DExport(sim.scene.cameraConfig); },
+        get flipped() { return Boolean(obj.sprite && obj.sprite.flipX); },
+        get animating() { return Boolean(obj.sprite && obj.sprite.animation && obj.sprite.animation.enabled && obj.sprite.animation.playing); },
+        get state() { return (obj.stateMachine && obj.stateMachine.currentState) || ''; },
+        get grounded() { var b = sim.bodies.get(obj.id); return Boolean(b && b.grounded); },
+        get vy() { var b = sim.bodies.get(obj.id); return b ? b.vy : 0; },
+        get hp() { var b = sim.bodies.get(obj.id); return b ? b.health : 100; },
+        get invulnerableTimer() { var b = sim.bodies.get(obj.id); return b ? b.invulnerableTimer : 0; },
+        get onWall() { var b = sim.bodies.get(obj.id); return Boolean(b && b.onWall); },
+        get onCeiling() { var b = sim.bodies.get(obj.id); return Boolean(b && b.onCeiling); },
+        get inWater() { var b = sim.bodies.get(obj.id); return Boolean(b && b.inWater); }
+      };
+      obj.__ruleWrap = w;
+      return w;
+    }
+
+    function make2DRulesAdapter(sim, objMap, solidsList) {
+      var adapter = {
+        store: sim.rulesStore,
+        resolveObject: function (ref, ctx) {
+          var raw = resolveActionTarget2D(ref, objMap, ctx);
+          return wrapRuleObj2D(raw, sim);
+        },
+        getAllObjects: function () {
+          return sim.scene.objects.map(function (o) { return wrapRuleObj2D(o, sim); });
+        },
+        findByTag: function (tag) {
+          return sim.scene.objects.filter(function (o) {
+            return o.visible && ((o.tags && o.tags.indexOf(tag) >= 0) || o.layer === tag || o.name === tag);
+          }).map(function (o) { return wrapRuleObj2D(o, sim); });
+        },
+        findInArea: function (areaRef) {
+          var aObj = resolveActionTarget2D(areaRef, objMap, {});
+          if (!aObj) return [];
+          var aCols = getWorldColliders(aObj);
+          return sim.scene.objects.filter(function (o) {
+            if (!o.visible || o.id === aObj.id) return false;
+            var oCols = getWorldColliders(o);
+            return aCols.some(function (ac) { return oCols.some(function (oc) { return colsOverlap(ac, oc); }); });
+          }).map(function (o) { return wrapRuleObj2D(o, sim); });
+        },
+        areTouching: function (a, b) {
+          var ra = a && (a.__raw || objMap.get(a.id));
+          var rb = b && (b.__raw || objMap.get(b.id));
+          if (!ra || !rb || !ra.visible || !rb.visible) return false;
+          var ca = getWorldColliders(ra), cb = getWorldColliders(rb);
+          return ca.some(function (x) { return cb.some(function (y) { return colsOverlap(x, y); }); });
+        },
+        isInArea: function (a, areaRef) {
+          var ra = a && (a.__raw || objMap.get(a.id));
+          var rb = resolveActionTarget2D(areaRef, objMap, {});
+          if (!ra || !rb || !ra.visible) return false;
+          var ca = getWorldColliders(ra), cb = getWorldColliders(rb);
+          return ca.some(function (x) { return cb.some(function (y) { return colsOverlap(x, y); }); });
+        },
+        isOnScreen: function (a) {
+          var ra = a && (a.__raw || objMap.get(a.id));
+          if (!ra || !ra.visible) return false;
+          var z = resolveZoom2DExport(sim.scene.cameraConfig);
+          var vw = stageW / z, vh = stageH / z;
+          return ra.transform.x >= sim.cameraPos.x - 40 && ra.transform.x <= sim.cameraPos.x + vw + 40 && ra.transform.y >= sim.cameraPos.y - 40 && ra.transform.y <= sim.cameraPos.y + vh + 40;
+        },
+        hasLineOfSight: function (a, b) {
+          var ra = a && (a.__raw || objMap.get(a.id));
+          var rb = b && (b.__raw || objMap.get(b.id));
+          if (!ra || !rb) return false;
+          return hasAiLos2D(ra.transform.x, ra.transform.y, rb.transform.x, rb.transform.y, solidsList || []);
+        },
+        distanceBetween: function (a, b) {
+          var ra = a && (a.__raw || objMap.get(a.id));
+          var rb = b && (b.__raw || objMap.get(b.id));
+          if (!ra || !rb) return 999999;
+          return Math.hypot(ra.transform.x - rb.transform.x, ra.transform.y - rb.transform.y);
+        },
+        readObjectProp: function (w, prop) {
+          var ro = w && (w.__raw || objMap.get(w.id));
+          return ro ? readObjProp(ro, prop, sim) : 0;
+        },
+        setVar: function (name, val) {
+          sim.variables.set(name, val);
+          if (sim.persistentVarNames.has(name)) writeStoredVar(name, val);
+          if ((name === 'puntos' || name === 'score') && scoreSpan) scoreSpan.textContent = String(val);
+        },
+        damageObject: function (objId, amount, invuln) {
+          var tgtO = objMap.get(objId);
+          if (tgtO) applyDamage(sim, tgtO, amount, invuln);
+        },
+        isKeyHeld: function (k) { return keyMatch(k, input); },
+        getPointer: function () { return { x: input.pointerX || 0, y: input.pointerY || 0 }; },
+        isCursorOver: function (w) {
+          var ro = w && (w.__raw || objMap.get(w.id));
+          if (!ro || !ro.visible || input.pointerX === undefined) return false;
+          var hw = Math.abs(ro.transform.width * ro.transform.scaleX) * 0.5;
+          var hh = Math.abs(ro.transform.height * ro.transform.scaleY) * 0.5;
+          return Math.abs(input.pointerX - ro.transform.x) <= hw && Math.abs(input.pointerY - ro.transform.y) <= hh;
+        },
+        checkGamepad: function (cond) {
+          var gp = pollGamepadState();
+          if (!gp) return false;
+          if (cond.type === 'input.gamepadButton') {
+            var btn = String(cond.value || 'jump').toLowerCase();
+            if (btn === 'jump' || btn === 'a') return gp.jump;
+            if (btn === 'action' || btn === 'x') return gp.action;
+            return gp.dash;
           }
-        } else if (act.type === 'object.show') {
-          var ts = resolveActionTarget2D(p.target, objMap, ctx); if (ts) ts.visible = true;
-        } else if (act.type === 'object.move') {
-          var tm = resolveActionTarget2D(p.target, objMap, ctx); if (tm) { tm.transform.x += Number(p.dx || 0); tm.transform.y += Number(p.dy || 0); }
-        } else if (act.type === 'object.teleport') {
-          var tt = resolveActionTarget2D(p.target, objMap, ctx);
-          if (tt) {
-            if (p.toCheckpoint && sim.checkpoint) { tt.transform.x = sim.checkpoint.x; tt.transform.y = sim.checkpoint.y; }
-            else { if (p.x !== undefined) tt.transform.x = Number(p.x); if (p.y !== undefined) tt.transform.y = Number(p.y); }
-            var tb = sim.bodies.get(tt.id); if (tb) { tb.vx = 0; tb.vy = 0; }
-          }
-        } else if (act.type === 'object.spawn') {
-          var tplO = resolveActionTarget2D(p.target, objMap, ctx);
-          if (tplO) {
-            var ancS = p.atObjectId ? resolveActionTarget2D(p.atObjectId, objMap, ctx) : null;
-            cloneIntoScene(sim, objMap, tplO, ancS ? ancS.transform.x + Number(p.offsetX || 0) : Number(p.x !== undefined ? p.x : tplO.transform.x), ancS ? ancS.transform.y + Number(p.offsetY || 0) : Number(p.y !== undefined ? p.y : tplO.transform.y));
-          }
-        } else if (act.type === 'object.setProperty') {
-          var spO = resolveActionTarget2D(p.target, objMap, ctx);
-          if (spO) {
-            var pr = String(p.property || 'opacity'); var pv = Number(p.value || 0);
-            if (pr === 'x') spO.transform.x = pv;
-            else if (pr === 'y') spO.transform.y = pv;
-            else if (pr === 'rotation') spO.transform.rotation = pv;
-            else if (pr === 'scaleX') spO.transform.scaleX = pv;
-            else if (pr === 'scaleY') spO.transform.scaleY = pv;
-            else if (pr === 'opacity') spO.opacity = Math.max(0, Math.min(1, pv));
-            else if (pr === 'flipX' && spO.sprite) spO.sprite.flipX = Boolean(p.value);
-            else if (pr === 'text' && spO.text) spO.text.text = String(p.value || '');
-          }
-        } else if (act.type === 'object.rotateToward') {
-          var rtO = resolveActionTarget2D(p.target, objMap, ctx); var lkO = resolveActionTarget2D(p.lookAtTarget, objMap, ctx);
-          if (rtO && lkO) rtO.transform.rotation = (Math.atan2(lkO.transform.y - rtO.transform.y, lkO.transform.x - rtO.transform.x) * 180) / Math.PI;
-        } else if (act.type === 'object.flash') {
-          var flO = resolveActionTarget2D(p.target, objMap, ctx); var flC = String(p.color || '#ffffff'); var flD = Math.max(0.05, Number(p.duration || 0.18));
-          if (flO) sim.flashTimers.set(flO.id, { color: flC, remaining: flD });
-          else sim.screenFlash = { color: flC, alpha: 0.7, duration: flD, age: 0 };
-        } else if (act.type === 'component.toggle') {
-          var ctO = resolveActionTarget2D(p.target, objMap, ctx);
-          if (ctO && p.componentType) (ctO.components || []).forEach(function (c) { if (c.type === p.componentType) c.enabled = p.enabled === 'toggle' ? !c.enabled : Boolean(p.enabled !== false); });
-        } else if (act.type === 'physics.impulse') {
-          var io = resolveActionTarget2D(p.target, objMap, ctx);
-          var ib = io ? sim.bodies.get(io.id) : null; if (ib) { ib.vx += Number(p.ix || 0); ib.vy += Number(p.iy || 0); }
-        } else if (act.type === 'physics.force') {
-          var fo2 = resolveActionTarget2D(p.target, objMap, ctx);
-          var fb = fo2 ? sim.bodies.get(fo2.id) : null; if (fb) { fb.ax += Number(p.fx || 0); fb.ay += Number(p.fy || 0); }
-        } else if (act.type === 'physics.setVelocity') {
-          var vo = resolveActionTarget2D(p.target, objMap, ctx);
-          var vb = vo ? sim.bodies.get(vo.id) : null;
-          if (vb) { if (p.vx !== undefined && p.vx !== '') vb.vx = Number(p.vx); if (p.vy !== undefined && p.vy !== '') vb.vy = Number(p.vy); }
-        } else if (act.type === 'health.damage') {
-          var ho = resolveActionTarget2D(p.target, objMap, ctx);
-          if (ho) applyDamage(sim, ho, Math.max(0, Number(p.amount || 10)), Number(p.invulnerability !== undefined ? p.invulnerability : 0.35));
-        } else if (act.type === 'health.heal') {
-          var hho = resolveActionTarget2D(p.target, objMap, ctx);
-          var hbo = hho ? sim.bodies.get(hho.id) : null;
-          if (hbo) { hbo.health = Math.min(hbo.maxHealth, hbo.health + Math.max(0, Number(p.amount || 20))); sim.variables.set('salud', hbo.health); }
-        } else if (act.type === 'animation.play') {
-          var anO = resolveActionTarget2D(p.target, objMap, ctx);
-          if (anO && anO.sprite && anO.sprite.animation) {
-            anO.sprite.animation.enabled = true; anO.sprite.animation.playing = true;
-            if (p.clip) anO.sprite.animation.activeClip = String(p.clip);
-          }
-        } else if (act.type === 'tween.play') {
-          var twO = resolveActionTarget2D(p.target, objMap, ctx); var tName = String(p.trackName || '').trim();
-          if (twO && twO.tweens) {
-            twO.tweens.forEach(function (tr) {
-              if (!tName || tr.name === tName || tr.id === tName) sim.tweenStates.set(twO.id + ':' + tr.id, { elapsed: 0, playing: true });
-            });
-          }
-        } else if (act.type === 'state.set') {
-          var stObj = resolveActionTarget2D(p.target, objMap, ctx);
-          if (stObj) stObj.stateMachine = { currentState: String(p.state || 'idle'), states: (stObj.stateMachine && stObj.stateMachine.states) || [] };
-        } else if (act.type === 'checkpoint.save') {
-          var cpo = resolveActionTarget2D(p.target, objMap, ctx); if (cpo) sim.checkpoint = { x: cpo.transform.x, y: cpo.transform.y };
-        } else if (act.type === 'scene.load' && p.sceneId) {
-          sim.pendingSceneCommand = { kind: 'load', sceneId: String(p.sceneId), transition: p.transition || 'fadeBlack' };
-        } else if (act.type === 'scene.overlay' && p.sceneId) {
-          sim.pendingSceneCommand = { kind: 'overlay', sceneId: String(p.sceneId), transition: p.transition || 'none' };
-        } else if (act.type === 'scene.pop') {
-          sim.pendingSceneCommand = { kind: 'pop' };
-        } else if (act.type === 'scene.restart') {
-          sim.pendingSceneCommand = { kind: 'restart', transition: p.transition || 'fadeBlack' };
-        } else if (act.type === 'scene.nextLevel') {
-          sim.pendingSceneCommand = { kind: 'nextLevel', sceneId: sim.scene.nextSceneId, transition: p.transition || 'fadeBlack' };
-        } else if (act.type === 'scene.pause') {
-          setPaused(!paused);
-        } else if (act.type === 'prefab.spawn' && prefabMap.has(p.prefabId)) {
-          var pf = prefabMap.get(p.prefabId);
-          var anc = p.atObjectId ? resolveActionTarget2D(p.atObjectId, objMap, ctx) : null;
-          var sx = anc ? anc.transform.x + Number(p.offsetX || 0) : Number(p.x || 640);
-          var sy = anc ? anc.transform.y + Number(p.offsetY || 0) : Number(p.y || 360);
-          var rootOrig = pf.objects.find(function (o) { return o.id === pf.rootObjectId; }) || pf.objects[0];
-          var bx = rootOrig ? rootOrig.transform.x : 0; var by = rootOrig ? rootOrig.transform.y : 0;
-          pf.objects.forEach(function (orig, idx) {
-            var copy = cloneData(orig);
-            copy.id = 'inst_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) + '_' + idx;
-            copy.parentId = null;
-            copy.transform.x = sx + (orig.transform.x - bx);
-            copy.transform.y = sy + (orig.transform.y - by);
-            sim.scene.objects.push(copy);
-            sim.bodies.set(copy.id, createBodyForObj(copy));
-            objMap.set(copy.id, copy);
-            var dn = createDisplayForObject(copy, sim);
-            sim.nodeMap.set(copy.id, dn);
-            sceneRoot.addChild(dn);
+          return Math.hypot(gp.x, gp.y) > 0.25;
+        },
+        getSceneName: function () { return sim.scene.name || ''; },
+        getSceneId: function () { return sim.scene.id || ''; },
+        isPaused: function () { return Boolean(paused); },
+        isAudioPlaying: function (assetId) {
+          return Boolean(currentMusic && (!assetId || currentMusic.assetId === assetId));
+        },
+        callSubroutine: function (nameOrId, ctx, paramVars) {
+          var sub = (sim.scene.mechanics || []).find(function (m) {
+            return m.enabled && m.trigger && m.trigger.event === 'rule.subroutine' && (m.id === nameOrId || m.name === nameOrId || m.trigger.eventName === nameOrId);
           });
-        } else if (act.type === 'camera.shake') {
-          sim.shakeIntensity = Math.max(sim.shakeIntensity, Number(p.intensity || 8));
-          sim.shakeRemaining = Math.max(sim.shakeRemaining, Number(p.duration || 0.25));
-        } else if (act.type === 'particles.burst') {
-          var ptObj = resolveActionTarget2D(p.target, objMap, ctx);
-          var ptW = ptObj ? (ptObj.parentId ? getWorldTransform2D(ptObj, objMap) : ptObj.transform) : null;
-          sim.particles.push({ x: ptW ? ptW.x : stageW / 2, y: ptW ? ptW.y : stageH / 2, color: parseColor(p.color, 0x34d399), count: Math.min(24, Number(p.count || 12)), age: 0, duration: 0.45 });
-        } else if (act.type === 'particles.emit') {
-          var peObj = resolveActionTarget2D(p.target, objMap, ctx);
-          var peW = peObj ? (peObj.parentId ? getWorldTransform2D(peObj, objMap) : peObj.transform) : null;
-          var defs = getParticleDefaults(p.preset || 'explosion');
-          emitBurstFromConfig(sim, peW ? peW.x : Number(p.x || stageW / 2), peW ? peW.y : Number(p.y || stageH / 2), Object.assign({}, defs, { colorStart: p.color || defs.colorStart }), Math.max(4, Math.min(48, Number(p.count || 18))));
-        } else if (act.type === 'storage.save') {
-          var svn = String(p.variable || 'puntos');
-          if (sim.variables.has(svn)) { sim.persistentVarNames.add(svn); writeStoredVar(svn, sim.variables.get(svn)); }
-        } else if (act.type === 'storage.load') {
-          var lvn = String(p.variable || 'puntos');
-          var lv = readStoredVar(lvn, sim.variables.has(lvn) ? sim.variables.get(lvn) : 0);
-          sim.variables.set(lvn, lv);
-          if ((lvn === 'puntos' || lvn === 'score') && scoreSpan) scoreSpan.textContent = String(lv);
-        } else if (act.type === 'leaderboard.submit') {
-          var lvar = String(p.variable || 'puntos');
-          var scVal = Number(sim.variables.get(lvar) || 0) || 0;
-          var pName = String(p.playerName || 'Jugador').trim() || 'Jugador';
-          if (window.NexusPortal && window.NexusPortal.submitScore) {
-            sharedLeaderboard = window.NexusPortal.submitScore('default', scVal, pName);
-          } else {
-            sharedLeaderboard.push({ name: pName, score: Math.round(scVal), date: Date.now() });
-            sharedLeaderboard.sort(function (a, b) { return b.score - a.score; });
-            sharedLeaderboard = sharedLeaderboard.slice(0, 10);
-          }
-          sim.leaderboard = sharedLeaderboard.slice(0, 10);
-          sim.leaderboardDirty = true;
-        } else if (act.type === 'event.emit' && p.eventName) {
-          sim.emittedEvents.push(String(p.eventName));
-        } else if (act.type === 'ui.openInterface' && p.target) {
-          setWidgetDisplay(String(p.target), 'open');
-        } else if (act.type === 'ui.closeInterface' && p.target) {
-          setWidgetDisplay(String(p.target), 'close');
-        } else if (act.type === 'ui.toggleInterface' && p.target) {
-          setWidgetDisplay(String(p.target), 'toggle');
-        } else if (act.type === 'dialogue.start') {
-          startDialogue2D(String(p.dialogueId || p.target || ''));
-        } else if (act.type === 'script.call' && p.methodName) {
-          var mName = String(p.methodName).trim();
-          var argArr = p.arg !== undefined && p.arg !== '' ? [p.arg] : null;
-          var targetO = p.target ? resolveActionTarget2D(String(p.target), objMap, ctx) : null;
-          if (targetO) {
-            try {
-              var th = makeScriptHandle2D(targetO, sim, objMap, {});
-              if (argArr) th.call(mName, argArr[0]);
-              else th.call(mName);
-            } catch (err) { console.warn('[NEXUS script.call]', err); }
-          } else if (p.scriptId) {
-            var scE = compiledScripts2D.get(String(p.scriptId));
-            if (scE && scE.hooks && typeof scE.hooks[mName] === 'function') {
-              var mFn = scE.hooks[mName];
-              var apiCall = makeScriptApi2D(sim, objMap, 0);
-              var calledObj = false;
-              sim.scene.objects.forEach(function (so) {
-                var sb = (so.scriptBindings || []).find(function (b) { return b.enabled && b.scriptId === String(p.scriptId); });
-                if (sb) {
-                  calledObj = true;
-                  var sh = makeScriptHandle2D(so, sim, objMap, Object.assign({}, scE.hooks.params || {}, sb.params || {}));
-                  var fArgs = argArr ? [sh, argArr[0], apiCall] : (mFn.length >= 3 ? [sh, undefined, apiCall] : [sh, apiCall]);
-                  try { mFn.apply(scE.hooks, fArgs); } catch (err) { console.warn('[NEXUS script.call]', scE.name, err); }
+          if (sub) nxExecuteMechanicWithBranches(sub, adapter, ctx, paramVars);
+        },
+        executeAction: function (act, ctx, localVars, paramVars) {
+          var p = act.parameters || {};
+          var at = act.type;
+          if (at === 'audio.beep') {
+            var rp = Number(p.randomPitch || 0); var rv = Number(p.randomVolume || 0);
+            var pitch = Number(p.pitch || 1) + (rp > 0 ? (Math.random() * 2 - 1) * rp : 0);
+            var vol = Number(p.volume || 1) + (rv > 0 ? (Math.random() * 2 - 1) * rv : 0);
+            playSynth(p.preset || 'coin', Math.max(0.05, Math.min(2, vol)), pitch, p.channel || 'sfx');
+          } else if (at === 'audio.play') {
+            var rpA = Number(p.randomPitch || 0);
+            var pitchA = Number(p.pitch || 1) + (rpA > 0 ? (Math.random() * 2 - 1) * rpA : 0);
+            playAudioAsset(p.assetId || p.asset, Number(p.volume !== undefined ? p.volume : 1), pitchA, p.channel || 'sfx', Boolean(p.loop));
+          } else if (at === 'music.play') {
+            playMusicAsset(p.assetId || p.asset, p.volume !== undefined ? Number(p.volume) : 0.85, p.loop !== false, p.keepIfSame !== false);
+          } else if (at === 'music.stop') {
+            stopMusic();
+          } else if (at === 'audio.stopAll') {
+            stopAllAudio();
+          } else if (at === 'audio.setVolume') {
+            var ch = p.channel || 'master';
+            buses[ch] = Math.max(0, Math.min(1, Number(p.volume !== undefined ? p.volume : 0.8)));
+            syncBusGains();
+          } else if (at === 'object.destroy' || at === 'object.hide') {
+            var to = resolveActionTarget2D(p.target, objMap, ctx);
+            if (to && to.visible) {
+              to.visible = false;
+              sim.rulesStore.eventQueue.push({ event: 'object.destroyed', extra: { targetId: to.id } });
+              (to.components || []).forEach(function (c) {
+                if (c.enabled && c.type === 'audio.sound_trigger' && c.config && c.config.event === 'onDestroy') {
+                  var aid = String(c.config.audioAssetId || '');
+                  var chD = c.config.channel || 'sfx';
+                  var vD = Number(c.config.volume !== undefined ? c.config.volume : 1);
+                  var pD = Number(c.config.pitch || 1);
+                  if (aid) playAudioAsset(aid, vD, pD, chD, false);
+                  else playSynth(c.config.preset || 'hit', vD, pD, chD);
                 }
               });
-              if (!calledObj) {
-                var scH = makeSceneScriptHandle2D(String(p.scriptId), sim, objMap, Object.assign({}, scE.hooks.params || {}));
-                var sArgs = argArr ? [scH, argArr[0], apiCall] : (mFn.length >= 3 ? [scH, undefined, apiCall] : [scH, apiCall]);
-                try { mFn.apply(scE.hooks, sArgs); } catch (err) { console.warn('[NEXUS script.call]', scE.name, err); }
+            }
+          } else if (at === 'object.show') {
+            var ts = resolveActionTarget2D(p.target, objMap, ctx); if (ts) ts.visible = true;
+          } else if (at === 'object.move') {
+            var tm = resolveActionTarget2D(p.target, objMap, ctx);
+            if (tm) {
+              tm.transform.x += Number(nxEvalExpr(p.dx || 0, sim.variables, localVars, paramVars, ctx));
+              tm.transform.y += Number(nxEvalExpr(p.dy || 0, sim.variables, localVars, paramVars, ctx));
+            }
+          } else if (at === 'object.teleport') {
+            var tt = resolveActionTarget2D(p.target, objMap, ctx);
+            if (tt) {
+              if (p.toCheckpoint && sim.checkpoint) { tt.transform.x = sim.checkpoint.x; tt.transform.y = sim.checkpoint.y; }
+              else {
+                if (p.x !== undefined && p.x !== '') tt.transform.x = Number(nxEvalExpr(p.x, sim.variables, localVars, paramVars, ctx));
+                if (p.y !== undefined && p.y !== '') tt.transform.y = Number(nxEvalExpr(p.y, sim.variables, localVars, paramVars, ctx));
+              }
+              var tb = sim.bodies.get(tt.id); if (tb) { tb.vx = 0; tb.vy = 0; }
+            }
+          } else if (at === 'object.spawn') {
+            var tplO = resolveActionTarget2D(p.target, objMap, ctx);
+            if (tplO) {
+              var ancS = p.atObjectId ? resolveActionTarget2D(p.atObjectId, objMap, ctx) : null;
+              var cloned = cloneIntoScene(sim, objMap, tplO, ancS ? ancS.transform.x + Number(p.offsetX || 0) : Number(p.x !== undefined ? nxEvalExpr(p.x, sim.variables, localVars, paramVars, ctx) : tplO.transform.x), ancS ? ancS.transform.y + Number(p.offsetY || 0) : Number(p.y !== undefined ? nxEvalExpr(p.y, sim.variables, localVars, paramVars, ctx) : tplO.transform.y));
+              if (cloned) sim.rulesStore.eventQueue.push({ event: 'object.created', extra: { targetId: cloned.id } });
+            }
+          } else if (at === 'object.setProperty') {
+            var spO = resolveActionTarget2D(p.target, objMap, ctx);
+            if (spO) {
+              var pr = String(p.property || 'opacity');
+              var rawPv = nxEvalExpr(p.value, sim.variables, localVars, paramVars, ctx);
+              var pv = Number(rawPv || 0);
+              if (pr === 'x') spO.transform.x = pv;
+              else if (pr === 'y') spO.transform.y = pv;
+              else if (pr === 'rotation') spO.transform.rotation = pv;
+              else if (pr === 'scaleX') spO.transform.scaleX = pv;
+              else if (pr === 'scaleY') spO.transform.scaleY = pv;
+              else if (pr === 'opacity') spO.opacity = Math.max(0, Math.min(1, pv));
+              else if (pr === 'flipX' && spO.sprite) spO.sprite.flipX = Boolean(rawPv);
+              else if (pr === 'text' && spO.text) spO.text.text = String(p.value || '');
+            }
+          } else if (at === 'object.setColor') {
+            var scO = resolveActionTarget2D(p.target, objMap, ctx);
+            if (scO) {
+              var colHex = String(p.color || '#ffffff');
+              if (scO.rectangle) scO.rectangle.fillColor = colHex;
+              if (scO.circle) scO.circle.fillColor = colHex;
+              if (scO.sprite) scO.sprite.tint = colHex;
+              if (scO.text) scO.text.color = colHex;
+            }
+          } else if (at === 'object.flip') {
+            var fpO = resolveActionTarget2D(p.target, objMap, ctx);
+            if (fpO && fpO.sprite) fpO.sprite.flipX = p.flip === 'toggle' ? !fpO.sprite.flipX : (p.flip !== false && p.flip !== 'false');
+          } else if (at === 'object.addTag' || at === 'object.removeTag') {
+            var tgO = resolveActionTarget2D(p.target, objMap, ctx);
+            var tName2 = String(p.tag || '').trim();
+            if (tgO && tName2) {
+              if (!Array.isArray(tgO.tags)) tgO.tags = [];
+              if (at === 'object.addTag' && tgO.tags.indexOf(tName2) < 0) tgO.tags.push(tName2);
+              else if (at === 'object.removeTag') tgO.tags = tgO.tags.filter(function (x) { return x !== tName2; });
+            }
+          } else if (at === 'object.rotateToward') {
+            var rtO = resolveActionTarget2D(p.target, objMap, ctx); var lkO = resolveActionTarget2D(p.lookAtTarget, objMap, ctx);
+            if (rtO && lkO) rtO.transform.rotation = (Math.atan2(lkO.transform.y - rtO.transform.y, lkO.transform.x - rtO.transform.x) * 180) / Math.PI;
+          } else if (at === 'object.flash') {
+            var flO = resolveActionTarget2D(p.target, objMap, ctx); var flC = String(p.color || '#ffffff'); var flD = Math.max(0.05, Number(p.duration || 0.18));
+            if (flO) sim.flashTimers.set(flO.id, { color: flC, remaining: flD });
+            else sim.screenFlash = { color: flC, alpha: 0.7, duration: flD, age: 0 };
+          } else if (at === 'component.toggle') {
+            var ctO = resolveActionTarget2D(p.target, objMap, ctx);
+            if (ctO && p.componentType) (ctO.components || []).forEach(function (c) { if (c.type === p.componentType) c.enabled = p.enabled === 'toggle' ? !c.enabled : Boolean(p.enabled !== false); });
+          } else if (at === 'physics.impulse') {
+            var io = resolveActionTarget2D(p.target, objMap, ctx);
+            var ib = io ? sim.bodies.get(io.id) : null; if (ib) { ib.vx += Number(p.ix || 0); ib.vy += Number(p.iy || 0); }
+          } else if (at === 'physics.force') {
+            var fo2 = resolveActionTarget2D(p.target, objMap, ctx);
+            var fb = fo2 ? sim.bodies.get(fo2.id) : null; if (fb) { fb.ax += Number(p.fx || 0); fb.ay += Number(p.fy || 0); }
+          } else if (at === 'physics.setVelocity') {
+            var vo = resolveActionTarget2D(p.target, objMap, ctx);
+            var vb = vo ? sim.bodies.get(vo.id) : null;
+            if (vb) { if (p.vx !== undefined && p.vx !== '') vb.vx = Number(p.vx); if (p.vy !== undefined && p.vy !== '') vb.vy = Number(p.vy); }
+          } else if (at === 'physics.explosion') {
+            var exO = p.target ? resolveActionTarget2D(p.target, objMap, ctx) : null;
+            var exX = exO ? exO.transform.x : Number(p.x || stageW * 0.5);
+            var exY = exO ? exO.transform.y : Number(p.y || stageH * 0.5);
+            var exR = Math.max(40, Number(p.radius || 180));
+            var exF = Number(p.force || 520);
+            sim.scene.objects.forEach(function (o) {
+              if (!o.visible) return;
+              var d = Math.hypot(o.transform.x - exX, o.transform.y - exY);
+              if (d > 0.1 && d <= exR) {
+                var bd = sim.bodies.get(o.id);
+                var falloff = 1 - d / exR;
+                if (bd) { bd.vx += ((o.transform.x - exX) / d) * exF * falloff; bd.vy += ((o.transform.y - exY) / d) * exF * falloff; }
+                if (p.damage) applyDamage(sim, o, Number(p.damage) * falloff, 0.1);
+              }
+            });
+            sim.particles.push({ x: exX, y: exY, color: 0xf97316, count: 16, age: 0, duration: 0.45 });
+          } else if (at === 'combat.shoot') {
+            var shO = resolveActionTarget2D(p.target, objMap, ctx);
+            if (shO) {
+              var spd = Number(p.speed || 420);
+              var angD = p.angleDeg !== undefined ? Number(p.angleDeg) : (shO.sprite && shO.sprite.flipX ? 180 : 0);
+              var radS = (angD * Math.PI) / 180;
+              spawnProjRuntime(sim, objMap, shO, Math.cos(radS) * spd, Math.sin(radS) * spd, Number(p.damage || 25), String(p.color || '#facc15'), shO.layer === 'Enemy' ? 'Enemy' : 'Player', p.homingTag ? String(p.homingTag) : undefined);
+            }
+          } else if (at === 'combat.damageArea') {
+            var daO = p.target ? resolveActionTarget2D(p.target, objMap, ctx) : null;
+            var daX = daO ? daO.transform.x : Number(p.x || stageW * 0.5);
+            var daY = daO ? daO.transform.y : Number(p.y || stageH * 0.5);
+            var daR = Math.max(20, Number(p.radius || 120));
+            var daD = Number(p.damage || 25);
+            sim.scene.objects.forEach(function (o) {
+              if (!o.visible || (daO && o.id === daO.id)) return;
+              if (p.tag && (!o.tags || o.tags.indexOf(String(p.tag)) < 0)) return;
+              if (Math.hypot(o.transform.x - daX, o.transform.y - daY) <= daR) applyDamage(sim, o, daD, 0.1);
+            });
+          } else if (at === 'combat.knockback') {
+            var kbO = resolveActionTarget2D(p.target, objMap, ctx);
+            var kbB = kbO ? sim.bodies.get(kbO.id) : null;
+            if (kbB) {
+              var srcK = p.fromTarget ? resolveActionTarget2D(p.fromTarget, objMap, ctx) : (ctx && ctx.other ? (ctx.other.__raw || ctx.other) : null);
+              var dxK = srcK ? (kbO.transform.x - srcK.transform.x) : 1;
+              var dyK = srcK ? (kbO.transform.y - srcK.transform.y) : -0.5;
+              var lK = Math.hypot(dxK, dyK) || 1;
+              var impK = Number(p.force || 320);
+              kbB.vx += (dxK / lK) * impK;
+              kbB.vy += (dyK / lK) * impK - 120;
+            }
+          } else if (at === 'health.damage') {
+            var ho = resolveActionTarget2D(p.target, objMap, ctx);
+            if (ho) applyDamage(sim, ho, Math.max(0, Number(p.amount || 10)), Number(p.invulnerability !== undefined ? p.invulnerability : 0.35));
+          } else if (at === 'health.heal') {
+            var hho = resolveActionTarget2D(p.target, objMap, ctx);
+            var hbo = hho ? sim.bodies.get(hho.id) : null;
+            if (hbo) { hbo.health = Math.min(hbo.maxHealth, hbo.health + Math.max(0, Number(p.amount || 20))); sim.variables.set('salud', hbo.health); }
+          } else if (at === 'animation.play') {
+            var anO = resolveActionTarget2D(p.target, objMap, ctx);
+            if (anO && anO.sprite && anO.sprite.animation) {
+              anO.sprite.animation.enabled = true; anO.sprite.animation.playing = true;
+              if (p.clip) anO.sprite.animation.activeClip = String(p.clip);
+            }
+          } else if (at === 'tween.play') {
+            var twO = resolveActionTarget2D(p.target, objMap, ctx); var tName = String(p.trackName || '').trim();
+            if (twO && twO.tweens) {
+              twO.tweens.forEach(function (tr) {
+                if (!tName || tr.name === tName || tr.id === tName) sim.tweenStates.set(twO.id + ':' + tr.id, { elapsed: 0, playing: true });
+              });
+            }
+          } else if (at === 'state.set') {
+            var stObj = resolveActionTarget2D(p.target, objMap, ctx);
+            if (stObj) stObj.stateMachine = { currentState: String(p.state || 'idle'), states: (stObj.stateMachine && stObj.stateMachine.states) || [] };
+          } else if (at === 'checkpoint.save') {
+            var cpo = resolveActionTarget2D(p.target, objMap, ctx); if (cpo) sim.checkpoint = { x: cpo.transform.x, y: cpo.transform.y };
+          } else if (at === 'scene.load' && p.sceneId) {
+            sim.pendingSceneCommand = { kind: 'load', sceneId: String(p.sceneId), transition: p.transition || 'fadeBlack' };
+          } else if (at === 'scene.overlay' && p.sceneId) {
+            sim.pendingSceneCommand = { kind: 'overlay', sceneId: String(p.sceneId), transition: p.transition || 'none' };
+          } else if (at === 'scene.pop') {
+            sim.pendingSceneCommand = { kind: 'pop' };
+          } else if (at === 'scene.restart') {
+            sim.pendingSceneCommand = { kind: 'restart', transition: p.transition || 'fadeBlack' };
+          } else if (at === 'scene.nextLevel') {
+            sim.pendingSceneCommand = { kind: 'nextLevel', sceneId: sim.scene.nextSceneId, transition: p.transition || 'fadeBlack' };
+          } else if (at === 'scene.pause') {
+            setPaused(p.paused !== undefined ? Boolean(p.paused) : !paused);
+          } else if (at === 'prefab.spawn' && prefabMap.has(p.prefabId)) {
+            var pf = prefabMap.get(p.prefabId);
+            var anc = p.atObjectId ? resolveActionTarget2D(p.atObjectId, objMap, ctx) : null;
+            var sx = anc ? anc.transform.x + Number(p.offsetX || 0) : Number(p.x !== undefined ? nxEvalExpr(p.x, sim.variables, localVars, paramVars, ctx) : 640);
+            var sy = anc ? anc.transform.y + Number(p.offsetY || 0) : Number(p.y !== undefined ? nxEvalExpr(p.y, sim.variables, localVars, paramVars, ctx) : 360);
+            var rootOrig = pf.objects.find(function (o) { return o.id === pf.rootObjectId; }) || pf.objects[0];
+            var bx = rootOrig ? rootOrig.transform.x : 0; var by = rootOrig ? rootOrig.transform.y : 0;
+            pf.objects.forEach(function (orig, idx) {
+              var copy = cloneData(orig);
+              copy.id = 'inst_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) + '_' + idx;
+              copy.parentId = null;
+              copy.transform.x = sx + (orig.transform.x - bx);
+              copy.transform.y = sy + (orig.transform.y - by);
+              sim.scene.objects.push(copy);
+              sim.bodies.set(copy.id, createBodyForObj(copy));
+              objMap.set(copy.id, copy);
+              var dn = createDisplayForObject(copy, sim);
+              sim.nodeMap.set(copy.id, dn);
+              sceneRoot.addChild(dn);
+              sim.rulesStore.eventQueue.push({ event: 'object.created', extra: { targetId: copy.id } });
+            });
+          } else if (at === 'camera.shake') {
+            sim.shakeIntensity = Math.max(sim.shakeIntensity, Number(p.intensity || 8));
+            sim.shakeRemaining = Math.max(sim.shakeRemaining, Number(p.duration || 0.25));
+          } else if (at === 'camera.follow' && p.target) {
+            var cfO = resolveActionTarget2D(p.target, objMap, ctx);
+            if (cfO) sim.cameraFollowOverrideId = cfO.id;
+          } else if (at === 'particles.burst') {
+            var ptObj = resolveActionTarget2D(p.target, objMap, ctx);
+            var ptW = ptObj ? (ptObj.parentId ? getWorldTransform2D(ptObj, objMap) : ptObj.transform) : null;
+            sim.particles.push({ x: ptW ? ptW.x : stageW / 2, y: ptW ? ptW.y : stageH / 2, color: parseColor(p.color, 0x34d399), count: Math.min(24, Number(p.count || 12)), age: 0, duration: 0.45 });
+          } else if (at === 'particles.emit' || at === 'vfx.emit') {
+            var peObj = resolveActionTarget2D(p.target, objMap, ctx);
+            var peW = peObj ? (peObj.parentId ? getWorldTransform2D(peObj, objMap) : peObj.transform) : null;
+            var defs = getParticleDefaults(p.preset || 'explosion');
+            emitBurstFromConfig(sim, peW ? peW.x : Number(p.x || stageW / 2), peW ? peW.y : Number(p.y || stageH / 2), Object.assign({}, defs, { colorStart: p.color || defs.colorStart }), Math.max(4, Math.min(48, Number(p.count || 18))));
+          } else if (at === 'storage.save') {
+            var svn = String(p.variable || 'puntos');
+            if (sim.variables.has(svn)) { sim.persistentVarNames.add(svn); writeStoredVar(svn, sim.variables.get(svn)); }
+          } else if (at === 'storage.load') {
+            var lvn = String(p.variable || 'puntos');
+            var lv = readStoredVar(lvn, sim.variables.has(lvn) ? sim.variables.get(lvn) : 0);
+            sim.variables.set(lvn, lv);
+            if ((lvn === 'puntos' || lvn === 'score') && scoreSpan) scoreSpan.textContent = String(lv);
+          } else if (at === 'leaderboard.submit') {
+            var lvar = String(p.variable || 'puntos');
+            var scVal = Number(sim.variables.get(lvar) || 0) || 0;
+            var pName = String(p.playerName || 'Jugador').trim() || 'Jugador';
+            if (window.NexusPortal && window.NexusPortal.submitScore) {
+              sharedLeaderboard = window.NexusPortal.submitScore('default', scVal, pName);
+            } else {
+              sharedLeaderboard.push({ name: pName, score: Math.round(scVal), date: Date.now() });
+              sharedLeaderboard.sort(function (a, b) { return b.score - a.score; });
+              sharedLeaderboard = sharedLeaderboard.slice(0, 10);
+            }
+            sim.leaderboard = sharedLeaderboard.slice(0, 10);
+            sim.leaderboardDirty = true;
+          } else if (at === 'event.emit' && p.eventName) {
+            sim.emittedEvents.push(String(p.eventName));
+          } else if (at === 'ui.openInterface' && p.target) {
+            setWidgetDisplay(String(p.target), 'open');
+          } else if (at === 'ui.closeInterface' && p.target) {
+            setWidgetDisplay(String(p.target), 'close');
+          } else if (at === 'ui.toggleInterface' && p.target) {
+            setWidgetDisplay(String(p.target), 'toggle');
+          } else if (at === 'dialogue.start') {
+            startDialogue2D(String(p.dialogueId || p.target || ''));
+          } else if (at === 'object.spawnInArea') {
+            var tplA = resolveActionTarget2D(p.target, objMap, ctx);
+            if (tplA) {
+              var mnX = Number(nxEvalExpr(p.minX !== undefined ? p.minX : 100, sim.variables, localVars, paramVars, ctx));
+              var mxX = Number(nxEvalExpr(p.maxX !== undefined ? p.maxX : 1100, sim.variables, localVars, paramVars, ctx));
+              var mnY = Number(nxEvalExpr(p.minY !== undefined ? p.minY : 100, sim.variables, localVars, paramVars, ctx));
+              var mxY = Number(nxEvalExpr(p.maxY !== undefined ? p.maxY : 600, sim.variables, localVars, paramVars, ctx));
+              var clA = cloneIntoScene(sim, objMap, tplA, mnX + Math.random() * (mxX - mnX), mnY + Math.random() * (mxY - mnY));
+              if (clA) sim.rulesStore.eventQueue.push({ event: 'object.created', extra: { targetId: clA.id } });
+            }
+          } else if (at === 'object.setParent') {
+            var chO = resolveActionTarget2D(p.target, objMap, ctx);
+            var paO = p.parentTarget ? resolveActionTarget2D(p.parentTarget, objMap, ctx) : null;
+            if (chO) chO.parentId = paO ? paO.id : null;
+          } else if (at === 'object.setSolid') {
+            var solO = resolveActionTarget2D(p.target, objMap, ctx);
+            if (solO && solO.collider) solO.collider.isTrigger = p.solid === false || p.solid === 'false';
+          } else if (at === 'object.shake') {
+            var shO2 = resolveActionTarget2D(p.target, objMap, ctx);
+            if (shO2) sim.flashTimers.set(shO2.id, { color: '#ffffff', remaining: Number(p.duration || 0.2) });
+          } else if (at === 'object.setSprite' || at === 'ui.setImage' || at === 'ui.setColor') {
+            var sprO = resolveActionTarget2D(p.target, objMap, ctx);
+            if (sprO) {
+              if (p.assetId && sprO.sprite) sprO.sprite.assetId = String(p.assetId);
+              if (p.color) {
+                if (sprO.rectangle) sprO.rectangle.fillColor = String(p.color);
+                if (sprO.circle) sprO.circle.fillColor = String(p.color);
+                if (sprO.text) sprO.text.color = String(p.color);
+              }
+            }
+          } else if (at === 'physics.setGravity' || at === 'physics.setMass' || at === 'physics.setFriction' || at === 'physics.setRestitution') {
+            var phO = resolveActionTarget2D(p.target, objMap, ctx);
+            if (phO) {
+              if (!phO.rigidbody) phO.rigidbody = { bodyType: 'dynamic', gravityScale: 1, mass: 1, friction: 0.4, restitution: 0.2 };
+              if (at === 'physics.setGravity') phO.rigidbody.gravityScale = Number(p.gravityScale !== undefined ? p.gravityScale : 1);
+              if (at === 'physics.setMass') phO.rigidbody.mass = Math.max(0.05, Number(p.mass || 1));
+              if (at === 'physics.setFriction') phO.rigidbody.friction = Math.max(0, Number(p.friction !== undefined ? p.friction : 0.4));
+              if (at === 'physics.setRestitution') phO.rigidbody.restitution = Math.max(0, Number(p.restitution !== undefined ? p.restitution : 0.6));
+            }
+          } else if (at === 'physics.raycast') {
+            var rcO = resolveActionTarget2D(p.target, objMap, ctx);
+            if (rcO) {
+              var rcRad = (Number(p.angleDeg || 0) * Math.PI) / 180;
+              var rcMax = Math.max(10, Number(p.maxDist || 400));
+              var hitR = !hasAiLos2D(rcO.transform.x, rcO.transform.y, rcO.transform.x + Math.cos(rcRad) * rcMax, rcO.transform.y + Math.sin(rcRad) * rcMax, solidsList || []);
+              adapter.setVar(String(p.hitVar || 'rayHit'), hitR);
+            }
+          } else if (at === 'health.setMax') {
+            var hmO = resolveActionTarget2D(p.target, objMap, ctx);
+            var hmB = hmO ? sim.bodies.get(hmO.id) : null;
+            if (hmB) {
+              hmB.maxHealth = Math.max(1, Number(p.maxHealth || 100));
+              if (p.healToFull !== false) hmB.health = hmB.maxHealth;
+            }
+          } else if (at === 'ai.chase' || at === 'ai.flee' || at === 'ai.patrol' || at === 'ai.moveTo' || at === 'ai.stop' || at === 'ai.wander') {
+            var aiO = resolveActionTarget2D(p.target, objMap, ctx);
+            if (aiO) {
+              if (!aiO.ai) aiO.ai = { enabled: true, mode: 'chase', speed: 120 };
+              if (at === 'ai.stop') aiO.ai.enabled = false;
+              else {
+                aiO.ai.enabled = true;
+                aiO.ai.mode = at.slice(3);
+                if (p.speed !== undefined) aiO.ai.speed = Number(p.speed);
+                if (p.chaseTarget) aiO.ai.targetId = String(p.chaseTarget);
+              }
+            }
+          } else if (at === 'ai.lookAt') {
+            var lkA = resolveActionTarget2D(p.target, objMap, ctx);
+            var lkB = resolveActionTarget2D(p.lookTarget || p.lookAtTarget, objMap, ctx);
+            if (lkA && lkB) lkA.transform.rotation = (Math.atan2(lkB.transform.y - lkA.transform.y, lkB.transform.x - lkA.transform.x) * 180) / Math.PI;
+          } else if (at === 'camera.moveTo') {
+            sim.cameraPos.x = Number(p.x !== undefined ? p.x : sim.cameraPos.x) - stageW * 0.5;
+            sim.cameraPos.y = Number(p.y !== undefined ? p.y : sim.cameraPos.y) - stageH * 0.5;
+          } else if (at === 'camera.rotate') {
+            sceneRoot.rotation = (Number(p.angleDeg || 0) * Math.PI) / 180;
+          } else if (at === 'music.pause') {
+            if (currentMusic && currentMusic.gain) currentMusic.gain.gain.value = 0;
+          } else if (at === 'music.resume' || at === 'music.crossfade') {
+            if (currentMusic && currentMusic.gain) syncBusGains();
+          } else if (at === 'audio.muteChannel') {
+            var mc = String(p.channel || 'sfx');
+            buses[mc] = p.muted === false ? 1 : 0;
+            syncBusGains();
+          } else if (at === 'audio.fadeVolume') {
+            var fc = String(p.channel || 'music');
+            buses[fc] = Math.max(0, Math.min(1, Number(p.volume !== undefined ? p.volume : 0.5)));
+            syncBusGains();
+          } else if (at === 'audio.playSpatial' || at === 'audio.playRandom') {
+            playAudioAsset(p.assetId || p.asset, Number(p.volume !== undefined ? p.volume : 1), Number(p.pitch || 1), p.channel || 'sfx', false);
+          } else if (at === 'sequence.play') {
+            if (p.sequenceId) sim.emittedEvents.push('sequence:' + String(p.sequenceId));
+          } else if (at === 'tile.set' || at === 'tile.destroy') {
+            var tmObj = (p.target ? resolveActionTarget2D(p.target, objMap, ctx) : null) || sim.scene.objects.find(function (o) { return o.type === 'tilemap' && o.tilemap; });
+            if (tmObj && tmObj.tilemap) {
+              if (!tmObj.tilemap.cells) tmObj.tilemap.cells = {};
+              var tx = Math.floor(Number(nxEvalExpr(p.col !== undefined ? p.col : (p.x || 0), sim.variables, localVars, paramVars, ctx)));
+              var ty = Math.floor(Number(nxEvalExpr(p.row !== undefined ? p.row : (p.y || 0), sim.variables, localVars, paramVars, ctx)));
+              var cellK = tx + ',' + ty;
+              if (at === 'tile.destroy') delete tmObj.tilemap.cells[cellK];
+              else tmObj.tilemap.cells[cellK] = Number(nxEvalExpr(p.tileId !== undefined ? p.tileId : 1, sim.variables, localVars, paramVars, ctx)) || 1;
+            }
+          } else if (at === 'script.call' && p.methodName) {
+            var mName = String(p.methodName).trim();
+            var argArr = p.arg !== undefined && p.arg !== '' ? [p.arg] : null;
+            var targetO = p.target ? resolveActionTarget2D(String(p.target), objMap, ctx) : null;
+            if (targetO) {
+              try {
+                var th = makeScriptHandle2D(targetO, sim, objMap, {});
+                if (argArr) th.call(mName, argArr[0]);
+                else th.call(mName);
+              } catch (err) { console.warn('[NEXUS script.call]', err); }
+            } else if (p.scriptId) {
+              var scE = compiledScripts2D.get(String(p.scriptId));
+              if (scE && scE.hooks && typeof scE.hooks[mName] === 'function') {
+                var mFn = scE.hooks[mName];
+                var apiCall = makeScriptApi2D(sim, objMap, 0);
+                var calledObj = false;
+                sim.scene.objects.forEach(function (so) {
+                  var sb = (so.scriptBindings || []).find(function (b) { return b.enabled && b.scriptId === String(p.scriptId); });
+                  if (sb) {
+                    calledObj = true;
+                    var sh = makeScriptHandle2D(so, sim, objMap, Object.assign({}, scE.hooks.params || {}, sb.params || {}));
+                    var fArgs = argArr ? [sh, argArr[0], apiCall] : (mFn.length >= 3 ? [sh, undefined, apiCall] : [sh, apiCall]);
+                    try { mFn.apply(scE.hooks, fArgs); } catch (err) { console.warn('[NEXUS script.call]', scE.name, err); }
+                  }
+                });
+                if (!calledObj) {
+                  var scH = makeSceneScriptHandle2D(String(p.scriptId), sim, objMap, Object.assign({}, scE.hooks.params || {}));
+                  var sArgs = argArr ? [scH, argArr[0], apiCall] : (mFn.length >= 3 ? [scH, undefined, apiCall] : [scH, apiCall]);
+                  try { mFn.apply(scE.hooks, sArgs); } catch (err) { console.warn('[NEXUS script.call]', scE.name, err); }
+                }
               }
             }
           }
         }
-      }
+      };
+      return adapter;
+    }
+
+    function runActionList(actions, mechId, sim, objMap, ctx) {
+      var adapter = make2DRulesAdapter(sim, objMap, collectSolids(sim, [], objMap));
+      nxExecuteActionList(actions, mechId, adapter, {
+        owner: ctx && ctx.owner ? wrapRuleObj2D(ctx.owner, sim) : undefined,
+        other: ctx && ctx.other ? wrapRuleObj2D(ctx.other, sim) : undefined
+      });
     }
 
     function stepExtendedComp(obj, c, sim, objMap, players, solids, dt, clickedSet) {
@@ -4960,48 +5357,145 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         });
       }
 
-      var mechanics = (sim.scene.mechanics || []).filter(function (m) { return m.enabled; }).slice();
+      var mechanics = (sim.scene.mechanics || []).slice();
       mechanics.sort(function (a, b) { return (b.priority || 0) - (a.priority || 0); });
       var collisionHandled = new Set();
       mechanics.forEach(function (m) {
-        if (m.trigger && (m.trigger.event === 'collision.enter' || m.trigger.event === 'trigger.enter') && m.trigger.target) collisionHandled.add(m.trigger.target);
+        if (m.enabled && m.trigger && (m.trigger.event === 'collision.enter' || m.trigger.event === 'trigger.enter') && m.trigger.target) collisionHandled.add(m.trigger.target);
       });
+
+      var rulesAdapter2D = make2DRulesAdapter(sim, objMap, solids);
+      nxStepRulesMaintenance(sim.rulesStore, rulesAdapter2D, dt);
+      if (sim.rulesStore.cameraZoom !== null) {
+        if (!sim.scene.cameraConfig) sim.scene.cameraConfig = {};
+        sim.scene.cameraConfig.zoom2d = sim.rulesStore.cameraZoom;
+      }
 
       var nextCollisions = new Set();
       var nextTriggers = new Set();
+      var nextAreas = new Set();
       var emittedThisFrame = sim.emittedEvents.slice(); sim.emittedEvents = [];
       var portalEvThisFrame = sim.portalEventsQueue.slice(); sim.portalEventsQueue = [];
       var cdZeroThisFrame = sim.countdownZeroQueue.slice(); sim.countdownZeroQueue = [];
+      var queuedRulesEvents = sim.rulesStore.eventQueue.slice();
+      sim.rulesStore.eventQueue = [];
+      emittedThisFrame.forEach(function (en) { queuedRulesEvents.push({ event: 'custom.event', extra: { eventName: en } }); });
+
+      // Detectar eventos automáticos de movimiento / salud / pantalla
+      var healthChangedTargets = new Set();
+      var healthLowTargets = new Set();
+      var healthFullTargets = new Set();
+      var landedTargets = new Set();
+      var jumpedTargets = new Set();
+      var fallingTargets = new Set();
+      var wallTouchTargets = new Set();
+      var ceilingTouchTargets = new Set();
+      sim.scene.objects.forEach(function (o) {
+        var bd = sim.bodies.get(o.id);
+        if (!bd) return;
+        var prevHp = sim.prevHealthMap.has(o.id) ? sim.prevHealthMap.get(o.id) : bd.health;
+        if (bd.health !== prevHp) {
+          healthChangedTargets.add(o.id);
+          if (bd.maxHealth > 0 && bd.health > 0 && bd.health / bd.maxHealth <= 0.25) healthLowTargets.add(o.id);
+          if (bd.maxHealth > 0 && bd.health >= bd.maxHealth) healthFullTargets.add(o.id);
+          sim.prevHealthMap.set(o.id, bd.health);
+        }
+        if (bd.grounded && !bd.wasGrounded) landedTargets.add(o.id);
+        if (!bd.grounded && bd.wasGrounded && bd.vy < -20) jumpedTargets.add(o.id);
+        if (bd.vy > 40 && !sim.wasFallingSet.has(o.id)) { fallingTargets.add(o.id); sim.wasFallingSet.add(o.id); }
+        else if (bd.vy <= 10) sim.wasFallingSet.delete(o.id);
+        if (bd.onWall && !sim.wasWallSet.has(o.id)) { wallTouchTargets.add(o.id); sim.wasWallSet.add(o.id); }
+        else if (!bd.onWall) sim.wasWallSet.delete(o.id);
+        if (bd.onCeiling) ceilingTouchTargets.add(o.id);
+        bd.wasGrounded = bd.grounded;
+      });
 
       mechanics.forEach(function (mech) {
         var ev = mech.trigger ? mech.trigger.event : '';
+        if (ev === 'rule.subroutine') return;
         var trig = false;
-        var collisionPairs = [];
-        if (ev === 'scene.start' && !sim.sceneStarted) trig = true;
-        else if (ev === 'scene.paused' && paused) trig = true;
+        var matchPairs = [];
+        var hasQueued = function (eName, pred) {
+          for (var qi = 0; qi < queuedRulesEvents.length; qi++) {
+            if (nxEventMatches(eName, queuedRulesEvents[qi].event) && (!pred || pred(queuedRulesEvents[qi].extra || {}))) {
+              if (queuedRulesEvents[qi].owner) matchPairs.push({ owner: queuedRulesEvents[qi].owner.__raw || queuedRulesEvents[qi].owner, other: queuedRulesEvents[qi].other ? (queuedRulesEvents[qi].other.__raw || queuedRulesEvents[qi].other) : undefined });
+              return true;
+            }
+          }
+          return false;
+        };
+
+        var special2d = nxCheckSpecialTrigger(mech, sim.rulesStore, rulesAdapter2D, dt, {
+          isKeyDown: function (k) { return keyMatch(k, input); },
+          wasKeyDown: function (k) { return keyMatch(k, sim.prevInput); },
+          player: players[0] ? wrapRuleObj2D(players[0], sim) : null
+        });
+        if (special2d !== null) {
+          trig = Boolean(special2d.matched);
+          if (special2d.pairs && special2d.pairs.length > 0) {
+            special2d.pairs.forEach(function (pr) {
+              matchPairs.push({ owner: pr.owner.__raw || pr.owner, other: pr.other ? (pr.other.__raw || pr.other) : undefined });
+            });
+          }
+        }
+        else if ((ev === 'scene.start' || ev === 'scene.loaded') && !sim.sceneStarted) trig = true;
+        else if ((ev === 'scene.paused' || ev === 'game.paused') && paused) trig = true;
         else if (ev === 'tick') trig = true;
         else if (ev === 'ui.click' && mech.trigger.target && clickedSet.has(mech.trigger.target)) trig = true;
         else if (ev === 'mouse.clickGlobal' && input.pointerJustPressed) trig = true;
         else if (ev === 'mouse.hold' && input.pointerDown) trig = true;
         else if (ev === 'mouse.release' && input.pointerJustReleased) trig = true;
+        else if (ev === 'touch.tap' && input.pointerJustPressed) trig = true;
         else if (ev === 'touch.swipe' && input.swipeDir && (!mech.trigger.swipeDir || mech.trigger.swipeDir === 'any' || mech.trigger.swipeDir === input.swipeDir)) trig = true;
         else if (ev === 'portal.adClosed' && portalEvThisFrame.indexOf('adClosed') >= 0) trig = true;
         else if (ev === 'portal.rewarded' && portalEvThisFrame.indexOf('rewarded') >= 0) trig = true;
         else if (ev === 'countdown.zero' && cdZeroThisFrame.length > 0 && (!mech.trigger.variable || cdZeroThisFrame.indexOf(mech.trigger.variable) >= 0)) trig = true;
-        else if (ev === 'custom.event' && mech.trigger.eventName && emittedThisFrame.indexOf(mech.trigger.eventName) >= 0) trig = true;
+        else if (ev === 'custom.event' && mech.trigger.eventName && (emittedThisFrame.indexOf(mech.trigger.eventName) >= 0 || hasQueued('custom.event', function (ex) { return ex.eventName === mech.trigger.eventName; }))) trig = true;
         else if (ev === 'variable.changed' && mech.trigger.variable && sim.variables.get(mech.trigger.variable) !== sim.prevVariables.get(mech.trigger.variable)) trig = true;
         else if (ev === 'health.zero' && mech.trigger.target && zeroHealthIds.has(mech.trigger.target)) trig = true;
-        else if (ev === 'input.pressed' || ev === 'input.held' || ev === 'input.released') {
+        else if (ev === 'health.changed' && (!mech.trigger.target ? healthChangedTargets.size > 0 : healthChangedTargets.has(mech.trigger.target))) trig = true;
+        else if ((ev === 'health.low' || ev === 'health.lowPct' || ev === 'health.below') && (!mech.trigger.target ? healthLowTargets.size > 0 : healthLowTargets.has(mech.trigger.target))) trig = true;
+        else if (ev === 'health.full' && (!mech.trigger.target ? healthFullTargets.size > 0 : healthFullTargets.has(mech.trigger.target))) trig = true;
+        else if (ev === 'movement.landed' && (!mech.trigger.target ? landedTargets.size > 0 : landedTargets.has(mech.trigger.target))) trig = true;
+        else if (ev === 'movement.jumped' && (!mech.trigger.target ? jumpedTargets.size > 0 : jumpedTargets.has(mech.trigger.target))) trig = true;
+        else if (ev === 'movement.falling' && (!mech.trigger.target ? fallingTargets.size > 0 : fallingTargets.has(mech.trigger.target))) trig = true;
+        else if (ev === 'movement.wallTouch' && (!mech.trigger.target ? wallTouchTargets.size > 0 : wallTouchTargets.has(mech.trigger.target))) trig = true;
+        else if (ev === 'movement.ceilingTouch' && (!mech.trigger.target ? ceilingTouchTargets.size > 0 : ceilingTouchTargets.has(mech.trigger.target))) trig = true;
+        else if (ev === 'input.anyKey' && justPressedKeys2d.size > 0) trig = true;
+        else if (ev === 'input.pressed' || ev === 'input.held' || ev === 'input.released' || ev === 'input.doubleTap') {
           var k = mech.trigger.key || 'Space';
           var d = keyMatch(k, input); var w = keyMatch(k, sim.prevInput);
           if (ev === 'input.pressed' && d && !w) trig = true;
           else if (ev === 'input.held' && d) trig = true;
           else if (ev === 'input.released' && !d && w) trig = true;
+          else if (ev === 'input.doubleTap' && d && !w) {
+            var lastTapT = sim.rulesStore.lastTapKeys.get(k) || -10;
+            if (sim.elapsed - lastTapT <= 0.35) trig = true;
+            sim.rulesStore.lastTapKeys.set(k, sim.elapsed);
+          }
+        } else if (ev === 'gamepad.button') {
+          var gp2 = pollGamepadState();
+          if (gp2 && (gp2.jump || gp2.action || gp2.dash)) trig = true;
+        } else if (ev === 'gamepad.axis') {
+          var gpAx = pollGamepadState();
+          if (gpAx && (Math.abs(gpAx.x || 0) > 0.2 || Math.abs(gpAx.y || 0) > 0.2)) trig = true;
         } else if (ev === 'timer.elapsed') {
           var iv = Math.max(0.05, Number(mech.trigger.intervalSec || 1));
           var acc = (sim.timerAcc.get(mech.id) || 0) + dt;
-          if (acc >= iv) { sim.timerAcc.set(mech.id, acc - iv); trig = true; }
-          else sim.timerAcc.set(mech.id, acc);
+          if (acc >= iv) { sim.timerAcc.set(mech.id, 0); trig = true; }
+          else { sim.timerAcc.set(mech.id, acc); }
+        } else if (ev === 'area.enter' || ev === 'area.exit' || ev === 'proximity.near' || ev === 'proximity.far') {
+          var aSrc = mech.trigger.sourceObjectId ? objMap.get(mech.trigger.sourceObjectId) : players[0];
+          var aTgt = mech.trigger.target ? resolveActionTarget2D(mech.trigger.target, objMap, {}) : null;
+          if (aSrc && aTgt && aSrc.visible && aTgt.visible) {
+            var radP = Number(mech.trigger.distance || 140);
+            var distP = Math.hypot(aSrc.transform.x - aTgt.transform.x, aSrc.transform.y - aTgt.transform.y);
+            var inside = (ev === 'area.enter' || ev === 'area.exit') ? rulesAdapter2D.areTouching(aSrc, aTgt) : distP <= radP;
+            var ak = mech.id + ':' + aSrc.id + ':' + aTgt.id;
+            if (inside) nextAreas.add(ak);
+            if ((ev === 'area.enter' || ev === 'proximity.near') && inside && !sim.activeAreas.has(ak)) { trig = true; matchPairs.push({ owner: aSrc, other: aTgt }); }
+            else if ((ev === 'area.exit' || ev === 'proximity.far') && !inside && sim.activeAreas.has(ak)) { trig = true; matchPairs.push({ owner: aSrc, other: aTgt }); }
+          }
         } else if (ev === 'collision.enter' || ev === 'collision.stay' || ev === 'collision.exit' || ev === 'trigger.enter' || ev === 'trigger.exit') {
           var tObjs = sim.scene.objects.filter(function (o) {
             if (!o.visible) return false;
@@ -5024,25 +5518,26 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
                 var nSet = isTr ? nextTriggers : nextCollisions;
                 if (ov) {
                   nSet.add(pk);
-                  if ((ev === 'collision.enter' || ev === 'trigger.enter') && !pSet.has(pk)) { trig = true; collisionPairs.push({ owner: sObj, other: tObj }); }
-                  else if (ev === 'collision.stay') { trig = true; collisionPairs.push({ owner: sObj, other: tObj }); }
-                } else if ((ev === 'collision.exit' || ev === 'trigger.exit') && pSet.has(pk)) { trig = true; collisionPairs.push({ owner: sObj, other: tObj }); }
+                  if ((ev === 'collision.enter' || ev === 'trigger.enter') && !pSet.has(pk)) { trig = true; matchPairs.push({ owner: sObj, other: tObj }); }
+                  else if (ev === 'collision.stay') { trig = true; matchPairs.push({ owner: sObj, other: tObj }); }
+                } else if ((ev === 'collision.exit' || ev === 'trigger.exit') && pSet.has(pk)) { trig = true; matchPairs.push({ owner: sObj, other: tObj }); }
               });
             });
           }
+        } else if (hasQueued(ev)) {
+          trig = true;
         }
         if (!trig) return;
-        var conds = mech.conditions || [];
-        var comb = mech.conditionCombinator || 'all';
-        var condOk = conds.length === 0 ? true : comb === 'any' ? conds.some(function (c) { return evalCondition(c, sim, objMap); }) : comb === 'none' ? conds.every(function (c) { return !evalCondition(c, sim, objMap); }) : conds.every(function (c) { return evalCondition(c, sim, objMap); });
-        if (condOk) {
-          if (collisionPairs.length > 0) {
-            collisionPairs.forEach(function (pair) { runActionList(mech.actions || [], mech.id, sim, objMap, pair); });
-          } else {
-            runActionList(mech.actions || [], mech.id, sim, objMap);
-          }
+        if (matchPairs.length > 0) {
+          matchPairs.forEach(function (pair) {
+            nxExecuteMechanicWithBranches(mech, rulesAdapter2D, { owner: wrapRuleObj2D(pair.owner, sim), other: wrapRuleObj2D(pair.other, sim) });
+          });
+        } else {
+          var fallbackOwner = mech.trigger && mech.trigger.sourceObjectId ? objMap.get(mech.trigger.sourceObjectId) : players[0];
+          nxExecuteMechanicWithBranches(mech, rulesAdapter2D, { owner: fallbackOwner ? wrapRuleObj2D(fallbackOwner, sim) : undefined });
         }
       });
+      sim.activeAreas = nextAreas;
 
       // Avanzar tweens de scripts nexus.tween()
       if (sim.scriptTweens && sim.scriptTweens.length > 0) {
@@ -5533,6 +6028,11 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
 
       if (activeSim) {
         syncWidgetsDom2D(activeSim);
+        nxSyncOverlayDom(rulesOverlayHost2D, activeSim.rulesStore, function (ch, idx) {
+          activeSim.rulesStore.dialogueState = null;
+          activeSim.rulesStore.eventQueue.push({ event: 'dialogue.choice', extra: { choiceIndex: idx, choiceText: ch } });
+          activeSim.rulesStore.eventQueue.push({ event: 'dialogue.ended' });
+        });
       }
 
       syncLegacyKeys();

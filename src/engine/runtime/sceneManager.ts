@@ -1,6 +1,7 @@
 import type { NexusPluginPackage, NexusScriptAsset, PrefabDefinition } from '../../project/models/project';
 import type {
   ProjectVariable,
+  ProjectVariableValue,
   SceneData,
   SceneTransitionType,
   StageResolution,
@@ -32,7 +33,7 @@ export class RuntimeSceneManager {
 
   public baseState: SimulationState;
   public overlays: SimulationState[] = [];
-  public persistentVars = new Map<string, number | boolean | string>();
+  public persistentVars = new Map<string, ProjectVariableValue>();
   public unlockedScenes = new Set<string>();
   public transition: SceneTransitionEffect | null = null;
   public sceneChangeCount = 0;
@@ -134,6 +135,7 @@ export class RuntimeSceneManager {
     if (!target) return false;
 
     const lb = this.activeTopState.leaderboard;
+    this.baseState.rulesStore?.eventQueue.push({ event: 'scene.closed', eventName: this.baseState.scene.name });
     this.syncPersistentVarsFrom(this.activeTopState);
     this.overlays = [];
     this.unlockedScenes.add(target.id);
@@ -146,6 +148,7 @@ export class RuntimeSceneManager {
       storageAdapter: this.storageAdapter,
       leaderboard: lb,
     });
+    this.baseState.rulesStore?.eventQueue.push({ event: 'scene.loaded', eventName: target.name });
     this.queueSceneMusic(this.baseState, false);
     this.sceneChangeCount += 1;
     if (transition !== 'none') {
@@ -169,6 +172,7 @@ export class RuntimeSceneManager {
       storageAdapter: this.storageAdapter,
       leaderboard: lb,
     });
+    overlayState.rulesStore?.eventQueue.push({ event: 'scene.loaded', eventName: target.name });
     this.queueSceneMusic(overlayState, true);
     this.overlays.push(overlayState);
     if (transition !== 'none') {
@@ -182,6 +186,7 @@ export class RuntimeSceneManager {
     const popped = this.overlays.pop()!;
     this.syncPersistentVarsFrom(popped);
     this.syncPersistentVarsInto(this.activeTopState);
+    this.activeTopState.rulesStore?.eventQueue.push({ event: 'scene.resumed', eventName: this.activeTopState.scene.name });
     if (popped.scene.backgroundMusic?.assetId) {
       this.queueSceneMusic(this.activeTopState, this.overlays.length > 0);
     }

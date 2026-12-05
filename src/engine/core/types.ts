@@ -167,6 +167,7 @@ export interface RigidBody2DConfig {
   linearDamping: number;
   restitution: number;
   fixedRotation: boolean;
+  friction?: number;
 }
 
 export type SceneContextType =
@@ -277,6 +278,7 @@ export interface SpriteAnimationConfig {
 }
 
 export type MechanicTriggerEvent =
+  // Existentes (23)
   | 'scene.start'
   | 'scene.paused'
   | 'tick'
@@ -299,11 +301,115 @@ export type MechanicTriggerEvent =
   | 'health.zero'
   | 'portal.adClosed'
   | 'portal.rewarded'
-  | 'custom.event';
+  | 'custom.event'
+  // Escena y juego
+  | 'scene.closed'
+  | 'scene.resumed'
+  | 'scene.loaded'
+  | 'game.paused'
+  | 'game.resumed'
+  | 'window.blur'
+  | 'window.focus'
+  | 'window.resize'
+  | 'game.victory'
+  | 'game.defeat'
+  | 'wave.ended'
+  // Objetos
+  | 'object.created'
+  | 'object.destroyed'
+  | 'object.enterScreen'
+  | 'object.exitScreen'
+  | 'area.enter'
+  | 'area.exit'
+  | 'ai.seesObject'
+  | 'object.near'
+  | 'object.far'
+  | 'state.changed'
+  | 'object.layerChanged'
+  // Movimiento
+  | 'movement.landed'
+  | 'movement.jumped'
+  | 'movement.falling'
+  | 'movement.wallTouch'
+  | 'movement.ceilingTouch'
+  | 'water.enter'
+  | 'water.exit'
+  // Entrada
+  | 'touch.tap'
+  | 'touch.doubleTap'
+  | 'touch.longPress'
+  | 'drag.start'
+  | 'drag.move'
+  | 'drag.end'
+  | 'touch.pinch'
+  | 'touch.multi'
+  | 'device.tilt'
+  | 'device.shake'
+  | 'mouse.wheel'
+  | 'mouse.enter'
+  | 'mouse.exit'
+  | 'mouse.rightClick'
+  | 'mouse.doubleClick'
+  | 'input.anyKey'
+  | 'input.combo'
+  | 'input.sequence'
+  | 'input.doubleTap'
+  | 'gamepad.button'
+  | 'gamepad.axis'
+  | 'gamepad.connected'
+  | 'gamepad.disconnected'
+  | 'input.text'
+  // Valores
+  | 'health.changed'
+  | 'health.lowPct'
+  | 'health.full'
+  | 'variable.threshold'
+  | 'list.changed'
+  // Animación y audio
+  | 'animation.finished'
+  | 'animation.frame'
+  | 'tween.finished'
+  | 'audio.finished'
+  | 'music.beat'
+  // Tiempo
+  | 'timer.random'
+  | 'world.timeReached'
+  | 'time.elapsedReached'
+  // Diálogo e historia
+  | 'dialogue.choice'
+  | 'dialogue.finished'
+  | 'quest.started'
+  | 'quest.completed'
+  | 'quest.failed'
+  | 'inventory.gained'
+  | 'inventory.used'
+  | 'inventory.equipped'
+  // Mundo
+  | 'tile.clicked'
+  | 'tile.stepped'
+  | 'world.chunkLoaded'
+  | 'storage.saved'
+  | 'storage.loaded'
+  // Vehículos
+  | 'vehicle.entered'
+  | 'vehicle.exited'
+  // Red
+  | 'net.playerJoined'
+  | 'net.playerLeft'
+  | 'net.message'
+  | 'net.roomFull'
+  // Portales
+  | 'portal.adFailed'
+  | 'portal.paused'
+  | 'portal.purchase'
+  | 'portal.achievement'
+  // Subrutinas
+  | 'rule.subroutine';
 
 export type ConditionCombinator = 'all' | 'any' | 'none';
 
 export type ConditionType =
+  // Existentes (16)
   | 'variable.compare'
   | 'variable.objectCompare'
   | 'boolean'
@@ -319,23 +425,114 @@ export type ConditionType =
   | 'input.held'
   | 'distance.less'
   | 'distance.greater'
-  | 'random.chance';
+  | 'random.chance'
+  // Texto y listas
+  | 'text.contains'
+  | 'text.startsWith'
+  | 'text.endsWith'
+  | 'text.equalsIgnoreCase'
+  | 'list.contains'
+  | 'list.empty'
+  | 'list.length'
+  | 'list.atEquals'
+  | 'table.hasRow'
+  // Objetos y percepción
+  | 'object.countWithTag'
+  | 'object.inArea'
+  | 'object.touching'
+  | 'object.onScreen'
+  | 'ai.hasLOS'
+  | 'ai.pathBlocked'
+  | 'ai.canReach'
+  | 'object.facing'
+  | 'object.onWall'
+  | 'object.onCeiling'
+  | 'object.inWater'
+  | 'object.falling'
+  | 'object.rising'
+  | 'object.isChildOf'
+  | 'object.hasStatus'
+  | 'object.invulnerable'
+  | 'object.layerIs'
+  // Comparar y control de regla
+  | 'number.inRange'
+  | 'random.seededChance'
+  | 'rule.everyN'
+  | 'rule.cooldownReady'
+  | 'rule.execCount'
+  // Escena y juego
+  | 'scene.is'
+  | 'scene.levelNumber'
+  | 'game.paused'
+  | 'time.elapsed'
+  | 'world.timeOfDay'
+  | 'time.dayOfWeek'
+  | 'game.difficulty'
+  // Entrada y dispositivo
+  | 'input.notHeld'
+  | 'gamepad.buttonHeld'
+  | 'gamepad.axisCompare'
+  | 'mouse.positionCompare'
+  | 'mouse.over'
+  | 'device.is'
+  | 'device.orientation'
+  | 'i18n.localeIs'
+  | 'portal.is'
+  // Inventario y misiones
+  | 'inventory.hasItem'
+  | 'inventory.isEquipped'
+  | 'quest.stateIs'
+  | 'story.flagActive'
+  // Audio
+  | 'audio.isPlaying'
+  // Red
+  | 'net.isHost'
+  | 'net.playerCount'
+  | 'net.playerConnected';
 
 export interface ConditionDefinition {
   id: string;
   type: ConditionType;
+  negated?: boolean;
   variable?: string;
   secondaryVariable?: string;
   operator?: '==' | '!=' | '>' | '>=' | '<' | '<=';
   value?: unknown;
+  min?: number | string;
+  max?: number | string;
+  seed?: number | string;
+  index?: number | string;
   target?: string;
   secondaryTarget?: string;
   property?: string;
   tag?: string;
+  layer?: string;
   key?: string;
+  status?: string;
+  itemId?: string;
+  questId?: string;
+  flag?: string;
+  sceneId?: string;
+  channel?: string;
+  axis?: string;
+  button?: number | string;
+  column?: string;
+  tableName?: string;
+  everyN?: number | string;
+  cooldownSec?: number | string;
+  amount?: number | string;
+}
+
+export interface ConditionGroup {
+  id: string;
+  combinator: ConditionCombinator;
+  negated?: boolean;
+  conditions: ConditionDefinition[];
+  groups?: ConditionGroup[];
 }
 
 export type ActionType =
+  // Existentes (55)
   | 'variable.add'
   | 'variable.set'
   | 'audio.play'
@@ -390,12 +587,208 @@ export type ActionType =
   | 'dialogue.start'
   | 'i18n.setLocale'
   | 'vehicle.enterExit'
-  | 'wait';
+  | 'wait'
+  // Flujo y estructura de reglas (A)
+  | 'flow.ifElse'
+  | 'flow.loopCount'
+  | 'flow.loopWhile'
+  | 'flow.forEach'
+  | 'flow.parallel'
+  | 'flow.sequence'
+  | 'rule.setEnabled'
+  | 'rule.call'
+  // Variables, listas, tablas, vectores y fórmulas
+  | 'variable.subtract'
+  | 'variable.multiply'
+  | 'variable.divide'
+  | 'variable.modulo'
+  | 'variable.random'
+  | 'variable.clamp'
+  | 'variable.round'
+  | 'variable.toggle'
+  | 'variable.joinText'
+  | 'variable.reset'
+  | 'variable.convert'
+  | 'variable.formula'
+  | 'list.add'
+  | 'list.remove'
+  | 'list.set'
+  | 'list.get'
+  | 'list.sort'
+  | 'list.shuffle'
+  | 'list.find'
+  | 'list.clear'
+  | 'table.readRow'
+  | 'table.writeRow'
+  | 'table.findRow'
+  | 'table.addRow'
+  | 'vector.set'
+  | 'vector.add'
+  | 'localVar.set'
+  // Objetos avanzados
+  | 'object.spawnInArea'
+  | 'object.destroyByTag'
+  | 'object.addTag'
+  | 'object.removeTag'
+  | 'object.setSprite'
+  | 'object.flip'
+  | 'object.fade'
+  | 'object.followPath'
+  | 'object.smoothFollow'
+  | 'object.orbit'
+  | 'object.bounce'
+  | 'object.setParent'
+  | 'object.setSolid'
+  | 'object.setLayer'
+  | 'object.shake'
+  | 'object.leaveTrail'
+  // Física y tiempo
+  | 'physics.setGravity'
+  | 'physics.setMass'
+  | 'physics.setFriction'
+  | 'physics.setRestitution'
+  | 'physics.raycast'
+  | 'physics.explosion'
+  | 'physics.joint'
+  | 'physics.freeze'
+  | 'time.setScale'
+  // Combate
+  | 'combat.shoot'
+  | 'combat.melee'
+  | 'combat.damageArea'
+  | 'combat.knockback'
+  | 'combat.setInvulnerable'
+  | 'combat.applyStatus'
+  | 'health.setMax'
+  | 'health.revive'
+  | 'combat.dropLoot'
+  // IA
+  | 'ai.patrol'
+  | 'ai.flee'
+  | 'ai.wander'
+  | 'ai.lookAt'
+  | 'ai.attackInRange'
+  | 'object.findNearest'
+  | 'ai.setVision'
+  | 'ai.flock'
+  | 'ai.alertAllies'
+  // Cámara y pantalla
+  | 'camera.follow'
+  | 'camera.zoom'
+  | 'camera.moveTo'
+  | 'camera.setBounds'
+  | 'camera.fade'
+  | 'camera.flash'
+  | 'camera.rotate'
+  | 'camera.splitScreen'
+  | 'camera.letterbox'
+  // Audio avanzado
+  | 'music.pause'
+  | 'music.resume'
+  | 'music.crossfade'
+  | 'audio.fadeVolume'
+  | 'audio.playSpatial'
+  | 'audio.setPitch'
+  | 'audio.playRandom'
+  | 'audio.muteChannel'
+  // UI / HUD
+  | 'ui.setText'
+  | 'ui.setImage'
+  | 'ui.setColor'
+  | 'ui.setProgress'
+  | 'ui.setVisible'
+  | 'ui.notify'
+  | 'ui.damageNumber'
+  | 'ui.typewriter'
+  | 'ui.popup'
+  | 'ui.textInput'
+  | 'ui.inventoryGrid'
+  | 'ui.slider'
+  | 'ui.dragDrop'
+  // Historia y cinemática
+  | 'dialogue.showChoices'
+  | 'story.setFlag'
+  | 'quest.start'
+  | 'quest.update'
+  | 'quest.complete'
+  | 'quest.fail'
+  | 'sequence.play'
+  | 'ui.subtitle'
+  // Inventario y economía
+  | 'inventory.addItem'
+  | 'inventory.removeItem'
+  | 'inventory.equipItem'
+  | 'inventory.useItem'
+  | 'economy.buy'
+  | 'economy.sell'
+  | 'economy.craft'
+  // Mundo y entorno
+  | 'tile.set'
+  | 'tile.destroy'
+  | 'world.generateProcedural'
+  | 'world.spawnWave'
+  | 'world.setZoneLoaded'
+  | 'world.setAmbientLight'
+  | 'world.setWeather'
+  | 'world.setDayNight'
+  | 'world.setSky'
+  // Guardado multi-ranura
+  | 'storage.saveSlot'
+  | 'storage.loadSlot'
+  | 'storage.autoSave'
+  | 'storage.deleteSlot'
+  // Móvil, plataforma y portales
+  | 'device.vibrate'
+  | 'input.setTouchVisible'
+  | 'window.fullscreen'
+  | 'platform.openUrl'
+  | 'platform.share'
+  | 'game.quit'
+  | 'game.victory'
+  | 'game.defeat'
+  | 'platform.capture'
+  | 'portal.unlockAchievement'
+  | 'portal.showAd'
+  | 'portal.purchase'
+  // Red
+  | 'net.joinRoom'
+  | 'net.sendMessage'
+  | 'net.syncVar'
+  | 'net.kick'
+  | 'net.chat'
+  // Depuración
+  | 'debug.log'
+  | 'debug.watchVar';
 
 export interface ActionDefinition {
   id: string;
   type: ActionType;
   parameters: Record<string, unknown>;
+  /** Bloques anidados para bucles, flow.parallel, flow.sequence y rama verdadera de flow.ifElse */
+  children?: ActionDefinition[];
+  /** Rama ELSE inline para flow.ifElse */
+  elseChildren?: ActionDefinition[];
+  /** Condiciones inline para flow.ifElse o flow.loopWhile */
+  conditions?: ConditionDefinition[];
+  conditionGroup?: ConditionGroup;
+}
+
+export interface MechanicElseIfBranch {
+  id: string;
+  label?: string;
+  conditionCombinator?: ConditionCombinator;
+  conditions: ConditionDefinition[];
+  conditionGroup?: ConditionGroup;
+  actions: ActionDefinition[];
+}
+
+export type MechanicExecutionMode = 'always' | 'once' | 'every_n' | 'cooldown';
+
+export interface RuleLocalVariableDef {
+  id: string;
+  name: string;
+  type: ProjectVariableType;
+  initialValue: ProjectVariableValue;
 }
 
 export interface GameMechanic {
@@ -405,6 +798,14 @@ export interface GameMechanic {
   priority: number;
   ownerObjectId?: string | null;
   conditionCombinator?: ConditionCombinator;
+  conditionGroup?: ConditionGroup;
+  executionMode?: MechanicExecutionMode;
+  everyNTimes?: number;
+  cooldownSec?: number;
+  maxExecutions?: number;
+  subroutineName?: string;
+  parameters?: string[];
+  localVariables?: RuleLocalVariableDef[];
   trigger: {
     event: MechanicTriggerEvent;
     sourceObjectId?: string;
@@ -412,22 +813,72 @@ export interface GameMechanic {
     tag?: string;
     layer?: CollisionLayer | '';
     key?: string;
+    keyCombo?: string;
+    comboKeys?: string[];
+    sequenceKeys?: string[];
     swipeDir?: 'any' | 'left' | 'right' | 'up' | 'down';
     intervalSec?: number;
+    intervalMinSec?: number;
+    intervalMaxSec?: number;
+    minIntervalSec?: number;
+    maxIntervalSec?: number;
+    threshold?: number;
+    thresholdOp?: '>' | '>=' | '<' | '<=' | '==' | '!=';
     variable?: string;
     eventName?: string;
+    gamepadButton?: number | string;
+    buttonIndex?: number | string;
+    gamepadAxis?: number | string;
+    distance?: number;
+    radius?: number;
+    areaObjectId?: string;
+    beatInterval?: number;
+    bpm?: number;
+    timeOfDay?: number;
+    targetHour?: number;
+    frameIndex?: number;
+    clipName?: string;
+    questId?: string;
+    itemId?: string;
+    ruleName?: string;
   };
   conditions: ConditionDefinition[];
   actions: ActionDefinition[];
+  elseIfBranches?: MechanicElseIfBranch[];
+  elseActions?: ActionDefinition[];
 }
+
+export type ProjectVariableType =
+  | 'number'
+  | 'boolean'
+  | 'string'
+  | 'list'
+  | 'table'
+  | 'vector'
+  | 'color';
+
+export interface VectorVariableValue {
+  x: number;
+  y: number;
+  z?: number;
+}
+
+export type ProjectVariableValue =
+  | number
+  | boolean
+  | string
+  | unknown[]
+  | Array<Record<string, unknown>>
+  | Record<string, unknown>
+  | VectorVariableValue;
 
 export interface ProjectVariable {
   id: string;
   name: string;
   scope: 'global' | 'match' | 'scene' | 'object';
   targetObjectId?: string;
-  type: 'number' | 'boolean' | 'string';
-  initialValue: number | boolean | string;
+  type: ProjectVariableType;
+  initialValue: ProjectVariableValue;
   persistent?: boolean;
 }
 
@@ -1199,7 +1650,7 @@ export interface ProjectSaveSlot {
   name: string;
   savedAt: number;
   sceneId: string;
-  variables: Record<string, string | number | boolean>;
+  variables: Record<string, ProjectVariableValue>;
   worldSaveState?: {
     destroyedIds: string[];
     triggeredIds: string[];
@@ -1306,9 +1757,11 @@ export interface SceneLightingConfig {
   fogNear: number;
   fogFar: number;
   /** Cielo 3D con Domo Procedural y Ciclo Día / Noche */
+  enabled?: boolean;
   dayNightEnabled?: boolean;
   timeOfDay?: number; // 0..24 horas (12 = mediodía)
   dayCycleSpeed?: number; // horas de juego por segundo real
+  dayNightSpeed?: number;
   skyDomeAssetId?: string | null;
   cloudsEnabled?: boolean;
   cloudDensity?: number;

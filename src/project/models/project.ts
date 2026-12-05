@@ -23,9 +23,15 @@ export type ProjectTemplateId =
   | 'empty_single'
   | 'platformer_multiscene'
   | 'topdown_adventure'
+  | 'rpg_quests'
+  | 'rhythm_beat'
+  | 'tycoon_idle'
+  | 'roguelike_dungeon'
+  | 'tower_defense'
   | 'arena_3d'
   | 'platformer_3d'
-  | 'open_world_3d';
+  | 'open_world_3d'
+  | 'voxel_builder_3d';
 
 export type ResolutionPresetId =
   | '1280x720'

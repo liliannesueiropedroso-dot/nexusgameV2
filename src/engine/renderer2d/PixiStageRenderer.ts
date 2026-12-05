@@ -22,6 +22,7 @@ import type {
   EditorTool,
   GameObjectData,
   ParticleBurstVisual,
+  ProjectVariableValue,
   SceneData,
   StageResolution,
 } from '../core/types';
@@ -68,23 +69,30 @@ function parseHexColor(hex: string | undefined, fallback = 0xffffff): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+function formatVarDisplay(val: ProjectVariableValue | undefined): string {
+  if (val === undefined) return '';
+  if (Array.isArray(val)) return val.map((x) => (typeof x === 'object' ? JSON.stringify(x) : String(x))).join(', ');
+  if (typeof val === 'object' && val !== null) return `(${val.x}, ${val.y})`;
+  return String(val);
+}
+
 function interpolateVariables(
   rawText: string,
-  variables: Map<string, number | boolean | string> | undefined,
+  variables: Map<string, ProjectVariableValue> | undefined,
   bindVariable?: string
 ): string {
   if (!variables) return rawText;
   if (bindVariable && variables.has(bindVariable)) {
-    const val = variables.get(bindVariable);
+    const val = formatVarDisplay(variables.get(bindVariable));
     if (rawText.includes('{value}')) {
-      return rawText.replace(/\{value\}/g, String(val));
+      return rawText.replace(/\{value\}/g, val);
     }
     if (!rawText.includes('{')) {
-      return rawText ? `${rawText}: ${val}` : String(val);
+      return rawText ? `${rawText}: ${val}` : val;
     }
   }
-  return rawText.replace(/\{([a-zA-Z0-9_]+)\}/g, (full, key) => {
-    return variables.has(key) ? String(variables.get(key)) : full;
+  return rawText.replace(/\{([a-zA-Z0-9_.$-]+)\}/g, (full, key) => {
+    return variables.has(key) ? formatVarDisplay(variables.get(key)) : full;
   });
 }
 
@@ -145,7 +153,7 @@ export class PixiStageRenderer {
   private cameraFollowOffset = { x: 0, y: 0 };
   private showDebugColliders = false;
   private debugBodies: Map<string, BodyPhysicsState> | undefined;
-  private runtimeVariables: Map<string, number | boolean | string> | undefined;
+  private runtimeVariables: Map<string, ProjectVariableValue> | undefined;
   private hoveredObjectId: string | null = null;
   private transitionEffect: SceneTransitionEffect | null = null;
 
@@ -264,7 +272,7 @@ export class PixiStageRenderer {
     cameraFollowOffset?: { x: number; y: number };
     showDebugColliders?: boolean;
     debugBodies?: Map<string, BodyPhysicsState>;
-    variables?: Map<string, number | boolean | string>;
+    variables?: Map<string, ProjectVariableValue>;
     hoveredObjectId?: string | null;
     transitionEffect?: SceneTransitionEffect | null;
   }): void {
