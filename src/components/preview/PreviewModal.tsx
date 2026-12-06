@@ -114,7 +114,11 @@ import type {
   PrefabDefinition,
   ProjectMode,
 } from '../../project/models/project';
-import { UIWidgetOverlayLayer } from '../widgets/UIWidgetOverlayLayer';
+import {
+  computeDynamicWidgetsSignature,
+  type DynamicUiWidgetItem,
+} from '../../engine/scripting/widgetHtmlUtils';
+import { DynamicWidgetsOverlayLayer, UIWidgetOverlayLayer } from '../widgets/UIWidgetOverlayLayer';
 import { VirtualTouchOverlay } from './VirtualTouchOverlay';
 
 interface PreviewModalProps {
@@ -285,18 +289,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
   const [liveCamera, setLiveCamera] = useState<CameraState>({ x: 0, y: 0, zoom: 1 });
   const [scriptOverlayUi, setScriptOverlayUi] = useState<{
     toasts: Array<{ id: string; text: string; kind?: 'info' | 'warn' | 'error'; remaining?: number }>;
-    widgets: Array<{
-      id: string;
-      html?: string;
-      text?: string;
-      x: number;
-      y: number;
-      width?: number;
-      height?: number;
-      css?: string;
-      visible?: boolean;
-      style?: Record<string, string>;
-    }>;
+    widgets: DynamicUiWidgetItem[];
   }>({ toasts: [], widgets: [] });
   const [rulesOverlay, setRulesOverlay] = useState<{
     weather: 'clear' | 'rain' | 'snow' | 'fog' | 'storm';
@@ -938,6 +931,10 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     setHiddenWidgetIds(initHidden);
     setLiveObjects(manager.activeTopState.scene.objects);
     setLiveVarsMap(new Map(manager.activeTopState.variables));
+    setScriptOverlayUi({
+      toasts: [...(manager.activeTopState.dynamicToasts ?? [])],
+      widgets: [...(manager.activeTopState.dynamicWidgets ?? [])],
+    });
 
     const updateCam = () => {
       const rect = host.getBoundingClientRect();
@@ -1106,7 +1103,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
 
           const toasts = active.dynamicToasts ?? [];
           const widgets = active.dynamicWidgets ?? [];
-          const uiOvSig = `${toasts.map((t) => `${t.id}:${t.text}`).join('|')}#${widgets.map((w) => `${w.id}:${w.visible}:${w.x},${w.y}:${(w as { text?: string }).text ?? ''}`).join('|')}`;
+          const uiOvSig = `${toasts.map((t) => `${t.id}:${t.text}`).join('|')}#${computeDynamicWidgetsSignature(widgets)}`;
           if (uiOvSig !== lastUiOvSig) {
             lastUiOvSig = uiOvSig;
             setScriptOverlayUi({ toasts: [...toasts], widgets: [...widgets] });
@@ -1940,6 +1937,11 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       setHiddenWidgetIds(initH);
       setLiveObjects([...targetScene.objects]);
       setLiveVarsMap(new Map(sim3d.variables));
+      const initUiOv = sim3d.getUiOverlayState();
+      setScriptOverlayUi({
+        toasts: [...initUiOv.toasts],
+        widgets: [...initUiOv.widgets],
+      });
 
       const nodeMap3d = new Map<string, THREE.Object3D>();
       // Construir mallas, contenedores y luces 3D
@@ -3663,7 +3665,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         }
 
         const uiOv = sim3d.getUiOverlayState();
-        const uiOvSig = `${uiOv.toasts.map((t) => `${t.id}:${t.text}`).join('|')}#${uiOv.widgets.map((w) => `${w.id}:${w.visible}:${w.x},${w.y}:${(w as { text?: string }).text ?? ''}`).join('|')}`;
+        const uiOvSig = `${uiOv.toasts.map((t) => `${t.id}:${t.text}`).join('|')}#${computeDynamicWidgetsSignature(uiOv.widgets)}`;
         if (uiOvSig !== last3dUiOvSig) {
           last3dUiOvSig = uiOvSig;
           setScriptOverlayUi({ toasts: [...uiOv.toasts], widgets: [...uiOv.widgets] });
@@ -4253,27 +4255,19 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             </div>
           )}
 
-          {scriptOverlayUi.widgets
-            .filter((w) => w.visible !== false)
-            .map((w) => {
-              const displayText =
-                w.text ?? (w.html ? w.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '');
-              return (
-                <div
-                  key={w.id}
-                  style={{
-                    left: `${w.x}px`,
-                    top: `${w.y}px`,
-                    width: w.width ? `${w.width}px` : undefined,
-                    height: w.height ? `${w.height}px` : undefined,
-                    ...(w.style ?? {}),
-                  }}
-                  className="pointer-events-none absolute z-20 rounded border border-white/15 bg-[#121622]/85 px-2.5 py-1.5 text-xs font-medium text-white shadow"
-                >
-                  {displayText}
-                </div>
-              );
-            })}
+          <DynamicWidgetsOverlayLayer
+            mode="preview"
+            widgets={scriptOverlayUi.widgets}
+            stage={stage}
+            viewportWidth={hostSize.w}
+            viewportHeight={hostSize.h}
+            variables={liveVarsMap}
+            audioBuses={liveBuses}
+            dataTables={dataTables}
+            i18n={i18n}
+            locale={activeLocale}
+            onWidgetBridge={widgetBridge}
+          />
 
           <VirtualTouchOverlay
             visible={showTouchOverlay}

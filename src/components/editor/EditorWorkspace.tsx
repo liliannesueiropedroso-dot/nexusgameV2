@@ -33,6 +33,7 @@ import type {
 } from '../../engine/core/types';
 import { createGameObject } from '../../engine/objects/factory';
 import { extractScriptParamsSchema } from '../../engine/scripting/scriptRuntime';
+import { parseUiCanvasDesignFromHtml } from '../../engine/ui/uiCanvasDesignerModel';
 import { unpackGlbBlobToSceneObjects } from '../../engine/three3d/glbSceneUnpacker';
 import { compileProjectToHtml5Zip } from '../../export/html5/html5Compiler';
 import type { Html5CompileOptions } from '../../export/html5/portalSdks';
@@ -1667,6 +1668,10 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 assetBlobs={assetBlobs}
                 fitRequestTick={fitRequestTick}
                 focusRequestTick={focusRequestTick}
+                scripts={project.scripts ?? []}
+                variables={project.variables ?? []}
+                dataTables={project.dataTables ?? []}
+                i18n={project.i18n}
                 onSelectTool={setActiveTool}
                 onSelectObjects={setSelectedIds}
                 onPreviewObjectsChange={(nextObjects: GameObjectData[]) => {
@@ -1699,6 +1704,10 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 camera={camera}
                 assetBlobs={assetBlobs}
                 fitRequestTick={fitRequestTick}
+                scripts={project.scripts ?? []}
+                variables={project.variables ?? []}
+                dataTables={project.dataTables ?? []}
+                i18n={project.i18n}
                 onCameraChange={setCamera}
                 onSelectObjects={setSelectedIds}
                 onPreviewObjectsChange={(nextObjects: GameObjectData[]) => {
@@ -1883,9 +1892,39 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             onChangeAudioBuses={(audioBuses: AudioBusSettings) =>
               commitProjectChange({ ...history.present, audioBuses })
             }
-            onChangeScripts={(scripts: NexusScriptAsset[]) =>
-              commitProjectChange({ ...history.present, scripts })
-            }
+            onChangeScripts={(scripts: NexusScriptAsset[]) => {
+              const ifaceById = new Map(
+                scripts.filter((sc) => sc.kind === 'interface').map((sc) => [sc.id, sc])
+              );
+              const nextScenes = history.present.scenes.map((sc) => {
+                let touched = false;
+                const nextObjects = sc.objects.map((o) => {
+                  if (o.type === 'ui_widget' && o.uiWidget?.scriptId) {
+                    const linked = ifaceById.get(o.uiWidget.scriptId);
+                    if (
+                      linked &&
+                      (o.uiWidget.html !== linked.code ||
+                        o.uiWidget.css !== (linked.css ?? '') ||
+                        o.uiWidget.js !== (linked.js ?? ''))
+                    ) {
+                      touched = true;
+                      return {
+                        ...o,
+                        uiWidget: {
+                          ...o.uiWidget,
+                          html: linked.code,
+                          css: linked.css ?? '',
+                          js: linked.js ?? '',
+                        },
+                      };
+                    }
+                  }
+                  return o;
+                });
+                return touched ? { ...sc, objects: nextObjects } : sc;
+              });
+              commitProjectChange({ ...history.present, scripts, scenes: nextScenes });
+            }}
             onChangeDialogues={(dialogues: DialogueGraph[]) =>
               commitProjectChange({ ...history.present, dialogues })
             }
@@ -1958,6 +1997,9 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
               const existingWidgets = activeScene.objects.filter(
                 (o) => o.type === 'ui_widget'
               ).length;
+              const visualMeta = parseUiCanvasDesignFromHtml(script.code ?? '');
+              const widgetWidth = visualMeta?.canvasWidth ?? 360;
+              const widgetHeight = visualMeta?.canvasHeight ?? 210;
               const defaultX =
                 existingWidgets === 0 ? 240 : Math.min(stage.width - 210, 960 - ((existingWidgets - 1) % 3) * 44);
               const defaultY =
@@ -1966,8 +2008,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 name: script.name.replace(/\.(html|js|ui)$/i, '') || 'InterfazUI',
                 x: defaultX,
                 y: defaultY,
-                width: 360,
-                height: 210,
+                width: widgetWidth,
+                height: widgetHeight,
               });
               widget.uiWidget = {
                 scriptId: script.id,

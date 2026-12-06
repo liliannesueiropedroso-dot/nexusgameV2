@@ -43,6 +43,7 @@ export interface BehaviorRegistryEntry {
   description: string;
   keywords: string[];
   requires?: string[];
+  status?: 'implemented' | 'planned';
   contexts?: SceneContextType[];
   inputs?: string[];
   outputs?: string[];
@@ -1115,6 +1116,7 @@ export const BEHAVIOR_REGISTRY: BehaviorRegistryEntry[] = [
     ...spec,
     category: spec.category as BehaviorCategory,
     schema: spec.schema.map((f) => ({ ...f })),
+    status: spec.status ?? ('implemented' as const),
   })),
 ];
 

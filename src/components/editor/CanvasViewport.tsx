@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Grid3X3, Magnet, Maximize2, Minus, Plus, Scan } from 'lucide-react';
 import {
   degToRad,
@@ -12,11 +12,15 @@ import {
 import { buildObjectMap, updateObjectById } from '../../engine/core/sceneGraph';
 import type {
   CameraState,
+  DataTableDef,
   EditorTool,
   GameObjectData,
+  I18nConfig,
+  ProjectVariable,
   SceneData,
   StageResolution,
 } from '../../engine/core/types';
+import type { NexusScriptAsset } from '../../project/models/project';
 import { fitCameraToViewport, zoomCameraAtPoint } from '../../engine/camera/camera2d';
 import { createDefaultColliderForObject } from '../../engine/physics/collision2d';
 import {
@@ -36,7 +40,8 @@ import {
 import { PixiStageRenderer } from '../../engine/renderer2d/PixiStageRenderer';
 import { roundTo } from '../../utils/format';
 import { StageRulers } from './StageRulers';
-import { UIWidgetOverlayLayer } from '../widgets/UIWidgetOverlayLayer';
+import { extractEditorPreviewWidgetsFromScripts } from '../../engine/scripting/widgetHtmlUtils';
+import { DynamicWidgetsOverlayLayer, UIWidgetOverlayLayer } from '../widgets/UIWidgetOverlayLayer';
 
 interface CanvasViewportProps {
   scene: SceneData;
@@ -47,6 +52,10 @@ interface CanvasViewportProps {
   camera: CameraState;
   assetBlobs: Map<string, Blob>;
   fitRequestTick: number;
+  scripts?: NexusScriptAsset[];
+  variables?: ProjectVariable[];
+  dataTables?: DataTableDef[];
+  i18n?: I18nConfig;
   onCameraChange: (camera: CameraState) => void;
   onSelectObjects: (ids: string[]) => void;
   onPreviewObjectsChange: (objects: GameObjectData[]) => void;
@@ -125,6 +134,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   camera,
   assetBlobs,
   fitRequestTick,
+  scripts,
+  variables,
+  dataTables,
+  i18n,
   onCameraChange,
   onSelectObjects,
   onPreviewObjectsChange,
@@ -148,6 +161,22 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const [isDragAssetOver, setIsDragAssetOver] = useState(false);
   const [showDebugColliders, setShowDebugColliders] = useState(false);
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
+
+  const initialVarsMap = useMemo(() => {
+    const m = new Map<string, unknown>([
+      ['puntos', 0],
+      ['salud', 100],
+    ]);
+    for (const v of variables ?? []) {
+      m.set(v.name, v.initialValue);
+    }
+    return m;
+  }, [variables]);
+
+  const scriptPreviewWidgets = useMemo(
+    () => extractEditorPreviewWidgetsFromScripts(scene, scripts, variables),
+    [scene, scripts, variables]
+  );
 
   // Refs para acceder siempre al estado más reciente dentro de handlers nativos
   const latestRef = useRef({
@@ -943,6 +972,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         viewportWidth={viewportSize.width}
         viewportHeight={viewportSize.height}
         selectedIds={selectedIds}
+        variables={initialVarsMap}
+        dataTables={dataTables}
+        i18n={i18n}
         onSelectObject={(id, additive) => {
           if (additive) {
             onSelectObjects(
@@ -961,6 +993,17 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           if (commit) onCommitObjectsChange(updated);
           else onPreviewObjectsChange(updated);
         }}
+      />
+
+      <DynamicWidgetsOverlayLayer
+        mode="editor"
+        widgets={scriptPreviewWidgets}
+        stage={stage}
+        viewportWidth={viewportSize.width}
+        viewportHeight={viewportSize.height}
+        variables={initialVarsMap}
+        dataTables={dataTables}
+        i18n={i18n}
       />
 
       {tileRectOverlay && (

@@ -6564,7 +6564,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               ) : (
                 filteredBehaviors.map((b) => (
                   <option key={b.type} value={b.type}>
-                    {b.label}
+                    {b.label}{b.status === 'planned' ? ' (Próximamente)' : ''}
                   </option>
                 ))
               )}

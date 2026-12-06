@@ -305,7 +305,14 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                     + Instalar
                   </button>
                 </div>
-                <div className="text-xs font-medium text-zinc-100">{b.label}</div>
+                <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-100">
+                  <span>{b.label}</span>
+                  {b.status === 'planned' && (
+                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">
+                      Próximamente
+                    </span>
+                  )}
+                </div>
                 <p className="text-[10px] text-zinc-400 leading-snug">{b.description}</p>
               </div>
             ))}

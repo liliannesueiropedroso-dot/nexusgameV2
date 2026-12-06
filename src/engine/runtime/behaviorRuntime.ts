@@ -2390,6 +2390,48 @@ export function stepExtendedObjectBehavior(params: {
       }
       break;
     }
+
+    case 'world.zone_portal': {
+      const targetSceneId = String(cfg.targetSceneId ?? '');
+      if (targetSceneId && !state.pendingSceneCommand && players[0]) {
+        const d = Math.hypot(players[0].transform.x - obj.transform.x, players[0].transform.y - obj.transform.y);
+        if (d <= Math.max(36, (obj.transform.width + obj.transform.height) * 0.45)) {
+          state.pendingSceneCommand = { kind: 'load', sceneId: targetSceneId, transition: 'fadeBlack' };
+          emitWiredSignal2D(state, obj.id, comp.type, 'onEnterZone', { targetSceneId });
+        }
+      }
+      break;
+    }
+
+    case 'world.chest_storage': {
+      const chK = `chest_open:${String(cfg.chestId ?? obj.id)}`;
+      const alreadyOpen = Boolean(state.runtimeTimers.get(chK)) || Boolean(state.variables.get(chK));
+      if (!alreadyOpen && players[0] && hasKey('KeyE', input) && !wasKey('KeyE')) {
+        if (Math.hypot(players[0].transform.x - obj.transform.x, players[0].transform.y - obj.transform.y) <= 72) {
+          if (cfg.oneTimeOnly !== false) {
+            state.runtimeTimers.set(chK, 1);
+            state.variables.set(chK, 1);
+          }
+          const rItem = String(cfg.rewardItem ?? 'gold_coin');
+          const rAmt = Math.max(1, Math.round(Number(cfg.rewardAmount ?? 10)));
+          state.wiringSys?.persistence.addItem(rItem, rAmt, chK);
+          state.variables.set(`inv_${rItem}`, Number(state.variables.get(`inv_${rItem}`) ?? 0) + rAmt);
+          state.soundQueue.push({ kind: 'synth', preset: 'win', channel: 'sfx', volume: 0.85 });
+          if (!state.dynamicToasts) state.dynamicToasts = [];
+          state.dynamicToasts.push({ id: chK, text: `Cofre: +${rAmt} ${rItem}`, remaining: 2.2 });
+          emitWiredSignal2D(state, obj.id, comp.type, 'onChestOpened', { itemId: rItem, amount: rAmt });
+        }
+      }
+      break;
+    }
+
+    case 'rpg.equipment_stats': {
+      const atk = Number(cfg.baseAttack ?? 10) + Number(state.variables.get('equipped_atk_bonus') ?? 0);
+      const def = Number(cfg.baseDefense ?? 5) + Number(state.variables.get('equipped_def_bonus') ?? 0);
+      state.variables.set('stat_ataque', atk);
+      state.variables.set('stat_defensa', def);
+      break;
+    }
   }
 }
 

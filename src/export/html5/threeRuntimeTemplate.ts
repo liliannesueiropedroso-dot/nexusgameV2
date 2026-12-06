@@ -54,6 +54,19 @@ export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
     });
   }
 
+  function extractWidgetHtmlAndCss3D(rawHtml, rawCss, scopeAttr) {
+    var inlineStyles = [];
+    var cleanHtml = String(rawHtml || '').replace(/<style\\b[^>]*>([\\s\\S]*?)<\\/style>/gi, function (_m, body) {
+      if (body && body.trim()) inlineStyles.push(body);
+      return '';
+    });
+    var mergedCss = inlineStyles.concat(rawCss ? [String(rawCss)] : []).filter(function (s) { return s.trim().length > 0; }).join('\\n');
+    return {
+      html: cleanHtml,
+      css: mergedCss ? scopeWidgetCss(mergedCss, scopeAttr) : ''
+    };
+  }
+
   function computeJoystickVector(dx, dy, maxRadius, deadzone) {
     var rad = Math.max(8, maxRadius || 42);
     var dz = Math.max(0, Math.min(0.6, deadzone !== undefined ? deadzone : 0.16));
@@ -1870,6 +1883,30 @@ ${buildHtml5RulesRuntimeScript()}
     widgetsHost.style.cssText = 'position:absolute;inset:0;pointer-events:none;';
     var dynWidgetsHost = document.createElement('div');
     dynWidgetsHost.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:35;';
+    dynWidgetsHost.addEventListener('click', function (ev) {
+      var tgt = ev.target && ev.target.closest ? ev.target.closest('[data-nexus-action]') : null;
+      if (!tgt) return;
+      var act = tgt.getAttribute('data-nexus-action') || '';
+      var prm = tgt.getAttribute('data-nexus-param') || '';
+      var val = tgt.getAttribute('data-nexus-value') || '';
+      if (act === 'pause.toggle') setPaused(!paused);
+      else if (act === 'fullscreen.toggle') {
+        if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(function () {});
+        else document.exitFullscreen().catch(function () {});
+      }
+      else if (act === 'ui.closeSelf') {
+        var box = tgt.closest('[data-nx-widget]');
+        if (box) box.style.display = 'none';
+      }
+      else if (act === 'scene.restart' && currentScene) loadScene3D(currentScene.id);
+      else if (act === 'scene.load') loadScene3D(prm);
+      else if (act === 'audio.play') playSfx(prm || 'coin', Number(val || 0.8));
+      else if (act === 'var.add' && activeSim) activeSim.variables.set(prm, Number(activeSim.variables.get(prm) || 0) + Number(val || 1));
+      else if (act === 'var.set' && activeSim) activeSim.variables.set(prm, isNaN(Number(val)) ? val : Number(val));
+      else if (act === 'event.emit' && activeSim) activeSim.queuedEvents.push(prm);
+      else if (act === 'dialogue.start') startDialogue3D(prm);
+      refreshWidgetsDom(true);
+    });
     var toastHost = document.createElement('div');
     toastHost.style.cssText = 'position:absolute;top:16px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;z-index:45;';
     var dialogueHost3D = document.createElement('div');
@@ -3074,48 +3111,58 @@ ${buildHtml5RulesRuntimeScript()}
       });
     }
 
-    var lastWidgetRefreshAt = 0;
-    var lastWidgetRefreshSig = '';
-    function refreshWidgetsDom(force) {
-      if (!activeSim) return;
-      var nowW = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      var dynArrCheck = activeSim.dynamicWidgets || [];
-      var varSig = activeLocale3D + '|' + dynArrCheck.length + '|';
-      activeSim.variables.forEach(function (vv, vk) { varSig += vk + '=' + vv + ';'; });
-      if (!force && varSig === lastWidgetRefreshSig && (nowW - lastWidgetRefreshAt) < 250) return;
-      lastWidgetRefreshSig = varSig;
-      lastWidgetRefreshAt = nowW;
-      applyRepeatsAndI18n3D(widgetsHost);
-      applyRepeatsAndI18n3D(dynWidgetsHost);
-      widgetsHost.querySelectorAll('[data-nexus-var], [data-nexus-progress]').forEach(function (el) {
+    function syncVarsAndBars3D(container) {
+      if (!container || !activeSim) return;
+      container.querySelectorAll('[data-nexus-var], [data-nexus-progress]').forEach(function (el) {
         var vn = el.getAttribute('data-nexus-var');
         if (vn && activeSim.variables.has(vn)) el.textContent = String(activeSim.variables.get(vn));
         var prog = el.getAttribute('data-nexus-progress');
         if (prog) {
           var parts = prog.split('/');
           var val = Number(activeSim.variables.get(parts[0]) || 0);
-          var max = Math.max(1, Number(parts[1] || 100));
+          var max = Math.max(1, Number(parts[1] || el.getAttribute('data-nexus-max') || 100));
           el.style.width = Math.max(0, Math.min(100, (val / max) * 100)) + '%';
         }
       });
+    }
+
+    var lastWidgetRefreshAt = 0;
+    var lastWidgetRefreshSig = '';
+    function refreshWidgetsDom(force) {
+      if (!activeSim) return;
+      var nowW = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      var dynArr = activeSim.dynamicWidgets || [];
+      var dynKey = dynArr.map(function (w) {
+        return w.id + '|' + w.visible + '|' + w.x + '|' + w.y + '|' + (w.width || '') + '|' + (w.height || '') + '|' + (w.html || '') + '|' + (w.css || '') + '|' + JSON.stringify(w.style || {});
+      }).join(';;');
+      var varSig = activeLocale3D + '|' + dynKey + '|';
+      activeSim.variables.forEach(function (vv, vk) { varSig += vk + '=' + vv + ';'; });
+      if (!force && varSig === lastWidgetRefreshSig && (nowW - lastWidgetRefreshAt) < 250) return;
+      lastWidgetRefreshSig = varSig;
+      lastWidgetRefreshAt = nowW;
       if (hudScoreBox && scoreSpan) {
         var pts = Number(activeSim.variables.get('puntos') || 0);
         hudScoreBox.classList.toggle('hidden', pts === 0);
         scoreSpan.textContent = String(pts);
       }
-      var dynArr = activeSim.dynamicWidgets || [];
-      var dynKey = dynArr.map(function (w) { return w.id + '|' + w.visible + '|' + w.x + '|' + w.y + '|' + w.html; }).join(';;');
       if (dynWidgetsHost.__lastKey !== dynKey) {
         dynWidgetsHost.__lastKey = dynKey;
         dynWidgetsHost.innerHTML = '';
         var dynCss = '';
         dynArr.forEach(function (dw) {
           if (!dw.visible) return;
-          if (dw.css) dynCss += scopeWidgetCss(dw.css, dw.id) + '\\n';
+          var parsedDyn = extractWidgetHtmlAndCss3D(dw.html || '', dw.css || '', dw.id);
+          if (parsedDyn.css) dynCss += parsedDyn.css + '\\n';
           var dEl = document.createElement('div');
           dEl.setAttribute('data-nx-widget', dw.id);
-          dEl.style.cssText = 'position:absolute;left:' + (dw.x || 24) + 'px;top:' + (dw.y || 24) + 'px;pointer-events:auto;z-index:35;';
-          dEl.innerHTML = String(dw.html || '').replace(/@t\\(([^)]+)\\)/g, function (_m, k) { return t3D(String(k).trim()); });
+          var cssPos = 'position:absolute;left:' + (dw.x || 24) + 'px;top:' + (dw.y || 24) + 'px;pointer-events:auto;z-index:35;';
+          if (dw.width) cssPos += 'width:' + dw.width + 'px;';
+          if (dw.height) cssPos += 'height:' + dw.height + 'px;';
+          dEl.style.cssText = cssPos;
+          if (dw.style && typeof dw.style === 'object') {
+            Object.keys(dw.style).forEach(function (sk) { dEl.style[sk] = dw.style[sk]; });
+          }
+          dEl.innerHTML = parsedDyn.html.replace(/@t\\(([^)]+)\\)/g, function (_m, k) { return t3D(String(k).trim()); });
           dynWidgetsHost.appendChild(dEl);
         });
         var dynStyle = document.getElementById('nx-dyn-widgets-style');
@@ -3130,6 +3177,10 @@ ${buildHtml5RulesRuntimeScript()}
           dynStyle.textContent = '';
         }
       }
+      applyRepeatsAndI18n3D(widgetsHost);
+      applyRepeatsAndI18n3D(dynWidgetsHost);
+      syncVarsAndBars3D(widgetsHost);
+      syncVarsAndBars3D(dynWidgetsHost);
       var toasts = activeSim.activeToasts || [];
       var tKey = toasts.map(function (t) { return t.id + ':' + t.text; }).join('|');
       if (toastHost.__lastKey !== tKey) {
@@ -3167,11 +3218,12 @@ ${buildHtml5RulesRuntimeScript()}
       (sceneObj.objects || []).forEach(function (o) {
         if (o.type !== 'ui_widget' || !o.uiWidget) return;
         var w = o.uiWidget;
-        cssAcc += scopeWidgetCss(w.css || '', o.id) + '\\n';
+        var parsedW = extractWidgetHtmlAndCss3D(w.html || '', w.css || '', o.id);
+        if (parsedW.css) cssAcc += parsedW.css + '\\n';
         var wrap = document.createElement('div');
         wrap.setAttribute('data-nx-widget', o.id);
         wrap.style.cssText = 'position:absolute;left:' + o.transform.x + 'px;top:' + o.transform.y + 'px;width:' + o.transform.width + 'px;height:' + o.transform.height + 'px;pointer-events:' + (w.interactive !== false ? 'auto' : 'none') + ';z-index:' + (w.zIndex || 25) + ';display:' + (o.visible && w.visibleAtStart !== false ? 'block' : 'none') + ';';
-        wrap.innerHTML = String(w.html || '').replace(/@t\\(([^)]+)\\)/g, function (_m, k) { return t3D(String(k).trim()); });
+        wrap.innerHTML = parsedW.html.replace(/@t\\(([^)]+)\\)/g, function (_m, k) { return t3D(String(k).trim()); });
         wrap.addEventListener('click', function (ev) {
           var tgt = ev.target && ev.target.closest ? ev.target.closest('[data-nexus-action]') : null;
           if (!tgt) return;
@@ -3184,7 +3236,18 @@ ${buildHtml5RulesRuntimeScript()}
             else document.exitFullscreen().catch(function () {});
           }
           else if (act === 'ui.closeSelf') wrap.style.display = 'none';
+          else if (act === 'ui.open') setWidgetDisplay3D(prm, 'open');
+          else if (act === 'ui.close') setWidgetDisplay3D(prm, 'close');
+          else if (act === 'ui.toggle') setWidgetDisplay3D(prm, 'toggle');
           else if (act === 'scene.restart') loadScene3D(currentScene.id);
+          else if (act === 'scene.next' || act === 'scene.nextLevel') {
+            var nT3 = currentScene.nextSceneId;
+            if (!nT3 && scenes && scenes.length > 0) {
+              var idx3 = scenes.findIndex(function (s) { return s.id === currentScene.id; });
+              if (idx3 >= 0 && scenes[idx3 + 1]) nT3 = scenes[idx3 + 1].id;
+            }
+            if (nT3) loadScene3D(nT3);
+          }
           else if (act === 'scene.load') loadScene3D(prm);
           else if (act === 'audio.play') playSfx(prm || 'coin', Number(val || 0.8));
           else if (act === 'var.add' && activeSim) activeSim.variables.set(prm, Number(activeSim.variables.get(prm) || 0) + Number(val || 1));
@@ -4536,10 +4599,20 @@ ${buildHtml5RulesRuntimeScript()}
             var cid = String(id || '').trim();
             if (!cid) return;
             var idx = activeSim.dynamicWidgets.findIndex(function (w) { return w.id === cid; });
-            var ent = { id: cid, html: String(html || ''), x: opts && opts.x !== undefined ? opts.x : 24, y: opts && opts.y !== undefined ? opts.y : 24, css: opts && opts.css, visible: true };
+            var ent = {
+              id: cid,
+              html: String(html || ''),
+              x: opts && opts.x !== undefined ? opts.x : 24,
+              y: opts && opts.y !== undefined ? opts.y : 24,
+              width: opts && opts.width !== undefined ? opts.width : undefined,
+              height: opts && opts.height !== undefined ? opts.height : undefined,
+              css: opts && opts.css,
+              style: opts && opts.style,
+              visible: !opts || opts.visible !== false
+            };
             if (idx >= 0) activeSim.dynamicWidgets[idx] = ent;
             else activeSim.dynamicWidgets.push(ent);
-            refreshWidgetsDom();
+            refreshWidgetsDom(true);
           },
           updateWidget: function (id, patch) {
             if (!activeSim || !patch) return;
@@ -4547,18 +4620,24 @@ ${buildHtml5RulesRuntimeScript()}
             if (!w) return;
             if (patch.html !== undefined) w.html = patch.html;
             if (patch.text !== undefined) w.html = patch.text;
+            if (patch.css !== undefined) w.css = patch.css;
+            if (patch.x !== undefined) w.x = patch.x;
+            if (patch.y !== undefined) w.y = patch.y;
+            if (patch.width !== undefined) w.width = patch.width;
+            if (patch.height !== undefined) w.height = patch.height;
+            if (patch.style !== undefined) w.style = patch.style;
             if (patch.visible !== undefined) w.visible = Boolean(patch.visible);
-            refreshWidgetsDom();
+            refreshWidgetsDom(true);
           },
           removeWidget: function (id) {
             if (!activeSim) return;
             var idx = activeSim.dynamicWidgets.findIndex(function (item) { return item.id === id; });
-            if (idx >= 0) { activeSim.dynamicWidgets.splice(idx, 1); refreshWidgetsDom(); }
+            if (idx >= 0) { activeSim.dynamicWidgets.splice(idx, 1); refreshWidgetsDom(true); }
           },
           clearWidgets: function () {
             if (!activeSim) return;
             activeSim.dynamicWidgets.length = 0;
-            refreshWidgetsDom();
+            refreshWidgetsDom(true);
           }
         },
         spawn: {
@@ -5174,9 +5253,43 @@ ${buildHtml5RulesRuntimeScript()}
       else if (act.type === 'ui.openInterface') setWidgetDisplay3D(String(p.target || ''), 'open');
       else if (act.type === 'ui.closeInterface') setWidgetDisplay3D(String(p.target || ''), 'close');
       else if (act.type === 'ui.toggleInterface') setWidgetDisplay3D(String(p.target || ''), 'toggle');
+      else if (act.type === 'animation.play' && tgt) {
+        var clipReq = String(p.clipName || p.state || p.stateName || '');
+        if (clipReq) {
+          tgt.currentAnimState = clipReq;
+          tgt.activeClip = clipReq;
+          tgt.animProgress = 0;
+          tgt.animElapsed = 0;
+          tgt.animFinished = false;
+        }
+        if (tgt.source.sprite && tgt.source.sprite.animation) {
+          tgt.source.sprite.animation.enabled = true;
+          tgt.source.sprite.animation.playing = true;
+          if (clipReq) tgt.source.sprite.animation.activeClip = clipReq;
+        }
+      }
+      else if (act.type === 'component.toggle' && tgt && p.componentType) {
+        var ctName = String(p.componentType);
+        (tgt.source.components || []).forEach(function (compItem) {
+          if (compItem.type === ctName) {
+            compItem.enabled = p.enabled === undefined ? !compItem.enabled : (p.enabled === true || p.enabled === 'true');
+          }
+        });
+      }
       else if (act.type === 'dialogue.start' && p.dialogueId) startDialogue3D(String(p.dialogueId));
       else if (act.type === 'scene.pause') setPaused(p.paused !== undefined ? Boolean(p.paused) : !paused);
       else if (act.type === 'scene.load' && p.sceneId) loadScene3D(String(p.sceneId));
+      else if (act.type === 'scene.overlay' && p.sceneId) {
+        if (currentScene && currentScene.id) {
+          if (!activeSim._prevSceneIds) activeSim._prevSceneIds = [];
+          activeSim._prevSceneIds.push(currentScene.id);
+        }
+        loadScene3D(String(p.sceneId));
+      }
+      else if (act.type === 'scene.pop') {
+        var prevId = activeSim && activeSim._prevSceneIds && activeSim._prevSceneIds.length > 0 ? activeSim._prevSceneIds.pop() : null;
+        if (prevId) loadScene3D(prevId);
+      }
       else if (act.type === 'scene.nextLevel') { var idx = scenes.findIndex(function (s) { return s.id === currentScene.id; }); if (scenes[idx + 1]) loadScene3D(scenes[idx + 1].id); }
       else if (act.type === 'scene.restart') loadScene3D(currentScene.id);
       else if (act.type === 'event.emit' && typeof p.eventName === 'string') activeSim.queuedEvents.push(p.eventName);
@@ -6275,6 +6388,52 @@ ${buildHtml5RulesRuntimeScript()}
                     localStorage.setItem('nexus_save_' + (gameData.name || 'game'), JSON.stringify(saveObj));
                   } catch (_) {}
                 } else { activeSim.mechanicTimers.set(psK, ac); }
+              } else if (c.type === 'tool.equippable') {
+                var eqK = String(c.config.useKey || 'KeyF');
+                if (jpStep.has(eqK)) variables.set('equipped_tool', String(c.config.toolType || 'tool'));
+              } else if (c.type === 'world.interactive_surface') {
+                var sm3 = Math.max(0.2, Number(c.config.speedMultiplier || 1));
+                var sdps3 = Math.max(0, Number(c.config.damagePerSec || 0));
+                if (primaryPlayer3d) {
+                  var dxS = Math.abs(primaryPlayer3d.t3.x - o.t3.x), dzS = Math.abs(primaryPlayer3d.t3.z - o.t3.z);
+                  var hxS = Math.max(1.2, Math.abs(o.t3.sx) * 0.6), hzS = Math.max(1.2, Math.abs(o.t3.sz) * 0.6);
+                  if (dxS <= hxS && dzS <= hzS && Math.abs(primaryPlayer3d.t3.y - o.t3.y) <= 2.4) {
+                    if (sm3 !== 1) { primaryPlayer3d.vx *= Math.min(1.15, sm3); primaryPlayer3d.vz *= Math.min(1.15, sm3); }
+                    if (String(c.config.surfaceKind || '') === 'lava' && sdps3 > 0) {
+                      primaryPlayer3d.hp = Math.max(0, primaryPlayer3d.hp - sdps3 * stepDt);
+                      variables.set('salud', Math.round(primaryPlayer3d.hp));
+                    }
+                  }
+                }
+              } else if (c.type === 'world.zone_portal') {
+                var zpT = String(c.config.targetSceneId || '');
+                if (zpT && primaryPlayer3d && Math.hypot(primaryPlayer3d.t3.x - o.t3.x, primaryPlayer3d.t3.z - o.t3.z) <= 2.8) loadScene3D(zpT);
+              } else if (c.type === 'world.chest_storage') {
+                var chK3 = 'chest3d:' + String(c.config.chestId || o.id);
+                var chOp = Boolean(activeSim.mechanicTimers.get(chK3)) || Boolean(variables.get(chK3));
+                if (!chOp && primaryPlayer3d && jpStep.has('KeyE') && Math.hypot(primaryPlayer3d.t3.x - o.t3.x, primaryPlayer3d.t3.z - o.t3.z) <= 3.5) {
+                  if (c.config.oneTimeOnly !== false) { activeSim.mechanicTimers.set(chK3, 1); variables.set(chK3, 1); }
+                  var ci3 = String(c.config.rewardItem || 'gold_coin');
+                  var ca3 = Math.max(1, Math.round(Number(c.config.rewardAmount || 10)));
+                  variables.set('inv_' + ci3, Number(variables.get('inv_' + ci3) || 0) + ca3);
+                  activeSim.activeToasts.push({ id: chK3, text: 'Cofre: +' + ca3 + ' ' + ci3, remaining: 2.2 });
+                  playSfx('win', 0.85, o.t3);
+                }
+              } else if (c.type === 'rpg.equipment_stats') {
+                variables.set('stat_ataque', Number(c.config.baseAttack || 10) + Number(variables.get('equipped_atk_bonus') || 0));
+                variables.set('stat_defensa', Number(c.config.baseDefense || 5) + Number(variables.get('equipped_def_bonus') || 0));
+              } else if (c.type === 'rpg.crafting_station') {
+                var crK3 = String(c.config.craftKey || 'KeyC');
+                if (jpStep.has(crK3) && primaryPlayer3d && Math.hypot(primaryPlayer3d.t3.x - o.t3.x, primaryPlayer3d.t3.z - o.t3.z) <= 3.6) {
+                  var inI3 = String(c.config.inputItem || 'crystal'), rq3 = Math.max(1, Math.round(Number(c.config.inputCount || 2))), outI3 = String(c.config.outputItem || 'gem_amulet');
+                  var curI3 = Number(variables.get('inv_' + inI3) || 0);
+                  if (curI3 >= rq3) {
+                    variables.set('inv_' + inI3, curI3 - rq3);
+                    variables.set('inv_' + outI3, Number(variables.get('inv_' + outI3) || 0) + 1);
+                    playSfx('powerup', 0.85, o.t3);
+                    activeSim.activeToasts.push({ id: 'craft_' + Date.now(), text: 'Fabricado: ' + outI3, remaining: 2.2 });
+                  }
+                }
               } else if (c.type === 'combat.projectile_spawner') {
                 var fKey = String(c.config.fireKey || 'KeyF');
                 var pCdK = 'proj3d_cd:' + c.id;

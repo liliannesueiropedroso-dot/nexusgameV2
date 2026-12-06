@@ -2327,6 +2327,43 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     widgetsHost2D.style.cssText = 'position:absolute;inset:0;pointer-events:none;';
     var dynWidgetsHost2D = document.createElement('div');
     dynWidgetsHost2D.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:35;';
+    dynWidgetsHost2D.addEventListener('click', function (ev) {
+      var tgt = ev.target && ev.target.closest ? ev.target.closest('[data-nexus-action]') : null;
+      if (!tgt) return;
+      var act = tgt.getAttribute('data-nexus-action') || '';
+      var prm = tgt.getAttribute('data-nexus-param') || '';
+      var val = tgt.getAttribute('data-nexus-value') || '';
+      if (act === 'pause.toggle') setPaused(!paused);
+      else if (act === 'fullscreen.toggle') {
+        if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(function () {});
+        else document.exitFullscreen().catch(function () {});
+      }
+      else if (act === 'ui.closeSelf') {
+        var box = tgt.closest('[data-nx-widget]');
+        if (box) box.style.display = 'none';
+      }
+      else if (act === 'ui.open') setWidgetDisplay(prm, 'open');
+      else if (act === 'ui.close') setWidgetDisplay(prm, 'close');
+      else if (act === 'ui.toggle') setWidgetDisplay(prm, 'toggle');
+      else if (act === 'scene.restart' && activeSim) loadSceneById(activeSim.scene.id, 'none');
+      else if (act === 'scene.next' || act === 'scene.nextLevel') {
+        if (activeSim) {
+          var nextTarget2 = activeSim.scene.nextSceneId;
+          if (!nextTarget2 && gameData && Array.isArray(gameData.scenes)) {
+            var curIdx2 = gameData.scenes.findIndex(function (sc) { return sc.id === activeSim.scene.id; });
+            if (curIdx2 >= 0 && gameData.scenes[curIdx2 + 1]) nextTarget2 = gameData.scenes[curIdx2 + 1].id;
+          }
+          if (nextTarget2) loadSceneById(nextTarget2, 'fadeBlack');
+        }
+      }
+      else if (act === 'scene.load') loadSceneById(prm, 'fadeBlack');
+      else if (act === 'audio.play') playSynth(prm || 'coin', Number(val || 0.8), 1, 'ui');
+      else if (act === 'var.add' && activeSim) activeSim.variables.set(prm, Number(activeSim.variables.get(prm) || 0) + Number(val || 1));
+      else if (act === 'var.set' && activeSim) activeSim.variables.set(prm, isNaN(Number(val)) ? val : Number(val));
+      else if (act === 'event.emit' && activeSim) activeSim.emittedEvents.push(prm);
+      else if (act === 'dialogue.start') startDialogue2D(prm);
+      if (activeSim) syncWidgetsDom2D(activeSim);
+    });
     var toastHost2D = document.createElement('div');
     toastHost2D.style.cssText = 'position:absolute;top:16px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;z-index:45;';
     var dialogueHost2D = document.createElement('div');
@@ -2941,7 +2978,17 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
             var cid = String(id || '').trim();
             if (!cid) return;
             var idx = sim.dynamicWidgets.findIndex(function (w) { return w.id === cid; });
-            var ent = { id: cid, html: String(html || ''), x: opts && opts.x !== undefined ? opts.x : 24, y: opts && opts.y !== undefined ? opts.y : 24, css: opts && opts.css, visible: true };
+            var ent = {
+              id: cid,
+              html: String(html || ''),
+              x: opts && opts.x !== undefined ? opts.x : 24,
+              y: opts && opts.y !== undefined ? opts.y : 24,
+              width: opts && opts.width !== undefined ? opts.width : undefined,
+              height: opts && opts.height !== undefined ? opts.height : undefined,
+              css: opts && opts.css,
+              style: opts && opts.style,
+              visible: !opts || opts.visible !== false
+            };
             if (idx >= 0) sim.dynamicWidgets[idx] = ent;
             else sim.dynamicWidgets.push(ent);
             syncWidgetsDom2D(sim);
@@ -2952,6 +2999,12 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
             if (!w) return;
             if (patch.html !== undefined) w.html = patch.html;
             if (patch.text !== undefined) w.html = patch.text;
+            if (patch.css !== undefined) w.css = patch.css;
+            if (patch.x !== undefined) w.x = patch.x;
+            if (patch.y !== undefined) w.y = patch.y;
+            if (patch.width !== undefined) w.width = patch.width;
+            if (patch.height !== undefined) w.height = patch.height;
+            if (patch.style !== undefined) w.style = patch.style;
             if (patch.visible !== undefined) w.visible = Boolean(patch.visible);
             syncWidgetsDom2D(sim);
           },
@@ -3075,6 +3128,19 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       });
     }
 
+    function extractWidgetHtmlAndCss2D(rawHtml, rawCss, scopeAttr) {
+      var inlineStyles = [];
+      var cleanHtml = String(rawHtml || '').replace(/<style\\b[^>]*>([\\s\\S]*?)<\\/style>/gi, function (_m, body) {
+        if (body && body.trim()) inlineStyles.push(body);
+        return '';
+      });
+      var mergedCss = inlineStyles.concat(rawCss ? [String(rawCss)] : []).filter(function (s) { return s.trim().length > 0; }).join('\\n');
+      return {
+        html: cleanHtml,
+        css: mergedCss ? scopeCss2D(mergedCss, scopeAttr) : ''
+      };
+    }
+
     function applyRepeatsAndI18n2D(container) {
       if (!container) return;
       container.querySelectorAll('[data-nexus-i18n]').forEach(function (el) {
@@ -3099,34 +3165,45 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       });
     }
 
-    function syncWidgetsDom2D(sim) {
-      if (!sim) return;
-      applyRepeatsAndI18n2D(widgetsHost2D);
-      applyRepeatsAndI18n2D(dynWidgetsHost2D);
-      widgetsHost2D.querySelectorAll('[data-nexus-var], [data-nexus-progress]').forEach(function (el) {
+    function syncVarsAndBars2D(container, sim) {
+      if (!container || !sim) return;
+      container.querySelectorAll('[data-nexus-var], [data-nexus-progress]').forEach(function (el) {
         var vn = el.getAttribute('data-nexus-var');
         if (vn && sim.variables.has(vn)) el.textContent = String(sim.variables.get(vn));
         var pg = el.getAttribute('data-nexus-progress');
         if (pg) {
           var ps = pg.split('/');
           var v = Number(sim.variables.get(ps[0]) || 0);
-          var m = Math.max(1, Number(ps[1] || 100));
+          var m = Math.max(1, Number(ps[1] || el.getAttribute('data-nexus-max') || 100));
           el.style.width = Math.max(0, Math.min(100, (v / m) * 100)) + '%';
         }
       });
+    }
+
+    function syncWidgetsDom2D(sim) {
+      if (!sim) return;
       var dynArr = sim.dynamicWidgets || [];
-      var dynKey = dynArr.map(function (w) { return w.id + '|' + w.visible + '|' + w.x + '|' + w.y + '|' + w.html; }).join(';;');
+      var dynKey = dynArr.map(function (w) {
+        return w.id + '|' + w.visible + '|' + w.x + '|' + w.y + '|' + (w.width || '') + '|' + (w.height || '') + '|' + (w.html || '') + '|' + (w.css || '') + '|' + JSON.stringify(w.style || {});
+      }).join(';;');
       if (dynWidgetsHost2D.__lastKey !== dynKey) {
         dynWidgetsHost2D.__lastKey = dynKey;
         dynWidgetsHost2D.innerHTML = '';
         var dynCss = '';
         dynArr.forEach(function (dw) {
           if (!dw.visible) return;
-          if (dw.css) dynCss += scopeCss2D(dw.css, dw.id) + '\\n';
+          var parsedDyn = extractWidgetHtmlAndCss2D(dw.html || '', dw.css || '', dw.id);
+          if (parsedDyn.css) dynCss += parsedDyn.css + '\\n';
           var dEl = document.createElement('div');
           dEl.setAttribute('data-nx-widget', dw.id);
-          dEl.style.cssText = 'position:absolute;left:' + (dw.x || 24) + 'px;top:' + (dw.y || 24) + 'px;pointer-events:auto;z-index:35;';
-          dEl.innerHTML = String(dw.html || '').replace(/@t\\(([^)]+)\\)/g, function (_m, k) { return t2D(String(k).trim()); });
+          var cssPos = 'position:absolute;left:' + (dw.x || 24) + 'px;top:' + (dw.y || 24) + 'px;pointer-events:auto;z-index:35;';
+          if (dw.width) cssPos += 'width:' + dw.width + 'px;';
+          if (dw.height) cssPos += 'height:' + dw.height + 'px;';
+          dEl.style.cssText = cssPos;
+          if (dw.style && typeof dw.style === 'object') {
+            Object.keys(dw.style).forEach(function (sk) { dEl.style[sk] = dw.style[sk]; });
+          }
+          dEl.innerHTML = parsedDyn.html.replace(/@t\\(([^)]+)\\)/g, function (_m, k) { return t2D(String(k).trim()); });
           dynWidgetsHost2D.appendChild(dEl);
         });
         var dynStyle = document.getElementById('nx-dyn-widgets-style-2d');
@@ -3141,6 +3218,10 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
           dynStyle.textContent = '';
         }
       }
+      applyRepeatsAndI18n2D(widgetsHost2D);
+      applyRepeatsAndI18n2D(dynWidgetsHost2D);
+      syncVarsAndBars2D(widgetsHost2D, sim);
+      syncVarsAndBars2D(dynWidgetsHost2D, sim);
       var toasts = sim.dynamicToasts || [];
       var tKey = toasts.map(function (t) { return t.id + ':' + t.text; }).join('|');
       if (toastHost2D.__lastKey !== tKey) {
@@ -3169,11 +3250,12 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       (sim.scene.objects || []).forEach(function (o) {
         if (o.type !== 'ui_widget' || !o.uiWidget) return;
         var w = o.uiWidget;
-        cssTxt += scopeCss2D(w.css || '', o.id) + '\\n';
+        var parsedW = extractWidgetHtmlAndCss2D(w.html || '', w.css || '', o.id);
+        if (parsedW.css) cssTxt += parsedW.css + '\\n';
         var el = document.createElement('div');
         el.setAttribute('data-nx-widget', o.id);
         el.style.cssText = 'position:absolute;left:' + o.transform.x + 'px;top:' + o.transform.y + 'px;width:' + o.transform.width + 'px;height:' + o.transform.height + 'px;pointer-events:' + (w.interactive !== false ? 'auto' : 'none') + ';z-index:' + (w.zIndex || 25) + ';display:' + (o.visible && w.visibleAtStart !== false ? 'block' : 'none') + ';';
-        el.innerHTML = String(w.html || '').replace(/@t\\(([^)]+)\\)/g, function (_m, k) { return t2D(String(k).trim()); });
+        el.innerHTML = parsedW.html.replace(/@t\\(([^)]+)\\)/g, function (_m, k) { return t2D(String(k).trim()); });
         el.addEventListener('click', function (ev) {
           var tgt = ev.target && ev.target.closest ? ev.target.closest('[data-nexus-action]') : null;
           if (!tgt) return;
@@ -3186,13 +3268,25 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
             else document.exitFullscreen().catch(function () {});
           }
           else if (act === 'ui.closeSelf') el.style.display = 'none';
+          else if (act === 'ui.open') setWidgetDisplay(prm, 'open');
+          else if (act === 'ui.close') setWidgetDisplay(prm, 'close');
+          else if (act === 'ui.toggle') setWidgetDisplay(prm, 'toggle');
           else if (act === 'scene.restart') loadSceneById(sim.scene.id, 'none');
+          else if (act === 'scene.next' || act === 'scene.nextLevel') {
+            var nextT2 = sim.scene.nextSceneId;
+            if (!nextT2 && gameData && Array.isArray(gameData.scenes)) {
+              var cIdx2 = gameData.scenes.findIndex(function (sc) { return sc.id === sim.scene.id; });
+              if (cIdx2 >= 0 && gameData.scenes[cIdx2 + 1]) nextT2 = gameData.scenes[cIdx2 + 1].id;
+            }
+            if (nextT2) loadSceneById(nextT2, 'fadeBlack');
+          }
           else if (act === 'scene.load') loadSceneById(prm, 'fadeBlack');
           else if (act === 'audio.play') playSynth(prm || 'coin', Number(val || 0.8), 1, 'ui');
           else if (act === 'var.add') sim.variables.set(prm, Number(sim.variables.get(prm) || 0) + Number(val || 1));
           else if (act === 'var.set') sim.variables.set(prm, isNaN(Number(val)) ? val : Number(val));
           else if (act === 'event.emit') sim.emittedEvents.push(prm);
           else if (act === 'dialogue.start') startDialogue2D(prm);
+          syncWidgetsDom2D(sim);
         });
         widgetsHost2D.appendChild(el);
       });
@@ -5089,6 +5183,190 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         var tsId = String(cfg.targetSceneId || '');
         if ((clickedSet.has(obj.id) || (keyMatch('Enter', input) && !wasK('Enter'))) && tsId && !sim.pendingSceneCommand) {
           sim.pendingSceneCommand = { kind: 'load', sceneId: tsId, transition: 'fadeBlack' };
+        }
+      } else if (c.type === 'tool.equippable') {
+        var eqKey = String(cfg.useKey || 'KeyF');
+        if (keyMatch(eqKey, input) && !wasK(eqKey)) {
+          sim.variables.set('equipped_tool', String(cfg.toolType || 'tool'));
+        }
+      } else if (c.type === 'world.day_night_weather') {
+        var cycSec = Math.max(10, Number(cfg.cycleDurationSec || 120));
+        var nextHr = ((sim.elapsed / cycSec) * 24 + 10) % 24;
+        sim.variables.set('hora_juego', Math.round(nextHr * 10) / 10);
+        if (!sim.scene.lighting) sim.scene.lighting = { ambientColor: '#090d1a', ambientIntensity: 0.8, skyColor: '#1e293b', groundColor: '#0f172a', sunColor: '#fffbeb', sunIntensity: 1.0, smartBounce: false, bounceIntensity: 0.3, fogEnabled: false, fogColor: '#0f172a', fogNear: 12, fogFar: 60 };
+        var dLight = 0.25 + 0.72 * Math.max(0, Math.sin(((nextHr - 6) / 24) * Math.PI * 2));
+        sim.scene.lighting.ambientIntensity = Math.max(0.2, Math.min(1, dLight));
+        var wth = String(cfg.weather || 'clear');
+        if (wth === 'rain' || wth === 'snow') {
+          var wKey = 'weather_p:' + c.id;
+          var wAcc = (sim.runtimeTimers.get(wKey) || 0) + dt;
+          if (wAcc >= 0.12) {
+            sim.runtimeTimers.set(wKey, 0);
+            sim.emitterParticles.push({
+              x: Math.random() * stageW, y: -10,
+              vx: wth === 'rain' ? -45 : (Math.random() - 0.5) * 30,
+              vy: wth === 'rain' ? 360 : 65,
+              gravity: 0, sizeStart: wth === 'rain' ? 3 : 4, sizeEnd: wth === 'rain' ? 2 : 3,
+              colorStart: wth === 'rain' ? '#60a5fa' : '#f8fafc', colorEnd: '#93c5fd',
+              alpha: 0.75, age: 0, maxAge: 2.2
+            });
+          } else { sim.runtimeTimers.set(wKey, wAcc); }
+        }
+      } else if (c.type === 'world.crop_farm') {
+        var grK = 'crop_g:' + obj.id;
+        var grSec = Math.max(1, Number(cfg.growTimeSec || cfg.growthTimeSec || 12));
+        var grEl = Math.min(grSec, (sim.runtimeTimers.get(grK) || 0) + dt);
+        sim.runtimeTimers.set(grK, grEl);
+        var grFrac = grEl / grSec;
+        obj.transform.scaleY = 0.5 + 0.5 * grFrac;
+        if (grFrac >= 1 && keyMatch('KeyE', input) && !wasK('KeyE') && players[0]) {
+          if (Math.hypot(players[0].transform.x - obj.transform.x, players[0].transform.y - obj.transform.y) <= 64) {
+            var yItem = String(cfg.yieldItemId || cfg.harvestItem || 'trigo');
+            var yAmt = Math.max(1, Math.round(Number(cfg.yieldAmount || 1)));
+            sim.variables.set('inv_' + yItem, Number(sim.variables.get('inv_' + yItem) || 0) + yAmt);
+            sim.runtimeTimers.set(grK, 0);
+            playSynth('coin', 0.8, 1.1, 'sfx');
+          }
+        }
+      } else if (c.type === 'world.fire_status') {
+        var fRad = Math.max(16, Number(cfg.radius || 48));
+        var fDps = Math.max(0, Number(cfg.dps || cfg.damagePerSec || 8));
+        sim.scene.objects.forEach(function (cand) {
+          if (!cand.visible || cand.id === obj.id) return;
+          if (!sim.bodies.get(cand.id)) return;
+          if (Math.hypot(cand.transform.x - obj.transform.x, cand.transform.y - obj.transform.y) <= fRad) {
+            applyDamage(sim, cand, fDps * dt, 0);
+          }
+        });
+      } else if (c.type === 'world.interactive_surface') {
+        var sMult = Math.max(0.2, Number(cfg.speedMultiplier || 1));
+        var sDps = Math.max(0, Number(cfg.damagePerSec || 0));
+        var myCols = getWorldColliders(obj);
+        players.forEach(function (pl) {
+          var pb = sim.bodies.get(pl.id);
+          if (!pb) return;
+          var pCols = getWorldColliders(pl);
+          var hitS = myCols.some(function (mc) { return pCols.some(function (pc) { return colsOverlap(mc, pc); }); });
+          if (hitS) {
+            if (sMult !== 1) pb.vx *= Math.min(1.15, sMult);
+            if (String(cfg.surfaceKind || '') === 'lava' && sDps > 0) applyDamage(sim, pl, sDps * dt, 0.25);
+          }
+        });
+      } else if (c.type === 'world.zone_portal') {
+        var zpTarget = String(cfg.targetSceneId || '');
+        if (zpTarget && !sim.pendingSceneCommand && players[0]) {
+          var zpDist = Math.hypot(players[0].transform.x - obj.transform.x, players[0].transform.y - obj.transform.y);
+          if (zpDist <= Math.max(36, (obj.transform.width + obj.transform.height) * 0.45)) {
+            sim.pendingSceneCommand = { kind: 'load', sceneId: zpTarget, transition: 'fadeBlack' };
+          }
+        }
+      } else if (c.type === 'world.chest_storage') {
+        var chK = 'chest_open:' + String(cfg.chestId || obj.id);
+        var alreadyOpen = Boolean(sim.runtimeTimers.get(chK)) || Boolean(sim.variables.get(chK));
+        if (!alreadyOpen && players[0] && keyMatch('KeyE', input) && !wasK('KeyE')) {
+          if (Math.hypot(players[0].transform.x - obj.transform.x, players[0].transform.y - obj.transform.y) <= 72) {
+            if (cfg.oneTimeOnly !== false) { sim.runtimeTimers.set(chK, 1); sim.variables.set(chK, 1); }
+            var rItemC = String(cfg.rewardItem || 'gold_coin');
+            var rAmtC = Math.max(1, Math.round(Number(cfg.rewardAmount || 10)));
+            sim.variables.set('inv_' + rItemC, Number(sim.variables.get('inv_' + rItemC) || 0) + rAmtC);
+            playSynth('win', 0.85, 1.05, 'sfx');
+            if (!sim.dynamicToasts) sim.dynamicToasts = [];
+            sim.dynamicToasts.push({ id: chK, text: 'Cofre: +' + rAmtC + ' ' + rItemC, remaining: 2.2 });
+          }
+        }
+      } else if (c.type === 'rpg.equipment_stats') {
+        var atkBonus = Number(cfg.baseAttack || 10) + Number(sim.variables.get('equipped_atk_bonus') || 0);
+        var defBonus = Number(cfg.baseDefense || 5) + Number(sim.variables.get('equipped_def_bonus') || 0);
+        sim.variables.set('stat_ataque', atkBonus);
+        sim.variables.set('stat_defensa', defBonus);
+      } else if (c.type === 'rpg.crafting_station') {
+        var crKey = String(cfg.craftKey || 'KeyC');
+        if (keyMatch(crKey, input) && !wasK(crKey) && players[0]) {
+          if (Math.hypot(players[0].transform.x - obj.transform.x, players[0].transform.y - obj.transform.y) <= 90) {
+            var inIt = String(cfg.inputItem || 'crystal');
+            var reqC = Math.max(1, Math.round(Number(cfg.inputCount || 2)));
+            var outIt = String(cfg.outputItem || 'gem_amulet');
+            var curIn = Number(sim.variables.get('inv_' + inIt) || 0);
+            if (curIn >= reqC) {
+              sim.variables.set('inv_' + inIt, curIn - reqC);
+              sim.variables.set('inv_' + outIt, Number(sim.variables.get('inv_' + outIt) || 0) + 1);
+              playSynth('powerup', 0.85, 1, 'sfx');
+              if (!sim.dynamicToasts) sim.dynamicToasts = [];
+              sim.dynamicToasts.push({ id: 'craft_' + Date.now(), text: 'Fabricado: ' + outIt, remaining: 2.2 });
+            }
+          }
+        }
+      } else if (c.type === 'rpg.quest_giver') {
+        var qDoneK = 'quest_done:' + c.id;
+        if (!sim.runtimeTimers.has(qDoneK) && players[0]) {
+          if (Math.hypot(players[0].transform.x - obj.transform.x, players[0].transform.y - obj.transform.y) <= 85) {
+            var qItem = String(cfg.targetItem || 'crystal');
+            var qReq = Math.max(1, Math.round(Number(cfg.requiredAmount || 3)));
+            if (Number(sim.variables.get('inv_' + qItem) || 0) >= qReq) {
+              sim.runtimeTimers.set(qDoneK, 1);
+              var qReward = Number(cfg.rewardPoints || 100);
+              sim.variables.set('puntos', Number(sim.variables.get('puntos') || 0) + qReward);
+              playSynth('win', 0.9, 1, 'sfx');
+              if (!sim.dynamicToasts) sim.dynamicToasts = [];
+              sim.dynamicToasts.push({ id: 'q_' + Date.now(), text: 'Misión completada (+' + qReward + ' pts)', remaining: 3 });
+            }
+          }
+        }
+      } else if (c.type === 'rpg.shop_vendor') {
+        var sKey = String(cfg.buyKey || 'KeyE');
+        if (keyMatch(sKey, input) && !wasK(sKey) && players[0]) {
+          if (Math.hypot(players[0].transform.x - obj.transform.x, players[0].transform.y - obj.transform.y) <= 85) {
+            var sPrice = Math.max(1, Number(cfg.price || 25));
+            var sItem = String(cfg.itemId || 'potion');
+            var sPts = Number(sim.variables.get('puntos') || 0);
+            if (sPts >= sPrice) {
+              sim.variables.set('puntos', sPts - sPrice);
+              sim.variables.set('inv_' + sItem, Number(sim.variables.get('inv_' + sItem) || 0) + 1);
+              playSynth('coin', 0.85, 1, 'sfx');
+            }
+          }
+        }
+      } else if (c.type === 'ai.stealth_sensor') {
+        var vRange = Math.max(20, Number(cfg.visionRange || 240));
+        var nRadius = Math.max(10, Number(cfg.noiseRadius || 80));
+        var fovRad = ((Number(cfg.fovDeg || 75) * 0.5) * Math.PI) / 180;
+        var facingAng = (obj.transform.rotation * Math.PI) / 180 + (obj.sprite && obj.sprite.flipX ? Math.PI : 0);
+        var spotted = players.some(function (p) {
+          var dx = p.transform.x - obj.transform.x;
+          var dy = p.transform.y - obj.transform.y;
+          var dist = Math.hypot(dx, dy);
+          if (dist <= nRadius) return true;
+          if (dist <= vRange) {
+            var ang = Math.atan2(dy, dx);
+            var diff = Math.abs(Math.atan2(Math.sin(ang - facingAng), Math.cos(ang - facingAng)));
+            return diff <= fovRad;
+          }
+          return false;
+        });
+        var spotCd = 'stealth_cd:' + c.id;
+        if (spotted) {
+          if ((sim.runtimeTimers.get(spotCd) || 0) <= 0) {
+            sim.runtimeTimers.set(spotCd, 1.5);
+            sim.emittedEvents.push('player_spotted');
+          } else {
+            sim.runtimeTimers.set(spotCd, Math.max(0, (sim.runtimeTimers.get(spotCd) || 0) - dt));
+          }
+        }
+      } else if (c.type === 'persistence.player_save') {
+        var psInterval = Math.max(2, Number(cfg.autoSaveSec || 15));
+        var psAccKey = 'psave:' + c.id;
+        var psAcc = (sim.runtimeTimers.get(psAccKey) || 0) + dt;
+        if (psAcc >= psInterval) {
+          sim.runtimeTimers.set(psAccKey, 0);
+          try {
+            if (typeof localStorage !== 'undefined') {
+              var svObj = {};
+              sim.variables.forEach(function (v, k) { svObj[k] = v; });
+              localStorage.setItem(String(cfg.slotKey || ('nexus_save_' + (gameData.name || 'game'))), JSON.stringify(svObj));
+            }
+          } catch (_) {}
+        } else {
+          sim.runtimeTimers.set(psAccKey, psAcc);
         }
       }
     }

@@ -108,7 +108,7 @@ export class ParticlePool {
   private cursor = 0;
 
   constructor(capacity = 2400) {
-    this.capacity = Math.max(64, capacity);
+    this.capacity = Math.max(1, capacity);
     this.items = Array.from({ length: this.capacity }, () => ({
       active: false,
       emitterId: '',

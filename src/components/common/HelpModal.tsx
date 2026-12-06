@@ -1,16 +1,27 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Bone,
   BookOpen,
-  Code2,
+  Box,
   Download,
   HelpCircle,
   Layers,
+  Layout,
   Music,
   Rocket,
-  Sparkles,
+  Search,
   Workflow,
   X,
 } from 'lucide-react';
+import {
+  BoneSocketDiagram,
+  CollidersSmartDiagram,
+  EditorZonesDiagram,
+  ExportPackageDiagram,
+  GameFlow0To100Diagram,
+  RulesPipelineDiagram,
+  UiCanvasPipelineDiagram,
+} from './HelpVisualDiagrams';
 
 interface HelpModalProps {
   open: boolean;
@@ -20,30 +31,92 @@ interface HelpModalProps {
 type HelpTabId =
   | 'quickstart'
   | 'scenes'
-  | 'audio'
+  | 'bones'
+  | 'ui'
   | 'mechanics'
-  | 'pro'
-  | 'effects'
+  | 'audio'
+  | 'pro3d'
   | 'export';
 
 interface HelpTabDef {
   id: HelpTabId;
+  step: string;
   label: string;
+  keywords: string;
+  summary: string;
   icon: React.FC<{ className?: string }>;
 }
 
 const HELP_TABS: HelpTabDef[] = [
-  { id: 'quickstart', label: 'Inicio Rápido', icon: Rocket },
-  { id: 'scenes', label: 'Escenas y Sprites', icon: Layers },
-  { id: 'audio', label: 'Música y Sonidos', icon: Music },
-  { id: 'mechanics', label: 'Mecánicas y Lógica', icon: Workflow },
-  { id: 'pro', label: 'Scripts, UI y 3D', icon: Code2 },
-  { id: 'effects', label: 'Efectos y Guardado', icon: Sparkles },
-  { id: 'export', label: 'Exportar y Atajos', icon: Download },
+  {
+    id: 'quickstart',
+    step: '0%',
+    label: 'Inicio y Mapa Visual',
+    keywords: 'inicio rapido mapa editor paneles recursos lienzo inspector dock empezar primer juego',
+    summary: 'Conoce cada zona del editor y arma tu primer nivel jugable en 5 pasos.',
+    icon: Rocket,
+  },
+  {
+    id: 'scenes',
+    step: '20%',
+    label: 'Escenas, Capas y Colisiones',
+    keywords: 'escenas capas prefabs ocultar desocultar smart_alpha mesh_exact capsula cubo trepar paredes escala',
+    summary: 'Colisionadores inteligentes 2D/3D, prefabs y ocultar/desocultar optimizado.',
+    icon: Layers,
+  },
+  {
+    id: 'bones',
+    step: '35%',
+    label: 'Anclaje Óseo, FSM y Tweens',
+    keywords: 'huesos esqueleto anclaje espada palo mano socket fsm maquina estados manito seleccionar tween',
+    summary: 'Equipa armas u objetos en la mano del personaje y crea transiciones de animación.',
+    icon: Bone,
+  },
+  {
+    id: 'ui',
+    step: '50%',
+    label: 'Menús UI y Animaciones Sin Código',
+    keywords: 'menu ui interfaz botones hud barra vida puntos diseno visual animaciones css html',
+    summary: 'Diseña menús, HUDs y botones animados arrastrando bloques sin programar.',
+    icon: Layout,
+  },
+  {
+    id: 'mechanics',
+    step: '65%',
+    label: 'Mecánicas, Reglas y Variables',
+    keywords: 'reglas cuando si entonces else if bucles para cada subrutina cooldown lista tabla vector dialogos',
+    summary: 'Reglas ilimitadas con ramas SI NO, bucles, grupos Y/O/NO, variables y diálogos.',
+    icon: Workflow,
+  },
+  {
+    id: 'audio',
+    step: '75%',
+    label: 'Audio Pro y Sintetizador WAV',
+    keywords: 'audio musica sfx wav sintetizador mezclador maestro canales zona disparador mp3',
+    summary: 'Importa MP3/WAV, mezcla 4 canales y genera efectos retro/modernos en .WAV.',
+    icon: Music,
+  },
+  {
+    id: 'pro3d',
+    step: '90%',
+    label: 'Motor 3D, Terreno, VFX e IA',
+    keywords: '3d rotar alambre vista arriba lateral terreno agua csg soft body vehiculos navmesh ia vfx particulas lod',
+    summary: 'Cámara fluida, vista alambre/arriba/lateral, terreno, agua, vehículos 4R, NavMesh y VFX.',
+    icon: Box,
+  },
+  {
+    id: 'export',
+    step: '100%',
+    label: 'Exportar HTML5, JS y Atajos',
+    keywords: 'exportar html5 zip poki crazygames playgama instalar local pwa scripts javascript gamepad tactil atajos',
+    summary: 'Empaqueta tu juego offline, instala Nexus en local o amplía con Scripts JS.',
+    icon: Download,
+  },
 ];
 
 export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
   const [activeTab, setActiveTab] = useState<HelpTabId>('quickstart');
+  const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
     if (!open) return;
@@ -57,6 +130,17 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
+  const matchingTabs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return HELP_TABS.filter(
+      (t) =>
+        t.label.toLowerCase().includes(q) ||
+        t.summary.toLowerCase().includes(q) ||
+        t.keywords.toLowerCase().includes(q)
+    );
+  }, [searchQuery]);
+
   if (!open) return null;
 
   return (
@@ -69,43 +153,74 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex h-[82vh] max-h-[720px] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[#32323c] bg-[#18181c] text-zinc-100 shadow-2xl">
-        {/* Cabecera */}
-        <div className="flex items-center justify-between border-b border-[#2e2e36] bg-[#1e1e24] px-5 py-3.5">
+      <div className="flex h-[88vh] max-h-[780px] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-[#32323c] bg-[#18181c] text-zinc-100 shadow-2xl">
+        {/* Cabecera con buscador */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#2e2e36] bg-[#1e1e24] px-5 py-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-md border border-blue-500/40 bg-blue-600/20">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-blue-500/40 bg-blue-600/20">
               <BookOpen className="h-4 w-4 text-blue-400" />
             </div>
             <div>
               <h2 id="nexus-help-title" className="text-sm font-bold text-zinc-100">
-                Guía Rápida de NEXUS GAME ENGINE
+                Manual Visual 0→100 de NEXUS GAME ENGINE
               </h2>
               <p className="text-[11px] text-zinc-400">
-                Aprende paso a paso a crear escenas, añadir música y efectos de tu PC y exportar tu juego en HTML5.
+                Aprende todas las herramientas con esquemas claros y sin código obligatorio.
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Cerrar guía de ayuda"
-            className="rounded-md p-1.5 text-zinc-400 hover:bg-[#2c2c34] hover:text-zinc-100"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-zinc-400" />
+              <input
+                type="search"
+                aria-label="Buscar tema en la ayuda"
+                placeholder="Buscar tema (ej. hueso, UI, colisión, 3D)..."
+                value={searchQuery}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSearchQuery(val);
+                  const q = val.trim().toLowerCase();
+                  if (q) {
+                    const hit = HELP_TABS.find(
+                      (t) =>
+                        t.label.toLowerCase().includes(q) ||
+                        t.summary.toLowerCase().includes(q) ||
+                        t.keywords.toLowerCase().includes(q)
+                    );
+                    if (hit) setActiveTab(hit.id);
+                  }
+                }}
+                className="w-64 rounded-md border border-[#343440] bg-[#121216] py-1.5 pl-8 pr-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Cerrar guía de ayuda"
+              className="rounded-md p-1.5 text-zinc-400 hover:bg-[#2c2c34] hover:text-zinc-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
-        {/* Contenido principal con menú lateral de temas */}
+        {/* Ruta progresiva */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <nav
-            aria-label="Secciones de ayuda"
+            aria-label="Capítulos de ayuda 0 a 100"
             role="tablist"
-            className="flex w-56 shrink-0 flex-col gap-1 border-r border-[#2b2b33] bg-[#151519] p-3"
+            className="flex w-72 shrink-0 flex-col gap-1 overflow-y-auto border-r border-[#2b2b33] bg-[#151519] p-3"
           >
+            <div className="mb-1 px-2 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+              Ruta de Aprendizaje (0 → 100)
+            </div>
             {HELP_TABS.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
+              const isMatch = matchingTabs.some((m) => m.id === tab.id);
               return (
                 <button
                   key={tab.id}
@@ -113,14 +228,25 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
                   role="tab"
                   aria-selected={isActive}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`flex items-center gap-2.5 rounded-md px-3 py-2 text-left text-xs font-medium transition-colors ${
+                  className={`flex items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs font-medium transition-colors ${
                     isActive
                       ? 'bg-blue-600 text-white'
-                      : 'text-zinc-300 hover:bg-[#24242b] hover:text-white'
+                      : isMatch
+                        ? 'border border-cyan-500/40 bg-cyan-950/30 text-cyan-200 hover:bg-cyan-900/30'
+                        : 'text-zinc-300 hover:bg-[#24242b] hover:text-white'
                   }`}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span className="truncate">{tab.label}</span>
+                  <span className="flex min-w-0 items-center gap-2">
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="leading-snug">{tab.label}</span>
+                  </span>
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                      isActive ? 'bg-blue-800 text-blue-100' : 'bg-[#23232c] text-zinc-400'
+                    }`}
+                  >
+                    {tab.step}
+                  </span>
                 </button>
               );
             })}
@@ -128,47 +254,76 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
             <div className="mt-auto rounded-lg border border-[#2d2d36] bg-[#1b1b21] p-3 text-[11px] leading-relaxed text-zinc-400">
               <div className="mb-1 flex items-center gap-1.5 font-semibold text-zinc-200">
                 <HelpCircle className="h-3.5 w-3.5 text-blue-400" />
-                Consejo útil
+                Regla de Oro
               </div>
-              Todo lo que creas y los archivos que importas se guardan en tu navegador y viajan dentro del paquete al exportar.
+              Lo que ves y pruebas en <strong>Vista Previa</strong> viaja idéntico en el paquete al pulsar <strong>Exportar HTML5</strong>.
             </div>
           </nav>
 
-          {/* Cuerpo del tema seleccionado */}
+          {/* Contenido del capítulo */}
           <div className="flex-1 overflow-y-auto px-6 py-5 text-xs leading-relaxed text-zinc-300">
+            {searchQuery.trim() && (
+              <div className="mb-4 rounded-lg border border-cyan-500/30 bg-cyan-950/20 p-3">
+                <div className="text-[11px] font-semibold text-cyan-300">
+                  Resultados para &ldquo;{searchQuery}&rdquo; ({matchingTabs.length}):
+                </div>
+                {matchingTabs.length === 0 ? (
+                  <p className="mt-1 text-[11px] text-zinc-400">
+                    No hay coincidencias exactas. Prueba palabras como <em>hueso</em>, <em>UI</em>, <em>audio</em>, <em>reglas</em>, <em>3D</em> o <em>exportar</em>.
+                  </p>
+                ) : (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {matchingTabs.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setActiveTab(m.id)}
+                        className={`rounded px-2 py-1 text-[11px] font-medium ${
+                          activeTab === m.id
+                            ? 'bg-cyan-600 text-white'
+                            : 'bg-[#1f2430] text-cyan-200 hover:bg-[#2a3142]'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {activeTab === 'quickstart' && (
               <div className="space-y-4">
                 <div>
                   <h3 className="text-base font-bold text-white">
-                    Tu primer juego listo en 5 pasos
+                    De 0 a tu Primer Juego Completo
                   </h3>
                   <p className="mt-1 text-zinc-400">
-                    No necesitas escribir código. Sigue este flujo para armar un nivel jugable desde cero:
+                    Sigue este mapa visual. No necesitas saber programación para construir niveles 2D o 3D completos.
                   </p>
                 </div>
 
-                <ol className="space-y-2.5">
-                  <li className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3">
-                    <span className="font-bold text-blue-400">1. Crea o abre un proyecto:</span>{' '}
-                    Elige una plantilla (Plataformas, Top-Down o Escena en blanco) o empieza con tu propia resolución (ej. 1280×720).
-                  </li>
-                  <li className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3">
-                    <span className="font-bold text-blue-400">2. Importa tus imágenes y sonidos:</span>{' '}
-                    En el panel izquierdo <strong>Recursos</strong>, pulsa <strong>+ Importar</strong> o <strong>+ Audio</strong> para subir gráficos (PNG, JPG, WebP, SVG) y pistas de música o efectos (MP3, WAV, OGG, M4A) desde tu PC.
-                  </li>
-                  <li className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3">
-                    <span className="font-bold text-blue-400">3. Coloca y da vida a tus objetos:</span>{' '}
-                    Arrastra tus sprites al escenario o añade Rectángulos y Mapas de Tiles. Selecciona el personaje y en el <strong>Inspector</strong> añádele <em>Jugador Plataformas</em> (o <em>Top-Down</em>); a los suelos añádeles <em>Sólido</em>.
-                  </li>
-                  <li className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3">
-                    <span className="font-bold text-blue-400">4. Configura música y mecánicas:</span>{' '}
-                    Elige la música de fondo de la escena en el <strong>Inspector</strong> o en la pestaña inferior <strong>Audio</strong>. En la pestaña inferior <strong>Mecánicas</strong> añade reglas visuales (puntos, puertas, enemigos, sonidos).
-                  </li>
-                  <li className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3">
-                    <span className="font-bold text-blue-400">5. Prueba y Exporta:</span>{' '}
-                    Pulsa <strong>Vista previa</strong> (botón verde arriba) para jugar al instante. Cuando esté listo, pulsa <strong>Exportar</strong> para descargar tu juego HTML5 terminado.
-                  </li>
-                </ol>
+                <GameFlow0To100Diagram />
+                <EditorZonesDiagram />
+
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3">
+                    <span className="font-bold text-blue-400">1. Crea proyecto y sube Recursos:</span>{' '}
+                    Elige modo <strong>2D</strong> o <strong>3D</strong>. Importa tus imágenes (PNG/SVG), modelos 3D (<code>.glb/.gltf</code>) y audios (<code>.mp3/.wav</code>).
+                  </div>
+                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3">
+                    <span className="font-bold text-emerald-400">2. Construye el escenario:</span>{' '}
+                    Arrastra tus recursos al centro. Ajusta posición, rotación y escala; activa <strong>Sólido</strong> en suelos y muros.
+                  </div>
+                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3">
+                    <span className="font-bold text-purple-400">3. Da vida al personaje:</span>{' '}
+                    Añade comportamiento <em>Jugador Plataformas</em>, <em>Top-Down</em> o <em>3D Tercera Persona</em> y ajusta su colisión.
+                  </div>
+                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3">
+                    <span className="font-bold text-amber-400">4. Crea Menús, Reglas y Exporta:</span>{' '}
+                    Diseña el menú sin código en <strong>Código e Interfaces</strong>, pon puntos/enemigos en <strong>Mecánicas</strong> y pulsa <strong>Vista previa</strong> o <strong>Exportar</strong>.
+                  </div>
+                </div>
               </div>
             )}
 
@@ -176,98 +331,114 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
               <div className="space-y-4">
                 <div>
                   <h3 className="text-base font-bold text-white">
-                    Escenas, Niveles, Capas y Sprites sin recortes
+                    Escenas, Colisionadores Inteligentes y Objetos Ocultos
                   </h3>
                   <p className="mt-1 text-zinc-400">
-                    Organiza tu juego en pantallas separadas (Menú Principal, Nivel 1, Nivel 2, Pausa, Victoria) igual que en un estudio profesional.
+                    Logra físicas precisas sin que tu personaje choque con bordes vacíos ni trepe paredes, y optimiza escenas ocultando objetos hasta que hagan falta.
                   </p>
                 </div>
+
+                <CollidersSmartDiagram />
 
                 <div className="grid gap-3 md:grid-cols-2">
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-zinc-100">Escenas y Menús</h4>
-                    <ul className="mt-2 list-disc space-y-1.5 pl-4 text-zinc-300">
-                      <li>Usa la barra superior de pestañas (<strong>+ Nueva escena</strong>) para añadir niveles o paneles de menú.</li>
-                      <li>Marca cualquier escena como <strong>Inicial</strong> (icono de estrella/casa) para que el juego arranque ahí.</li>
-                      <li>Usa <strong>Botón UI</strong> + acción <em>Cargar escena</em> o <strong>Portal / Meta</strong> para pasar de un nivel a otro sin código.</li>
+                    <h4 className="font-semibold text-blue-300">Colisiones de Jugador (Sin trepar paredes)</h4>
+                    <ul className="mt-2 list-disc space-y-1.5 pl-4">
+                      <li>En 3D usa forma <strong>Cápsula</strong> o <strong>Cubo</strong> ajustada al cuerpo del personaje; el motor separa colisiones laterales de escalones para que no escale muros verticales.</li>
+                      <li>En arcos, puentes o modelos <code>.glb</code> complejos elige <strong>Malla Exacta Inteligente (mesh_exact)</strong> para que los huecos reales sean atravesables.</li>
+                      <li>En 2D activa <strong>Contorno PNG Inteligente (smart_alpha)</strong> y ajusta el tamaño exacto de tu personaje.</li>
                     </ul>
                   </div>
 
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-zinc-100">Capas y Jerarquía</h4>
-                    <ul className="mt-2 list-disc space-y-1.5 pl-4 text-zinc-300">
-                      <li>En <strong>Escena</strong> (panel izquierdo) puedes reordenar objetos, ocultarlos, bloquearlos o anidar hijos dentro de un padre.</li>
-                      <li>Las capas de colisión (<em>Player</em>, <em>World</em>, <em>Enemy</em>, <em>UI</em>) separan automáticamente qué choca con qué.</li>
-                      <li>Guarda cualquier objeto complejo como <strong>Prefab</strong> para reutilizarlo en todos tus niveles.</li>
+                    <h4 className="font-semibold text-emerald-300">Ocultar / Desocultar para Optimizar</h4>
+                    <ul className="mt-2 list-disc space-y-1.5 pl-4">
+                      <li>Marca cualquier objeto o jefe del mapa como <strong>Oculto al inicio</strong> (ojo en Escena o propiedad <em>Visible</em>).</li>
+                      <li>Mientras está oculto, el motor no lo dibuja ni consume recursos de render/físicas.</li>
+                      <li>Cuando el jugador toque un activador o se cumpla una condición en <strong>Mecánicas</strong>, usa la acción <strong>Mostrar objeto</strong> / <strong>Ocultar objeto</strong> para hacerlo aparecer al instante.</li>
                     </ul>
                   </div>
                 </div>
 
-                <div className="rounded-lg border border-blue-500/30 bg-blue-950/20 p-3.5">
-                  <h4 className="font-semibold text-blue-300">Ajuste de imagen en Sprites y Colisionadores Inteligentes</h4>
-                  <p className="mt-1 text-zinc-300">
-                    Al asignar una imagen a un Sprite, en el Inspector elige cómo se adapta al cuadro:
-                    <strong> Contener (sin recortes)</strong> muestra toda la imagen completa,
-                    <strong> Cubrir</strong> llena el cuadro manteniendo proporción,
-                    <strong> Estirar</strong> ajusta al tamaño exacto y <strong>Mosaico</strong> repite la textura (ideal para fondos y suelos). Usa muestreo <strong>Pixel Art</strong> para sprites nítidos.
-                  </p>
-                  <p className="mt-2 text-zinc-300">
-                    <strong>Colisionadores Inteligentes:</strong> En 2D activa <em>Contorno PNG Inteligente (smart_alpha)</em> en el Collider para ajustar automáticamente las cajas físicas a los píxeles visibles ignorando la transparencia. En 3D elige <em>Malla Exacta Inteligente (mesh_exact)</em> para que arcos, túneles o modelos CSG/.GLB permitan pasar por debajo o por huecos reales sin bloquear al jugador.
+                <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
+                  <h4 className="font-semibold text-zinc-100">Escenas, Prefabs y Capas</h4>
+                  <p className="mt-1">
+                    Usa la barra superior de escenas (<strong>+ Nueva escena</strong>) para separar Menú Principal, Nivel 1, Nivel 2 y Victoria. Guarda enemigos, monedas o trampas como <strong>Prefab</strong> para reutilizarlos en todo tu juego manteniendo posición, escala y colisión sincronizadas.
                   </p>
                 </div>
               </div>
             )}
 
-            {activeTab === 'audio' && (
+            {activeTab === 'bones' && (
               <div className="space-y-4">
                 <div>
                   <h3 className="text-base font-bold text-white">
-                    Audio Pro: Archivos de tu PC, Música y Disparadores
+                    Anclaje Óseo (Equipar Objetos en Manos), FSM y Tweens
                   </h3>
                   <p className="mt-1 text-zinc-400">
-                    Controla la música de fondo, los volúmenes por canal y cada efecto sonoro desde el editor. Todo el audio se empaqueta y suena igual al exportar a HTML5.
+                    Equipa espadas, palos, linternas o escudos en cualquier hueso o punto de imagen del personaje y controla sus animaciones visualmente.
                   </p>
                 </div>
 
-                <div className="space-y-3">
+                <BoneSocketDiagram />
+
+                <div className="grid gap-3 md:grid-cols-2">
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-emerald-300">1. Importar música y efectos desde tu PC</h4>
-                    <p className="mt-1">
-                      Haz clic en <strong>+ Audio</strong> en <em>Recursos</em> o en <strong>Importar audio (PC)</strong> dentro de la pestaña inferior <em>Audio</em>.
-                      Acepta <strong>WAV, MP3, OGG, M4A, AAC, FLAC y WebM</strong>. Puedes escuchar cualquier pista con su botón ▶ antes de usarla.
-                    </p>
+                    <h4 className="font-semibold text-emerald-300">Anclar un Objeto o Prefab a la Mano</h4>
+                    <ol className="mt-2 list-decimal space-y-1.5 pl-4">
+                      <li>Selecciona tu personaje (ej. <strong>Player</strong>) en la escena.</li>
+                      <li>En el <strong>Inspector</strong> despliega <strong>Anclaje Óseo (Huesos y Equipables)</strong>; verás el esqueleto integrado dentro del visor del personaje.</li>
+                      <li>Elige la extremidad (<em>Mano Derecha</em>, <em>Mano Izquierda</em>, <em>Cabeza</em>, <em>Espalda</em>).</li>
+                      <li>Selecciona cualquier objeto de la escena, un <strong>Prefab creado</strong> (ej. <em>palo</em>) o una plantilla rápida de espada/antorcha y pulsa <strong>Anclar</strong>.</li>
+                      <li>Ajusta desplazamiento <em>X/Y/Z</em> y rotación; puedes alternar su visibilidad luego con acciones de Mecánicas.</li>
+                    </ol>
                   </div>
 
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-blue-300">2. Música de fondo por escena</h4>
-                    <p className="mt-1">
-                      Sin seleccionar ningún objeto (o en la pestaña inferior <strong>Audio</strong>), elige la pista en <strong>Música de fondo de la escena</strong>.
-                      Activa <em>Bucle</em> y <em>Mantener pista si la siguiente escena usa la misma</em> para que la música no se corte al pasar de pantalla.
-                    </p>
-                  </div>
-
-                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-amber-300">3. Disparadores de sonido en objetos y eventos</h4>
-                    <ul className="mt-1.5 list-disc space-y-1 pl-4">
-                      <li><strong>Disparador de Sonido (audio.sound_trigger):</strong> Añádelo a cualquier objeto para reproducir un sonido al <em>tocar al jugador</em>, <em>al inicio</em>, <em>al hacer clic</em>, <em>al pulsar tecla</em>, <em>por intervalo</em> o <em>al destruirse</em>.</li>
-                      <li><strong>Zona de Música (audio.music_zone):</strong> Cambia automáticamente a música de jefe o cueva cuando el jugador entra en un área.</li>
-                      <li><strong>Sonidos directos en objetos:</strong> El salto del jugador, monedas coleccionables, disparos, golpes y botones UI permiten elegir tu archivo MP3/WAV personalizado.</li>
+                    <h4 className="font-semibold text-purple-300">Máquina de Estados (FSM) y Tweens</h4>
+                    <ul className="mt-2 list-disc space-y-1.5 pl-4">
+                      <li>En la pestaña inferior <strong>Animador / FSM</strong> crea nodos de estado (<em>Idle</em>, <em>Run</em>, <em>Jump</em>, <em>Attack</em>) y conecta transiciones con condiciones como <code>speed &gt; 0.1</code> o <code>keyHeld:Space</code>.</li>
+                      <li>Usa la herramienta <strong>Mover Lienzo (Manito)</strong> para desplazarte cuando tengas muchas tarjetas, y pulsa <strong>Seleccionar</strong> (o <em>Centrar</em>) para volver a editar tarjetas libremente.</li>
+                      <li>Usa <strong>Tweens</strong> en <em>Animación / FX</em> para interpolar posición, rotación, escala o transparencia suavemente.</li>
                     </ul>
                   </div>
+                </div>
+              </div>
+            )}
 
-                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-zinc-100">4. Mezclador multicanal</h4>
-                    <p className="mt-1">
-                      Ajusta en vivo los canales <strong>Maestro</strong>, <strong>Música</strong>, <strong>SFX</strong> e <strong>Interfaz (UI)</strong>, o siléncialos por separado.
-                      También puedes cambiar el volumen o detener la música desde reglas con <em>Reproducir música</em>, <em>Detener música</em> y <em>Detener todo el audio</em>.
-                    </p>
+            {activeTab === 'ui' && (
+              <div className="space-y-4">
+                <div>
+                  <h3 className="text-base font-bold text-white">
+                    Diseñador Visual de Menús UI y Animaciones Sin Código
+                  </h3>
+                  <p className="mt-1 text-zinc-400">
+                    Crea pantallas de título, HUDs de vida y puntuación, menús de pausa con controles de audio y ventanas animadas arrastrando elementos en un lienzo visual.
+                  </p>
+                </div>
+
+                <UiCanvasPipelineDiagram />
+
+                <div className="grid gap-3 md:grid-cols-2">
+                  <div className="rounded-lg border border-cyan-500/30 bg-cyan-950/15 p-3.5">
+                    <h4 className="font-semibold text-cyan-300">Paso a paso sin programar</h4>
+                    <ol className="mt-2 list-decimal space-y-1.5 pl-4">
+                      <li>Abre el dock inferior → <strong>Código e Interfaces</strong> → pulsa <strong>+ Interfaz</strong>.</li>
+                      <li>Se abrirá la pestaña <strong>Diseñador Visual</strong> con plantillas listas (Menú Principal, HUD Vida+Puntos, Pausa, Victoria).</li>
+                      <li>Añade <em>Títulos</em>, <em>Botones</em>, <em>Contadores de Variable</em>, <em>Barras de Vida</em> o <em>Sliders de Audio</em> con un clic y arrástralos en el lienzo.</li>
+                      <li>Selecciona un botón y elige su acción directa: <em>Ir al siguiente nivel</em>, <em>Cargar escena</em>, <em>Pausar</em>, <em>Sumar variable</em> o <em>Disparar evento de Mecánicas</em>.</li>
+                      <li>En la subpestaña <strong>Animación</strong> elige entrada (Pop, Deslizar, Fade), bucle continuo (Flotar, Pulso, Brillo) y efecto Hover.</li>
+                      <li>Pulsa <strong>Insertar en escena como gráfico seleccionable</strong> para colocarlo en tu nivel.</li>
+                    </ol>
                   </div>
 
-                  <div className="rounded-lg border border-purple-500/30 bg-purple-950/20 p-3.5">
-                    <h4 className="font-semibold text-purple-300">5. Sintetizador SFX (.WAV) integrado</h4>
-                    <p className="mt-1 text-zinc-300">
-                      En la pestaña inferior <strong>Audio</strong> abre el <strong>Sintetizador SFX (.WAV)</strong> para generar efectos retro o modernos al instante con presets (<em>Explosión</em>, <em>Láser</em>, <em>Salto</em>, <em>Moneda</em>, <em>Clic UI</em>) o fórmulas matemáticas seguras en modo <em>Personalizado</em>. Pulsa <strong>Preescuchar</strong> y luego <strong>Guardar WAV en Recursos</strong> para convertirlo en un archivo <code>.wav</code> real exportable con tu juego.
-                    </p>
+                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
+                    <h4 className="font-semibold text-amber-300">Modo Código Avanzado (HTML / CSS / JS)</h4>
+                    <ul className="mt-2 list-disc space-y-1.5 pl-4">
+                      <li>Todo diseño visual genera automáticamente HTML+CSS limpio que puedes inspeccionar o ampliar en las pestañas <strong>HTML</strong>, <strong>CSS Animado</strong> y <strong>JS Eventos</strong>.</li>
+                      <li>Atributos reactivos disponibles: <code>data-nexus-var=&quot;puntos&quot;</code>, <code>data-nexus-progress=&quot;vida&quot;</code>, <code>data-nexus-action=&quot;scene.load&quot;</code>, <code>data-nexus-audio-bus=&quot;music&quot;</code>.</li>
+                      <li><strong>Misma fidelidad visual:</strong> los estilos quedan aislados por widget para que el menú se vea exactamente igual en el Editor, en Vista Previa y en el Export HTML5.</li>
+                    </ul>
                   </div>
                 </div>
               </div>
@@ -277,129 +448,104 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
               <div className="space-y-4">
                 <div>
                   <h3 className="text-base font-bold text-white">
-                    Sistema de Mecánicas (CUANDO → SI → ENTONCES) y Comportamientos
+                    Sistema Ilimitado de Mecánicas, Reglas y Variables
                   </h3>
                   <p className="mt-1 text-zinc-400">
-                    Combina comportamientos listos en cada objeto con reglas visuales globales para crear cualquier género de juego sin límites.
+                    Crea desde plataformas y shooters hasta RPGs o supervivencia conectando disparadores, condiciones compuestas y acciones sin tocar código.
                   </p>
                 </div>
 
-                <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-4">
-                  <h4 className="font-semibold text-blue-300">Cómo funciona una Regla en Mecánicas</h4>
-                  <div className="mt-2.5 grid gap-2.5 md:grid-cols-3">
-                    <div className="rounded border border-[#2e2e38] bg-[#141418] p-2.5">
-                      <div className="font-bold text-emerald-400">CUANDO (Disparador)</div>
-                      <p className="mt-1 text-[11px] text-zinc-400">
-                        Al iniciar escena, cada frame, al tocar/colisionar, al pulsar cualquier tecla del teclado (KeyboardEvent.code), clic, gesto táctil o fin de cuenta atrás.
-                      </p>
-                    </div>
-                    <div className="rounded border border-[#2e2e38] bg-[#141418] p-2.5">
-                      <div className="font-bold text-amber-400">SI (Condiciones)</div>
-                      <p className="mt-1 text-[11px] text-zinc-400">
-                        Compara variables (puntos, salud, llaves), comprueba si un objeto existe, está en el suelo, tiene cierta etiqueta o está cerca de otro.
-                      </p>
-                    </div>
-                    <div className="rounded border border-[#2e2e38] bg-[#141418] p-2.5">
-                      <div className="font-bold text-sky-400">ENTONCES (Acciones)</div>
-                      <p className="mt-1 text-[11px] text-zinc-400">
-                        Suma puntos, reproduce sonido o música, mueve/teletransporta/crea objetos, lanza partículas, sacude la cámara, espera segundos o cambia de nivel.
-                      </p>
-                    </div>
+                <RulesPipelineDiagram />
+
+                <div className="grid gap-3 md:grid-cols-2">
+                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
+                    <h4 className="font-semibold text-emerald-300">Estructuras Avanzadas en Reglas</h4>
+                    <ul className="mt-2 list-disc space-y-1.5 pl-4">
+                      <li><strong>SI / SI NO (ELSE) y ELSE IF:</strong> define qué ocurre cuando se cumple una condición y qué hacer en caso contrario.</li>
+                      <li><strong>Grupos Y / O / NO:</strong> combina múltiples condiciones anidadas sin límites.</li>
+                      <li><strong>Control de flujo:</strong> repite N veces, ejecuta <strong>PARA CADA</strong> objeto con etiqueta/grupo, añade esperas secuenciales, enfriamientos (<em>cooldown</em>), solo una vez o llama a otra regla como subrutina.</li>
+                    </ul>
                   </div>
-                </div>
 
-                <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                  <h4 className="font-semibold text-zinc-100">Comportamientos integrados por objeto</h4>
-                  <p className="mt-1 text-zinc-300">
-                    En el Inspector pulsa <strong>+ Añadir comportamiento</strong> para activar módulos como:
-                    Plataformas Pro (con doble salto, coyote time y wall-jump), Top-Down 8 direcciones, Vehículo con derrape,
-                    Torreta, Enemigo con máquina de estados, Imanes de monedas, Plataformas móviles, Emisores de partículas y Disparadores de sonido.
-                  </p>
+                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
+                    <h4 className="font-semibold text-amber-300">Variables, Datos y Diálogos</h4>
+                    <ul className="mt-2 list-disc space-y-1.5 pl-4">
+                      <li><strong>Variables globales y locales:</strong> Números, Texto, Booleanos, Listas, Tablas, Vectores (X,Y) y Colores con guardado persistente opcional.</li>
+                      <li><strong>Comportamientos por objeto:</strong> añade Plataformas Pro, Top-Down, Enemigo IA, Torreta, Vehículo, Misiones RPG, Tienda, Crafteo, Sigilo o Día/Noche desde el Inspector.</li>
+                      <li><strong>Diálogos ramificados y Tablas:</strong> crea conversaciones con opciones y retratos en la pestaña <em>Diálogos</em> y catálogos en <em>Datos / i18n</em>.</li>
+                    </ul>
+                  </div>
                 </div>
               </div>
             )}
 
-            {activeTab === 'pro' && (
+            {activeTab === 'audio' && (
               <div className="space-y-4">
                 <div>
                   <h3 className="text-base font-bold text-white">
-                    Scripts JavaScript, Interfaces HTML/CSS/JS y Motor 3D Pro
+                    Audio Pro: Archivos de tu PC, Mezclador y Sintetizador .WAV
                   </h3>
                   <p className="mt-1 text-zinc-400">
-                    Combina la velocidad visual No-Code con programación JavaScript real, interfaces animadas con CSS y construcción 3D con Three.js, CSG y NavMesh.
+                    Gestiona música ambiental, efectos espaciales y volúmenes por canal. Todo se empaqueta automáticamente al exportar.
                   </p>
                 </div>
 
                 <div className="grid gap-3 md:grid-cols-2">
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-sky-300">Scripts JS (.js) por objeto o escena</h4>
+                    <h4 className="font-semibold text-emerald-300">1. Importar audio y Música por escena</h4>
                     <ul className="mt-2 list-disc space-y-1.5 pl-4">
-                      <li>Abre la pestaña inferior <strong>Código e Interfaces</strong> para escribir lógica con <code>onStart(self, nexus)</code>, <code>onUpdate(self, dt, nexus)</code> y <code>onCollisionEnter(self, other, nexus)</code>.</li>
-                      <li>Declara parámetros con <code>// @param speed:number=5</code> y ajústalos visualmente desde el <strong>Inspector</strong>.</li>
-                      <li>Interactúa con cualquier objeto, variable o canal de audio vía <code>nexus.findByTag()</code>, <code>nexus.vars</code> y <code>nexus.audio.playSfx()</code>.</li>
+                      <li>Pulsa <strong>+ Audio</strong> en Recursos para subir MP3, WAV, OGG, M4A, FLAC o WebM desde tu equipo.</li>
+                      <li>En el Inspector de la escena o en la pestaña <strong>Audio</strong> asigna la <em>Música de fondo</em>, activa <strong>Bucle</strong> y <em>Mantener pista entre escenas</em> para transiciones sin cortes.</li>
                     </ul>
                   </div>
 
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-emerald-300">Interfaces HTML / CSS / JS en el Lienzo</h4>
+                    <h4 className="font-semibold text-blue-300">2. Mezclador 4 Canales y Disparadores</h4>
                     <ul className="mt-2 list-disc space-y-1.5 pl-4">
-                      <li>Crea paneles, inventarios o HUD animados en HTML+CSS+JS y pulsa <strong>Insertar en escena como gráfico seleccionable</strong>.</li>
-                      <li>Usa atributos reactivos como <code>data-nexus-var="puntos"</code>, <code>data-nexus-progress="salud/100"</code>, <code>data-nexus-action="audio.play"</code> o <code>data-nexus-audio-bus="music"</code>.</li>
-                      <li>Ábrelos o ciérralos desde reglas con <em>Abrir / Cerrar / Alternar Interfaz</em>.</li>
+                      <li>Regula por separado <strong>Maestro</strong>, <strong>Música</strong>, <strong>SFX</strong> e <strong>Interfaz (UI)</strong>.</li>
+                      <li>Usa <em>Disparador de Sonido</em> o <em>Zona de Música</em> en objetos para cambiar de banda sonora al entrar en cuevas, jefes o tiendas.</li>
                     </ul>
                   </div>
                 </div>
 
                 <div className="rounded-lg border border-purple-500/30 bg-purple-950/20 p-3.5">
-                  <h4 className="font-semibold text-purple-300">Motor 3D Pro: Terreno, Agua, Física Blanda, Vehículos e IA</h4>
-                  <ul className="mt-1.5 list-disc space-y-1.5 pl-4 text-zinc-300">
-                    <li><strong>Terreno Procedural y Pinceles 3D:</strong> Añade un terreno y esculpe en tiempo real con los pinceles <em>Elevar</em>, <em>Rebajar</em>, <em>Aplanar</em>, <em>Suavizar</em>, <em>Pintar Splat</em> (hierba, tierra, roca, arena), <em>Scatter</em> de vegetación y <em>Valla Magnética</em>.</li>
-                    <li><strong>Agua Reactiva, Hierba con Viento y Ciclo Día/Noche:</strong> El agua genera espuma alrededor de rocas y ondas al saltar el jugador; la hierba instanciada se mece con el viento y se aparta al paso del jugador; el domo de cielo cambia de amanecer a noche dinámicamente.</li>
-                    <li><strong>Constructor Modular + CSG + Soft-Body + Vehículos 4R:</strong> Une/resta mallas CSG, usa <em>Soft-Body</em> (cuerdas, puentes colgantes, gel o arena granular) y configura vehículos de 4 ruedas con suspensión real por muelle-amortiguador y giro Ackermann.</li>
-                    <li><strong>Visor 3D y Presupuesto Poligonal (.GLB):</strong> Haz doble clic en cualquier modelo <code>.glb/.gltf</code> en Recursos para inspeccionarlo, probar sus clips animados y optimizarlo por presupuesto poligonal (<em>Bajo / Medio / Alto / Original</em>).</li>
-                    <li><strong>Máquina de Animaciones (FSM) 2D/3D y NavMesh IA:</strong> Configura transiciones combinadas (<code>&&</code>, <code>||</code>, <code>keyHeld:ShiftLeft</code>, <code>speed &gt; 0.1</code>) con <em>crossFade</em> en 3D y cambio de spritesheet en 2D. Hornea el <em>NavMesh IA</em> para pathfinding A* evitando obstáculos.</li>
-                    <li><strong>Optimización Masiva:</strong> Activa <em>Frustum Culling</em>, distancia límite de <em>LOD</em> y <em>Desvanecimiento por distancia (Distance Fade)</em> por objeto para mantener 60 FPS en escenas grandes.</li>
-                  </ul>
+                  <h4 className="font-semibold text-purple-300">3. Sintetizador SFX (.WAV) Integrado</h4>
+                  <p className="mt-1">
+                    En la pestaña inferior <strong>Audio</strong> abre el sintetizador para crear efectos de <em>Salto</em>, <em>Moneda</em>, <em>Láser</em>, <em>Explosión</em> o <em>Clic UI</em> al momento. Pulsa <strong>Preescuchar</strong> y guárdalo como archivo <code>.wav</code> real dentro de tus Recursos.
+                  </p>
                 </div>
               </div>
             )}
 
-            {activeTab === 'effects' && (
+            {activeTab === 'pro3d' && (
               <div className="space-y-4">
                 <div>
                   <h3 className="text-base font-bold text-white">
-                    Partículas, Animaciones, Variables y Guardado Local
+                    Motor 3D Pro: Cámara Fluida, Terreno, Física y VFX
                   </h3>
                   <p className="mt-1 text-zinc-400">
-                    Añade pulido visual y progreso persistente a tu juego.
+                    Construye mundos 3D optimizados con herramientas de nivel profesional directamente desde el navegador.
                   </p>
                 </div>
 
                 <div className="grid gap-3 md:grid-cols-2">
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-zinc-100">SpritedSheets y Tweens</h4>
+                    <h4 className="font-semibold text-sky-300">Visor 3D Fluido y Modos de Vista</h4>
                     <ul className="mt-2 list-disc space-y-1.5 pl-4">
-                      <li>Activa <strong>Animación (Spritesheet)</strong> en cualquier Sprite e indica columnas y filas.</li>
-                      <li>Puedes vincular clips (<em>idle</em>, <em>walk</em>, <em>jump</em>) automáticamente al movimiento del jugador.</li>
-                      <li>Usa <strong>Tweens</strong> en la pestaña inferior <em>Animación / FX</em> para animar suavemente posición, escala, rotación o transparencia.</li>
+                      <li><strong>Rotación y desplazamiento fluidos:</strong> orbita con clic derecho/arrastre y haz zoom sin bloqueos.</li>
+                      <li><strong>Botones rápidos de vista:</strong> cambia al instante entre vista <strong>Perspectiva</strong>, <strong>Desde Arriba</strong> y <strong>Lateral</strong>; al volver a rotar regresa automáticamente a órbita libre.</li>
+                      <li><strong>Vista Alambre / Malla:</strong> activa el botón <em>Alambre</em> para inspeccionar polígonos, colisiones y optimizar el rendimiento.</li>
                     </ul>
                   </div>
 
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-zinc-100">Estudio VFX Multicapa, Variables y Ranking</h4>
+                    <h4 className="font-semibold text-purple-300">Terreno, Agua, Vehículos, NavMesh y VFX</h4>
                     <ul className="mt-2 list-disc space-y-1.5 pl-4">
-                      <li>Usa el <strong>Estudio VFX</strong> (pestaña inferior <em>Partículas</em>) para combinar múltiples capas simultáneas (fuego + chispas + humo) con desplazamiento <em>offsetX/Y</em> y mezcla aditiva brillante.</li>
-                      <li>Crea variables globales en <strong>Variables</strong>; marca <em>Persistente</em> para guardar récords entre sesiones.</li>
-                      <li>Añade un objeto <strong>Ranking Top-10</strong> y usa la acción <em>Enviar a Ranking</em> para mostrar mejores puntuaciones.</li>
+                      <li><strong>Terreno + Agua:</strong> esculpe elevaciones, pinta texturas (hierba/roca/arena), dispersa vegetación y coloca agua reactiva con ondas y espuma.</li>
+                      <li><strong>CSG, Soft-Body y Vehículos 4R:</strong> combina mallas, simula cuerpos blandos y configura coches de 4 ruedas con suspensión y giro Ackermann.</li>
+                      <li><strong>NavMesh IA y Estudio VFX:</strong> hornea rutas automáticas A* evitando obstáculos y combina capas de partículas sin código. Activa <em>Frustum Culling</em> y <em>LOD</em> para mantener 60 FPS.</li>
                     </ul>
                   </div>
-                </div>
-
-                <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                  <h4 className="font-semibold text-emerald-300">Autoguardado local seguro (IndexedDB + LocalStorage)</h4>
-                  <p className="mt-1">
-                    Tus proyectos, escenas, audios, modelos 3D, scripts y variables persistentes se guardan localmente de forma automática en <strong>IndexedDB + LocalStorage</strong> para retomar exactamente donde lo dejaste sin perder nada.
-                  </p>
                 </div>
               </div>
             )}
@@ -408,27 +554,33 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
               <div className="space-y-4">
                 <div>
                   <h3 className="text-base font-bold text-white">
-                    Exportar Juego HTML5 Real y Atajos de Teclado
+                    Exportar HTML5, Instalación Local, Scripts JS y Atajos
                   </h3>
                   <p className="mt-1 text-zinc-400">
-                    Compila un paquete <code>.zip</code> autónomo listo para subir a cualquier servidor web o portal de juegos.
+                    Lleva tu juego a la web, a portales con SDK o ejecútalo sin internet en tu propio equipo.
                   </p>
                 </div>
 
-                <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                  <h4 className="font-semibold text-blue-300">Portales compatibles con SDK real (2D PixiJS y 3D Three.js)</h4>
-                  <ul className="mt-2 list-disc space-y-1.5 pl-4">
-                    <li><strong>Web HTML5 estándar:</strong> Paquete autocontenido sin dependencias externas: incluye <code>index.html</code>, motor <code>nexus-runtime.js</code> (2D) o <code>nexus-3d-runtime.js</code> (3D), assets y audios offline en <code>assets/</code>.</li>
-                    <li><strong>Playgama Bridge:</strong> Incluye <code>playgama-bridge.js</code>, <code>playgama-bridge-config.json</code> y ciclo real de anuncios y almacenamiento.</li>
-                    <li><strong>Poki y CrazyGames:</strong> Inyecta automáticamente los SDK oficiales (<code>poki-sdk.js</code> / <code>crazygames-sdk-v3.js</code>) y eventos de gameplay.</li>
-                  </ul>
-                </div>
+                <ExportPackageDiagram />
 
-                <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 p-3.5">
-                  <h4 className="font-semibold text-emerald-300">Joystick Táctil Analógico 360° y Mando (Gamepad)</h4>
-                  <p className="mt-1 text-zinc-300">
-                    Activa el botón <strong>Táctil</strong> en Vista Previa o en las opciones de Exportación (y configura modo <em>Fijo</em> o <em>Flotante</em>, zona muerta, tamaño y botones <strong>Saltar / Acción / Dash</strong>). Además, el motor 2D y 3D detecta automáticamente cualquier mando Bluetooth/USB vía <em>Gamepad API</em>.
-                  </p>
+                <div className="grid gap-3 md:grid-cols-2">
+                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
+                    <h4 className="font-semibold text-blue-300">Exportar y Controles Táctiles / Mando</h4>
+                    <ul className="mt-2 list-disc space-y-1.5 pl-4">
+                      <li><strong>HTML5 Estándar, Poki, CrazyGames y Playgama:</strong> genera un <code>.zip</code> autónomo con todas tus mecánicas, UIs, modelos GLB y audios incluidos.</li>
+                      <li><strong>Joystick Táctil 360° + Gamepad:</strong> activa controles táctiles para móviles y compatibilidad automática con mandos Bluetooth/USB.</li>
+                      <li><strong>Instalar en local:</strong> desde el Gestor de Proyectos pulsa <strong>Instalar en local</strong> para instalar Nexus como app de escritorio offline o ver el comando local.</li>
+                    </ul>
+                  </div>
+
+                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
+                    <h4 className="font-semibold text-emerald-300">Scripts JS (.js) Opcionales</h4>
+                    <ul className="mt-2 list-disc space-y-1.5 pl-4">
+                      <li>Si quieres programar mecánicas personalizadas, usa <code>onStart(self, nexus)</code>, <code>onUpdate(self, dt, nexus)</code> y <code>onCollisionEnter(self, other, nexus)</code>.</li>
+                      <li>Declara parámetros editables con <code>// @param speed:number=120</code> para ajustarlos desde el Inspector.</li>
+                      <li>Usa <code>Ctrl+Espacio</code> en el editor de código para autocompletar variables, escenas y API de Nexus.</li>
+                    </ul>
+                  </div>
                 </div>
 
                 <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">

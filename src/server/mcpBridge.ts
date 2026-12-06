@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 
 export interface McpToolDefinition {
@@ -227,7 +228,7 @@ interface PendingToolCall {
 
 export class NexusMcpBridge {
   private config: McpBridgeConfig = {
-    enabled: true,
+    enabled: false,
     token: '',
     clientPreset: 'claude',
     updatedAt: Date.now(),
@@ -319,13 +320,20 @@ export class NexusMcpBridge {
     };
   }
 
+  private safeTokenMatch(candidate: string, expected: string): boolean {
+    const a = Buffer.from(candidate, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
   verifyAuthHeader(authHeader?: string | null, queryToken?: string | null): boolean {
     const expected = this.config.token.trim();
     if (!expected) return true;
     const raw = String(authHeader || '').trim();
     const bearer = raw.toLowerCase().startsWith('bearer ') ? raw.slice(7).trim() : raw;
-    if (bearer && bearer === expected) return true;
-    if (queryToken && String(queryToken).trim() === expected) return true;
+    if (bearer && this.safeTokenMatch(bearer, expected)) return true;
+    if (queryToken && this.safeTokenMatch(String(queryToken).trim(), expected)) return true;
     return false;
   }
 
@@ -545,8 +553,36 @@ export function attachMcpRoutes(
 
   app.post('/api/mcp/config', (req, res) => {
     const body = (req.body ?? {}) as Partial<McpBridgeConfig>;
-    const updated = bridge.updateConfig(body);
-    res.json({ ok: true, config: updated, status: bridge.getStatus() });
+    const current = bridge.getConfig();
+    if (current.token) {
+      const incomingAuth = req.header('authorization') ?? req.header('x-nexus-mcp-token');
+      const remoteAddr = String(req.socket?.remoteAddress || '');
+      const isLoopback = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
+      if (!isLoopback && !bridge.verifyAuthHeader(incomingAuth)) {
+        res.status(401).json({ ok: false, error: 'Token MCP requerido para cambiar configuración.' });
+        return;
+      }
+    }
+    let generatedToken: string | undefined;
+    const nextPatch: Partial<McpBridgeConfig> = { ...body };
+    const willEnable = nextPatch.enabled !== undefined ? Boolean(nextPatch.enabled) : current.enabled;
+    const nextToken = nextPatch.token !== undefined ? String(nextPatch.token).trim() : current.token;
+    if (willEnable && !nextToken) {
+      generatedToken = crypto.randomBytes(24).toString('hex');
+      nextPatch.token = generatedToken;
+    }
+    const updated = bridge.updateConfig(nextPatch);
+    res.json({
+      ok: true,
+      config: {
+        enabled: updated.enabled,
+        tokenConfigured: Boolean(updated.token),
+        clientPreset: updated.clientPreset,
+        updatedAt: updated.updatedAt,
+      },
+      ...(generatedToken ? { generatedToken } : {}),
+      status: bridge.getStatus(),
+    });
   });
 
   app.post('/api/mcp/register-editor', (req, res) => {

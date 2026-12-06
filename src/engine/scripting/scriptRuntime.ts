@@ -171,8 +171,33 @@ export interface NexusScriptAPI {
     close(widgetNameOrId: string): void;
     toggle(widgetNameOrId: string): void;
     showToast(text: string, durationSec?: number): void;
-    createWidget(id: string, html: string, opts?: { x?: number; y?: number; css?: string }): void;
-    updateWidget(id: string, patch: { html?: string; text?: string; visible?: boolean }): void;
+    createWidget(
+      id: string,
+      html: string,
+      opts?: {
+        x?: number;
+        y?: number;
+        width?: number;
+        height?: number;
+        css?: string;
+        style?: Record<string, string>;
+        visible?: boolean;
+      }
+    ): void;
+    updateWidget(
+      id: string,
+      patch: {
+        html?: string;
+        text?: string;
+        css?: string;
+        visible?: boolean;
+        x?: number;
+        y?: number;
+        width?: number;
+        height?: number;
+        style?: Record<string, string>;
+      }
+    ): void;
     removeWidget(id: string): void;
     clearWidgets(): void;
   };

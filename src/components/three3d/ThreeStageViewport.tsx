@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
@@ -38,15 +38,19 @@ import {
   getWorldTransform3D,
 } from '../../engine/core/sceneGraph';
 import type {
+  DataTableDef,
   EditorTool,
   GameObjectData,
   GameObjectType,
+  I18nConfig,
   Mesh3DProperties,
   Mesh3DShape,
+  ProjectVariable,
   SceneData,
   SplinePathData,
   StageResolution,
 } from '../../engine/core/types';
+import type { NexusScriptAsset } from '../../project/models/project';
 import { createGameObject } from '../../engine/objects/factory';
 import {
   createSoftBodySimulation,
@@ -108,7 +112,8 @@ import {
   findBoneObjectInRoot,
 } from '../../engine/three3d/boneSocketUtils';
 import { createId } from '../../utils/id';
-import { UIWidgetOverlayLayer } from '../widgets/UIWidgetOverlayLayer';
+import { extractEditorPreviewWidgetsFromScripts } from '../../engine/scripting/widgetHtmlUtils';
+import { DynamicWidgetsOverlayLayer, UIWidgetOverlayLayer } from '../widgets/UIWidgetOverlayLayer';
 
 interface ThreeStageViewportProps {
   scene: SceneData;
@@ -118,6 +123,10 @@ interface ThreeStageViewportProps {
   assetBlobs: Map<string, Blob>;
   fitRequestTick: number;
   focusRequestTick?: number;
+  scripts?: NexusScriptAsset[];
+  variables?: ProjectVariable[];
+  dataTables?: DataTableDef[];
+  i18n?: I18nConfig;
   onSelectTool: (tool: EditorTool) => void;
   onSelectObjects: (ids: string[]) => void;
   onPreviewObjectsChange: (objects: GameObjectData[]) => void;
@@ -251,6 +260,10 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
   assetBlobs,
   fitRequestTick,
   focusRequestTick,
+  scripts,
+  variables,
+  dataTables,
+  i18n,
   onSelectTool,
   onSelectObjects,
   onPreviewObjectsChange,
@@ -262,6 +275,20 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState({ width: 1280, height: 720 });
+  const initialVarsMap = useMemo(() => {
+    const m = new Map<string, unknown>([
+      ['puntos', 0],
+      ['salud', 100],
+    ]);
+    for (const v of variables ?? []) {
+      m.set(v.name, v.initialValue);
+    }
+    return m;
+  }, [variables]);
+  const scriptPreviewWidgets = useMemo(
+    () => extractEditorPreviewWidgetsFromScripts(scene, scripts, variables),
+    [scene, scripts, variables]
+  );
   const [showGrid, setShowGrid] = useState(true);
   const [showNavMesh, setShowNavMesh] = useState(true);
   const [showColliders, setShowColliders] = useState(false);
@@ -3082,6 +3109,9 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
         viewportWidth={viewportSize.width}
         viewportHeight={viewportSize.height}
         selectedIds={selectedIds}
+        variables={initialVarsMap}
+        dataTables={dataTables}
+        i18n={i18n}
         onSelectObject={(id, additive) => {
           if (additive) {
             onSelectObjects(
@@ -3100,6 +3130,17 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           if (commit) onCommitObjectsChange(updated);
           else onPreviewObjectsChange(updated);
         }}
+      />
+
+      <DynamicWidgetsOverlayLayer
+        mode="editor"
+        widgets={scriptPreviewWidgets}
+        stage={stage}
+        viewportWidth={viewportSize.width}
+        viewportHeight={viewportSize.height}
+        variables={initialVarsMap}
+        dataTables={dataTables}
+        i18n={i18n}
       />
 
       {/* Barra superior compacta del Constructor Modular 3D + CSG + NavMesh (sin backdrop-blur) */}

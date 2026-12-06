@@ -175,8 +175,16 @@ export function evaluateNumericExpression(
       case 'random': return args.length >= 2 ? a + Math.random() * (b - a) : Math.random();
       case 'lerp': return a + (b - a) * c;
       case 'dist': return Math.hypot((args[2] ?? 0) - a, (args[3] ?? 0) - b);
-      case 'len': return a;
-      default: return a;
+      case 'sign': return Math.sign(a);
+      case 'randInt': {
+        const lo = Math.ceil(Math.min(a, b));
+        const hi = Math.floor(Math.max(a, b));
+        return lo + Math.floor(Math.random() * (hi - lo + 1));
+      }
+      case 'len':
+      case 'length': return a;
+      default:
+        throw new Error(`Función matemática no permitida o desconocida: "${name}"`);
     }
   };
 

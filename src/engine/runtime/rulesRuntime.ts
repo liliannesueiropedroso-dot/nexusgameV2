@@ -395,7 +395,7 @@ export interface RuleRuntimeAdapter {
   uiInterfaceCommand: (op: 'open' | 'close' | 'toggle', target: string) => void;
   setAiMode: (id: string, mode: 'chase' | 'moveTo' | 'stop' | 'patrol' | 'flee' | 'wander', opts: Record<string, unknown>) => void;
   toggleVehicle: (actorId?: string, vehicleId?: string) => void;
-  callScript: (scriptId: string, fnName: string, ownerId?: string) => void;
+  callScript: (scriptId: string, fnName: string, ownerId?: string, arg?: unknown, target?: string) => void;
   savePersistentVar: (name: string, val: ProjectVariableValue) => void;
   loadPersistentVar: (name: string) => ProjectVariableValue | undefined;
   submitLeaderboard: (playerName: string, score: number) => void;
@@ -2661,9 +2661,19 @@ export function executeActionListWithAdapter(
       case 'event.emit':
         if (p.eventName) store.eventQueue.push({ event: 'custom.event', eventName: String(p.eventName) });
         break;
-      case 'script.call':
-        if (p.scriptId && p.fnName) adapter.callScript(String(p.scriptId), String(p.fnName), ctx?.ownerId);
+      case 'script.call': {
+        const mName = String(p.methodName ?? p.fnName ?? '').trim();
+        if (mName && (p.scriptId || p.target || ctx?.ownerId)) {
+          adapter.callScript(
+            String(p.scriptId ?? ''),
+            mName,
+            ctx?.ownerId,
+            p.arg !== undefined && p.arg !== '' ? p.arg : undefined,
+            p.target ? String(p.target) : undefined
+          );
+        }
         break;
+      }
       case 'debug.log':
         adapter.log(interpolateTextVariables(String(p.message ?? ''), vars));
         break;

@@ -31,6 +31,7 @@ export interface SuperBehaviorSpec {
   outputs: string[];
   schema: SuperBehaviorField[];
   defaultConfig: Record<string, unknown>;
+  status?: 'implemented' | 'planned';
 }
 
 function defSuper(
@@ -60,6 +61,7 @@ export const SUPER_BEHAVIOR_SPECS: SuperBehaviorSpec[] = [
     type: 'net.entity_sync',
     label: 'Identidad y Autoridad de Red',
     category: 'Multijugador y Red',
+    status: 'planned',
     description: 'Replica el objeto en sala multijugador WebSocket con autoridad local, de sala o servidor.',
     keywords: ['multijugador', 'red', 'online', 'sync', 'authority', 'servidor'],
     contexts: ['gameplay', 'open_world'],
@@ -85,6 +87,7 @@ export const SUPER_BEHAVIOR_SPECS: SuperBehaviorSpec[] = [
     type: 'net.transform_sync',
     label: 'Sincronización de Movimiento en Red',
     category: 'Multijugador y Red',
+    status: 'planned',
     description: 'Sincroniza posición, rotación y velocidad con interpolación suave entre clientes.',
     keywords: ['posicion', 'movimiento', 'multijugador', 'interpolacion', '2d', '3d'],
     contexts: ['gameplay', 'open_world'],
@@ -99,6 +102,7 @@ export const SUPER_BEHAVIOR_SPECS: SuperBehaviorSpec[] = [
     type: 'net.anim_sync',
     label: 'Sincronización de Animación y Estados',
     category: 'Multijugador y Red',
+    status: 'planned',
     description: 'Replica el estado actual de la máquina de animaciones y acciones hacia otros jugadores.',
     keywords: ['animacion', 'estados', 'fsm', 'red', 'multijugador'],
     contexts: ['gameplay', 'open_world'],
@@ -112,6 +116,7 @@ export const SUPER_BEHAVIOR_SPECS: SuperBehaviorSpec[] = [
     type: 'net.zone_shard',
     label: 'Sala / Zona / Sharding Instanciado',
     category: 'Multijugador y Red',
+    status: 'planned',
     description: 'Gestiona canales o instancias de mundo abierto y mueve al jugador de canal sin perder inventario.',
     keywords: ['sala', 'shard', 'canal', 'instancia', 'mazmorra', 'mmo'],
     contexts: ['gameplay', 'open_world', 'menu'],
@@ -126,6 +131,7 @@ export const SUPER_BEHAVIOR_SPECS: SuperBehaviorSpec[] = [
     type: 'net.player_trade',
     label: 'Intercambio Seguro entre Jugadores',
     category: 'Multijugador y Red',
+    status: 'planned',
     description: 'Permite enviar o intercambiar ítems y monedas con validación anti-duplicado.',
     keywords: ['comercio', 'trade', 'intercambio', 'economia', 'online'],
     contexts: ['gameplay', 'open_world', 'inventory'],
@@ -140,6 +146,7 @@ export const SUPER_BEHAVIOR_SPECS: SuperBehaviorSpec[] = [
     type: 'net.world_chat_emote',
     label: 'Chat Rápido y Emotes en Mundo',
     category: 'Multijugador y Red',
+    status: 'planned',
     description: 'Emite mensajes cortos o emotes visibles sobre el personaje y sincronizados en la sala.',
     keywords: ['chat', 'emote', 'social', 'burbuja', 'multijugador'],
     contexts: ['gameplay', 'open_world'],
@@ -221,6 +228,7 @@ export const SUPER_BEHAVIOR_SPECS: SuperBehaviorSpec[] = [
     type: 'portal.sdk_bridge',
     label: 'Adaptador Portal (Poki / CrazyGames / Playgama)',
     category: 'Portales Web',
+    status: 'planned',
     description: 'Conecta el ciclo de vida oficial del portal (gameplayStart/Stop, mute y guardado híbrido).',
     keywords: ['poki', 'crazygames', 'playgama', 'portal', 'sdk', 'web'],
     contexts: ['gameplay', 'open_world', 'menu', 'pause'],
@@ -247,6 +255,7 @@ export const SUPER_BEHAVIOR_SPECS: SuperBehaviorSpec[] = [
     type: 'portal.rewarded_ad',
     label: 'Anuncio Recompensado (Rewarded Ad)',
     category: 'Portales Web',
+    status: 'planned',
     description: 'Pausa el juego y audio, solicita anuncio recompensado en Poki/CrazyGames/Playgama y entrega premio.',
     keywords: ['anuncio', 'recompensa', 'rewarded', 'poki', 'crazygames', 'playgama'],
     contexts: ['gameplay', 'open_world', 'menu', 'inventory'],
@@ -262,6 +271,7 @@ export const SUPER_BEHAVIOR_SPECS: SuperBehaviorSpec[] = [
     type: 'portal.adaptive_quality',
     label: 'Rendimiento Adaptativo Automático',
     category: 'Portales Web',
+    status: 'planned',
     description: 'Monitoriza FPS reales y ajusta densidad de efectos/sombras para mantener fluidez en móviles.',
     keywords: ['fps', 'rendimiento', 'calidad', 'optimizacion', 'movil'],
     contexts: ['gameplay', 'open_world'],
@@ -477,6 +487,7 @@ export const SUPER_BEHAVIOR_SPECS: SuperBehaviorSpec[] = [
     type: 'world.grid_builder',
     label: 'Construcción en Grilla / Colocación',
     category: 'Supervivencia y Mundo Abierto',
+    status: 'planned',
     description: 'Permite construir estructuras o bloques alineados a grilla consumiendo recursos del inventario.',
     keywords: ['construccion', 'bloques', 'minecraft', 'grilla', 'colocar'],
     contexts: ['gameplay', 'open_world'],

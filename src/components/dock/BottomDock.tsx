@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -169,6 +169,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onNotify,
   externalCommandDraft,
 }) => {
+  const [expandedHeight, setExpandedHeight] = useState(false);
+
   const handleTabClick = (tab: DockTab) => {
     if (!open) {
       onToggleOpen();
@@ -372,29 +374,45 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={onToggleOpen}
-          aria-label={open ? 'Contraer panel inferior' : 'Expandir panel inferior'}
-          className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] text-zinc-400 hover:bg-[#222229] hover:text-zinc-200 whitespace-nowrap"
-        >
-          {open ? (
-            <>
-              <ChevronDown className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Ocultar</span>
-            </>
-          ) : (
-            <>
-              <ChevronUp className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Abrir</span>
-            </>
+        <div className="flex shrink-0 items-center gap-1">
+          {open && (
+            <button
+              type="button"
+              onClick={() => setExpandedHeight((v: boolean) => !v)}
+              aria-label={expandedHeight ? 'Reducir altura del panel' : 'Ampliar altura del panel'}
+              className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] text-zinc-400 hover:bg-[#222229] hover:text-zinc-200 whitespace-nowrap"
+            >
+              <span>{expandedHeight ? 'Compacto' : 'Ampliar'}</span>
+            </button>
           )}
-        </button>
+          <button
+            type="button"
+            onClick={onToggleOpen}
+            aria-label={open ? 'Contraer panel inferior' : 'Expandir panel inferior'}
+            className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] text-zinc-400 hover:bg-[#222229] hover:text-zinc-200 whitespace-nowrap"
+          >
+            {open ? (
+              <>
+                <ChevronDown className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Ocultar</span>
+              </>
+            ) : (
+              <>
+                <ChevronUp className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Abrir</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Contenido desplegable */}
       {open && (
-        <div className="h-72 border-t border-[#292931] bg-[#141418]">
+        <div
+          className={`flex flex-col border-t border-[#292931] bg-[#141418] ${
+            expandedHeight ? 'h-[500px] max-h-[65vh]' : 'h-80'
+          }`}
+        >
           {activeTab === 'mechanics' && (
             <MechanicsPanel
               mechanics={mechanics}
@@ -417,6 +435,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             <CodeStudioPanel
               scripts={scripts}
               activeScene={activeScene}
+              sceneNames={scenes.map((s) => s.name)}
               objects={objects}
               selectedObject={selectedObject}
               variables={variables}

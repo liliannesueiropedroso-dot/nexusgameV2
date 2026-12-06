@@ -23,17 +23,22 @@ import type {
 } from '../../engine/core/types';
 import {
   extractScriptParamsSchema,
-  sanitizeWidgetHtml,
   scanScriptSecurity,
   validateScriptSyntax,
 } from '../../engine/scripting/scriptRuntime';
+import { extractAndScopeWidgetHtmlCss } from '../../engine/scripting/widgetHtmlUtils';
+import {
+  compileUiCanvasDesign,
+  createDefaultUiCanvasDesign,
+} from '../../engine/ui/uiCanvasDesignerModel';
 import type { NexusScriptAsset } from '../../project/models/project';
 import { createId } from '../../utils/id';
-import { scopeWidgetCss } from '../widgets/UIWidgetOverlayLayer';
+import { UiCanvasDesigner } from './UiCanvasDesigner';
 
 interface CodeStudioPanelProps {
   scripts: NexusScriptAsset[];
   activeScene?: SceneData;
+  sceneNames?: string[];
   objects?: GameObjectData[];
   selectedObject?: GameObjectData | null;
   variables?: ProjectVariable[];
@@ -477,6 +482,7 @@ const ScriptCodeEditorWithAutocomplete: React.FC<{
 export const CodeStudioPanel: React.FC<CodeStudioPanelProps> = ({
   scripts,
   activeScene,
+  sceneNames = [],
   objects = [],
   selectedObject,
   variables = [],
@@ -492,7 +498,7 @@ export const CodeStudioPanel: React.FC<CodeStudioPanelProps> = ({
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(scripts[0]?.id ?? null);
   const [filterKind, setFilterKind] = useState<'all' | 'script' | 'interface'>('all');
-  const [ifaceTab, setIfaceTab] = useState<'html' | 'css' | 'js' | 'preview'>('html');
+  const [ifaceTab, setIfaceTab] = useState<'visual' | 'html' | 'css' | 'js' | 'preview'>('visual');
   const [newFileName, setNewFileName] = useState<string>('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState<string>('');
@@ -573,19 +579,22 @@ export const CodeStudioPanel: React.FC<CodeStudioPanelProps> = ({
             code: `// @param speed:number=120\nfunction onStart(self, nexus) {\n  // Inicialización\n}\n\nfunction onUpdate(self, dt, nexus) {\n  // Lógica cada fotograma\n}\n`,
             updatedAt: Date.now(),
           }
-        : {
-            id: createId('ui'),
-            name: resolvedIfaceName,
-            kind: 'interface',
-            code: `<div class="panel-box">\n  <h3>Panel Interactivo</h3>\n  <button type="button" data-nexus-action="event.emit" data-nexus-param="boton_pulsado">Accionar</button>\n</div>`,
-            css: `.panel-box {\n  height: 100%;\n  background: rgba(20, 24, 34, 0.94);\n  border: 1px solid #38bdf8;\n  border-radius: 10px;\n  padding: 12px;\n  color: #fff;\n  display: flex;\n  flex-direction: column;\n  justify-content: space-between;\n}\n.panel-box button {\n  background: #0284c7;\n  color: #fff;\n  border: none;\n  border-radius: 6px;\n  padding: 6px 10px;\n  cursor: pointer;\n}`,
-            js: '',
-            updatedAt: Date.now(),
-          };
+        : (() => {
+            const compiled = compileUiCanvasDesign(createDefaultUiCanvasDesign());
+            return {
+              id: createId('ui'),
+              name: resolvedIfaceName,
+              kind: 'interface' as const,
+              code: compiled.html,
+              css: compiled.css,
+              js: '',
+              updatedAt: Date.now(),
+            };
+          })();
     onChangeScripts([...scripts, item]);
     setSelectedId(item.id);
     setNewFileName('');
-    if (kind === 'interface') setIfaceTab('html');
+    if (kind === 'interface') setIfaceTab('visual');
   };
 
   const handleCreateFromTemplate = (tpl: ScriptTemplateDef) => {
@@ -600,7 +609,9 @@ export const CodeStudioPanel: React.FC<CodeStudioPanelProps> = ({
     };
     onChangeScripts([...scripts, item]);
     setSelectedId(item.id);
-    if (tpl.kind === 'interface') setIfaceTab('html');
+    if (tpl.kind === 'interface') {
+      setIfaceTab((item.code ?? '').includes('NEXUS_UI_CANVAS_V1:') ? 'visual' : 'preview');
+    }
   };
 
   const handleDelete = (id: string) => {
@@ -629,7 +640,7 @@ export const CodeStudioPanel: React.FC<CodeStudioPanelProps> = ({
   return (
     <div className="flex h-full min-h-0">
       {/* Columna izquierda: archivos JS e Interfaces */}
-      <div className="flex w-64 shrink-0 flex-col border-r border-[#2b2b33] bg-[#16161a]">
+      <div className="flex w-48 shrink-0 flex-col border-r border-[#2b2b33] bg-[#16161a]">
         <div className="space-y-1.5 border-b border-[#2b2b33] p-2">
           <input
             type="text"
@@ -824,7 +835,7 @@ export const CodeStudioPanel: React.FC<CodeStudioPanelProps> = ({
                   aria-label="Nombre del archivo de código"
                   value={activeScript.name}
                   onChange={(e) => updateActive({ name: e.target.value })}
-                  className="w-48 rounded border border-[#32323c] bg-[#121216] px-2 py-1 font-mono text-xs text-zinc-100 focus:border-cyan-500 focus:outline-none"
+                  className="w-36 rounded border border-[#32323c] bg-[#121216] px-2 py-1 font-mono text-xs text-zinc-100 focus:border-cyan-500 focus:outline-none"
                 />
 
                 {syntaxStatus.valid ? (
@@ -958,6 +969,7 @@ export const CodeStudioPanel: React.FC<CodeStudioPanelProps> = ({
                     <div className="flex rounded bg-[#111115] p-0.5 text-[10px]">
                       {(
                         [
+                          ['visual', 'Diseñador Visual'],
                           ['html', 'HTML'],
                           ['css', 'CSS Animado'],
                           ['js', 'JS Eventos'],
@@ -1072,21 +1084,38 @@ export const CodeStudioPanel: React.FC<CodeStudioPanelProps> = ({
                     </div>
                   }
                 />
+              ) : ifaceTab === 'visual' ? (
+                <UiCanvasDesigner
+                  html={activeScript.code ?? ''}
+                  css={activeScript.css ?? ''}
+                  variables={variables}
+                  sceneNames={sceneNames}
+                  onApplyCompiled={(next) => updateActive(next)}
+                />
               ) : ifaceTab === 'preview' ? (
-                <div className="flex flex-1 items-center justify-center bg-[#0d0e12] p-4 overflow-auto">
-                  <div
-                    data-nx-widget="code-studio-preview"
-                    className="h-44 w-96 max-w-full rounded"
-                  >
-                    <style>{scopeWidgetCss(activeScript.css ?? '', 'code-studio-preview')}</style>
-                    <div
-                      className="h-full w-full"
-                      dangerouslySetInnerHTML={{
-                        __html: sanitizeWidgetHtml(activeScript.code ?? ''),
-                      }}
-                    />
-                  </div>
-                </div>
+                (() => {
+                  const previewOut = extractAndScopeWidgetHtmlCss(
+                    activeScript.code ?? '',
+                    activeScript.css ?? '',
+                    'code-studio-preview'
+                  );
+                  return (
+                    <div className="flex flex-1 items-center justify-center bg-[#0d0e12] p-4 overflow-auto">
+                      <div
+                        data-nx-widget="code-studio-preview"
+                        className="h-44 w-96 max-w-full rounded"
+                      >
+                        {previewOut.css && <style>{previewOut.css}</style>}
+                        <div
+                          className="h-full w-full"
+                          dangerouslySetInnerHTML={{
+                            __html: previewOut.html,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })()
               ) : (
                 <textarea
                   aria-label={`Editor de interfaz ${ifaceTab.toUpperCase()}`}

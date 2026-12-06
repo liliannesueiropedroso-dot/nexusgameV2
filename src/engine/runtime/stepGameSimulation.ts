@@ -241,7 +241,17 @@ export interface SimulationState {
   }>;
   pendingUiCommands?: Array<{ op: 'open' | 'close' | 'toggle'; target: string }>;
   dynamicToasts?: Array<{ id: string; text: string; remaining: number }>;
-  dynamicWidgets?: Array<{ id: string; html: string; x: number; y: number; css?: string; visible: boolean }>;
+  dynamicWidgets?: Array<{
+    id: string;
+    html: string;
+    x: number;
+    y: number;
+    width?: number;
+    height?: number;
+    css?: string;
+    style?: Record<string, string>;
+    visible: boolean;
+  }>;
   wiringSys?: EngineWiringSystem;
   cameraFollowOverrideId?: string | null;
   cameraScriptLocked?: boolean;
@@ -1362,14 +1372,42 @@ function create2DRulesAdapter(
     toggleVehicle: () => {
       // Soportado en modo 3D
     },
-    callScript: (scriptId, methodName, ownerId) => {
+    callScript: (scriptId, methodName, ownerId, arg, target) => {
       if (!state.compiledScripts) return;
+      const mName = String(methodName || '').trim();
+      if (!mName) return;
+      const hasArg = arg !== undefined && arg !== '';
+      const explicitTarget = target
+        ? state.scene.objects.find((o) => o.id === target || o.name === target)
+        : ownerId
+          ? objectMap.get(ownerId)
+          : undefined;
+      if (explicitTarget) {
+        const h = build2DObjectHandle(explicitTarget, state, objectMap, {});
+        if (hasArg) h.call(mName, arg);
+        else h.call(mName);
+        return;
+      }
+      if (!scriptId) return;
       const entry = state.compiledScripts.get(scriptId);
-      const fn = entry?.hooks[methodName];
-      if (typeof fn === 'function') {
-        const owner = ownerId ? objectMap.get(ownerId) : undefined;
-        const h = owner ? build2DObjectHandle(owner, state, objectMap, {}) : build2DSceneHandle(state, objectMap, {});
-        (fn as (...a: unknown[]) => unknown)(h, build2DScriptApi(state, objectMap, 0));
+      const fn = entry?.hooks[mName];
+      if (!entry || typeof fn !== 'function') return;
+      const typedFn = fn as (...a: unknown[]) => unknown;
+      const api = build2DScriptApi(state, objectMap, 0);
+      let calledObj = false;
+      for (const so of state.scene.objects) {
+        const sb = (so.scriptBindings ?? []).find((b) => b.enabled && b.scriptId === scriptId);
+        if (!sb) continue;
+        calledObj = true;
+        const params = { ...(entry.hooks.params ?? {}), ...(sb.params ?? {}) };
+        const h = build2DObjectHandle(so, state, objectMap, params);
+        const fnArgs = hasArg ? [h, arg, api] : typedFn.length >= 3 ? [h, undefined, api] : [h, api];
+        typedFn.apply(entry.hooks, fnArgs);
+      }
+      if (!calledObj) {
+        const sh = build2DSceneHandle(state, objectMap, { ...(entry.hooks.params ?? {}) });
+        const sArgs = hasArg ? [sh, arg, api] : typedFn.length >= 3 ? [sh, undefined, api] : [sh, api];
+        typedFn.apply(entry.hooks, sArgs);
       }
     },
     savePersistentVar: (name, val) => {
@@ -1748,7 +1786,17 @@ function build2DScriptApi(
       createWidget: (id, html, opts) => {
         if (!state.dynamicWidgets) state.dynamicWidgets = [];
         const idx = state.dynamicWidgets.findIndex((w) => w.id === id);
-        const entry = { id, html: String(html ?? ''), x: opts?.x ?? 24, y: opts?.y ?? 24, css: opts?.css, visible: true };
+        const entry = {
+          id,
+          html: String(html ?? ''),
+          x: opts?.x ?? 24,
+          y: opts?.y ?? 24,
+          width: opts?.width,
+          height: opts?.height,
+          css: opts?.css,
+          style: opts?.style,
+          visible: opts?.visible !== false,
+        };
         if (idx >= 0) state.dynamicWidgets[idx] = entry;
         else state.dynamicWidgets.push(entry);
       },
@@ -1757,6 +1805,12 @@ function build2DScriptApi(
         if (!w) return;
         if (patch.html !== undefined) w.html = patch.html;
         if (patch.text !== undefined) w.html = patch.text;
+        if (patch.css !== undefined) w.css = patch.css;
+        if (patch.x !== undefined) w.x = patch.x;
+        if (patch.y !== undefined) w.y = patch.y;
+        if (patch.width !== undefined) w.width = patch.width;
+        if (patch.height !== undefined) w.height = patch.height;
+        if (patch.style !== undefined) w.style = patch.style;
         if (patch.visible !== undefined) w.visible = Boolean(patch.visible);
       },
       removeWidget: (id) => {

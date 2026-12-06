@@ -478,7 +478,17 @@ export function createSimulation3DState(
   const mechanicTimers = new Map<string, number>();
   const queuedEvents: string[] = [];
   const activeToasts: Array<{ id: string; text: string; remaining: number }> = [];
-  const dynamicWidgets: Array<{ id: string; html: string; x: number; y: number; css?: string; visible: boolean }> = [];
+  const dynamicWidgets: Array<{
+    id: string;
+    html: string;
+    x: number;
+    y: number;
+    width?: number;
+    height?: number;
+    css?: string;
+    style?: Record<string, string>;
+    visible: boolean;
+  }> = [];
   const sunOverride: { intensity?: number; color?: string; timeOfDay?: number } = {};
   const sceneContext: SceneContextType = scene.sceneContext ?? 'gameplay';
   const wiringSys = new EngineWiringSystem(new PersistenceStore());
@@ -1206,8 +1216,11 @@ export function createSimulation3DState(
           html: String(html ?? ''),
           x: opts?.x ?? 24,
           y: opts?.y ?? 24,
+          width: opts?.width,
+          height: opts?.height,
           css: opts?.css,
-          visible: true,
+          style: opts?.style,
+          visible: opts?.visible !== false,
         };
         if (idx >= 0) dynamicWidgets[idx] = entry;
         else dynamicWidgets.push(entry);
@@ -1217,6 +1230,12 @@ export function createSimulation3DState(
         if (!w) return;
         if (patch.html !== undefined) w.html = patch.html;
         if (patch.text !== undefined) w.html = patch.text;
+        if (patch.css !== undefined) w.css = patch.css;
+        if (patch.x !== undefined) w.x = patch.x;
+        if (patch.y !== undefined) w.y = patch.y;
+        if (patch.width !== undefined) w.width = patch.width;
+        if (patch.height !== undefined) w.height = patch.height;
+        if (patch.style !== undefined) w.style = patch.style;
         if (patch.visible !== undefined) w.visible = Boolean(patch.visible);
       },
       removeWidget: (id) => {
@@ -2087,23 +2106,47 @@ export function createSimulation3DState(
         }
       }
     },
-    callScript: (scriptId, methodName, ownerId) => {
+    callScript: (scriptId, methodName, ownerId, arg, target) => {
+      const mName = String(methodName || '').trim();
+      if (!mName) return;
       const api = createApi(0);
-      if (ownerId) {
-        const owner = objById.get(ownerId);
-        if (owner) {
-          const h = makeHandle(owner);
-          h.call(methodName);
-          return;
+      const hasArg = arg !== undefined && arg !== '';
+      const explicitTarget = target
+        ? objects.find((o) => o.id === target || o.name === target)
+        : ownerId
+          ? objById.get(ownerId)
+          : undefined;
+      if (explicitTarget) {
+        const h = makeHandle(explicitTarget);
+        if (hasArg) h.call(mName, arg);
+        else h.call(mName);
+        return;
+      }
+      if (!scriptId) return;
+      const entry = compiledScripts.get(scriptId);
+      const fn = entry?.hooks[mName];
+      if (!entry || typeof fn !== 'function') return;
+      const typedFn = fn as (...a: unknown[]) => unknown;
+      let calledObj = false;
+      for (const so of objects) {
+        const sb = (so.source.scriptBindings ?? []).find((b) => b.enabled && b.scriptId === scriptId);
+        if (!sb) continue;
+        calledObj = true;
+        const h = makeHandle(so, { ...(entry.hooks.params ?? {}), ...(sb.params ?? {}) });
+        const fnArgs = hasArg ? [h, arg, api] : typedFn.length >= 3 ? [h, undefined, api] : [h, api];
+        try {
+          typedFn.apply(entry.hooks, fnArgs);
+        } catch (err) {
+          logScriptError(`call:${sb.id}:${mName}`, entry.name, err);
         }
       }
-      if (scriptId) {
-        const entry = compiledScripts.get(scriptId);
-        const fn = entry?.hooks[methodName];
-        if (entry && typeof fn === 'function') {
-          const typedFn = fn as (...a: unknown[]) => unknown;
-          const sh = makeSceneHandle(scriptId, { ...(entry.hooks.params ?? {}) });
-          typedFn(sh, api);
+      if (!calledObj) {
+        const sh = makeSceneHandle(scriptId, { ...(entry.hooks.params ?? {}) });
+        const sArgs = hasArg ? [sh, arg, api] : typedFn.length >= 3 ? [sh, undefined, api] : [sh, api];
+        try {
+          typedFn.apply(entry.hooks, sArgs);
+        } catch (err) {
+          logScriptError(`callScene:${scriptId}:${mName}`, entry.name, err);
         }
       }
     },
@@ -3439,6 +3482,83 @@ export function createSimulation3DState(
             wiringSys.persistence.saveLocal();
           } else {
             behaviorTimers.set(accKey, acc);
+          }
+        } else if (comp.type === 'tool.equippable') {
+          const useKey = String(comp.config.useKey ?? 'KeyF');
+          if (activeJustPressedKeys.has(useKey)) {
+            const toolType = String(comp.config.toolType ?? 'tool');
+            variables.set('equipped_tool', toolType);
+            emitWiredSignal3D(obj.id, comp.type, 'onToolUsed', {
+              toolType,
+              slot: String(comp.config.slot ?? 'hand'),
+            });
+          }
+        } else if (comp.type === 'world.interactive_surface') {
+          const speedMult = Math.max(0.2, Number(comp.config.speedMultiplier ?? 1));
+          const dps = Math.max(0, Number(comp.config.damagePerSec ?? 0));
+          if (primaryPlayer) {
+            const dxS = Math.abs(primaryPlayer.t3.x - obj.t3.x);
+            const dzS = Math.abs(primaryPlayer.t3.z - obj.t3.z);
+            const hxS = Math.max(1.2, Math.abs(obj.t3.sx) * 0.6);
+            const hzS = Math.max(1.2, Math.abs(obj.t3.sz) * 0.6);
+            if (dxS <= hxS && dzS <= hzS && Math.abs(primaryPlayer.t3.y - obj.t3.y) <= 2.4) {
+              if (speedMult !== 1) {
+                primaryPlayer.vx *= Math.min(1.15, speedMult);
+                primaryPlayer.vz *= Math.min(1.15, speedMult);
+              }
+              if (String(comp.config.surfaceKind ?? '') === 'lava' && dps > 0) {
+                primaryPlayer.hp = Math.max(0, primaryPlayer.hp - dps * dt);
+                variables.set('salud', Math.round(primaryPlayer.hp));
+              }
+            }
+          }
+        } else if (comp.type === 'world.zone_portal') {
+          const targetSceneId = String(comp.config.targetSceneId ?? '');
+          if (targetSceneId && primaryPlayer) {
+            if (Math.hypot(primaryPlayer.t3.x - obj.t3.x, primaryPlayer.t3.z - obj.t3.z) <= 2.8) {
+              sceneHooks?.loadScene?.(targetSceneId);
+              emitWiredSignal3D(obj.id, comp.type, 'onEnterZone', { targetSceneId });
+            }
+          }
+        } else if (comp.type === 'world.chest_storage') {
+          const chK = `chest3d:${String(comp.config.chestId ?? obj.id)}`;
+          const opened = Boolean(behaviorTimers.get(chK)) || Boolean(variables.get(chK));
+          if (!opened && primaryPlayer && activeJustPressedKeys.has('KeyE')) {
+            if (Math.hypot(primaryPlayer.t3.x - obj.t3.x, primaryPlayer.t3.z - obj.t3.z) <= 3.5) {
+              if (comp.config.oneTimeOnly !== false) {
+                behaviorTimers.set(chK, 1);
+                variables.set(chK, 1);
+              }
+              const rItem = String(comp.config.rewardItem ?? 'gold_coin');
+              const rAmt = Math.max(1, Math.round(Number(comp.config.rewardAmount ?? 10)));
+              wiringSys.persistence.addItem(rItem, rAmt, chK);
+              variables.set(`inv_${rItem}`, Number(variables.get(`inv_${rItem}`) ?? 0) + rAmt);
+              activeToasts.push({ id: chK, text: `Cofre: +${rAmt} ${rItem}`, remaining: 2.2 });
+              audioHooks?.playSfx?.('win', 0.85, obj.t3);
+              emitWiredSignal3D(obj.id, comp.type, 'onChestOpened', { itemId: rItem, amount: rAmt });
+            }
+          }
+        } else if (comp.type === 'rpg.equipment_stats') {
+          const atk = Number(comp.config.baseAttack ?? 10) + Number(variables.get('equipped_atk_bonus') ?? 0);
+          const def = Number(comp.config.baseDefense ?? 5) + Number(variables.get('equipped_def_bonus') ?? 0);
+          variables.set('stat_ataque', atk);
+          variables.set('stat_defensa', def);
+        } else if (comp.type === 'rpg.crafting_station') {
+          const craftKey = String(comp.config.craftKey ?? 'KeyC');
+          if (activeJustPressedKeys.has(craftKey) && primaryPlayer) {
+            if (Math.hypot(primaryPlayer.t3.x - obj.t3.x, primaryPlayer.t3.z - obj.t3.z) <= 3.6) {
+              const inItem = String(comp.config.inputItem ?? 'crystal');
+              const req = Math.max(1, Math.round(Number(comp.config.inputCount ?? 2)));
+              const outItem = String(comp.config.outputItem ?? 'gem_amulet');
+              const curIn = Number(variables.get(`inv_${inItem}`) ?? 0);
+              if (curIn >= req) {
+                variables.set(`inv_${inItem}`, curIn - req);
+                variables.set(`inv_${outItem}`, Number(variables.get(`inv_${outItem}`) ?? 0) + 1);
+                audioHooks?.playSfx?.('powerup', 0.85, obj.t3);
+                activeToasts.push({ id: `craft_${Date.now()}`, text: `Fabricado: ${outItem}`, remaining: 2.2 });
+                emitWiredSignal3D(obj.id, comp.type, 'onItemCrafted', { itemId: outItem, amount: 1 });
+              }
+            }
           }
         } else if (comp.type === 'combat.projectile_spawner') {
           const fireKey = String(comp.config.fireKey ?? 'KeyF');

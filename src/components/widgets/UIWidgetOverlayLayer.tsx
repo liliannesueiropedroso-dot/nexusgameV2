@@ -12,9 +12,15 @@ import { queryDataTable, resolveI18nText } from '../../engine/data/dataTableI18n
 import {
   compileInterfaceWidgetScript,
   executeDeclarativeWidgetAction,
-  sanitizeWidgetHtml,
   type WidgetBridgeCallbacks,
 } from '../../engine/scripting/scriptRuntime';
+import {
+  extractAndScopeWidgetHtmlCss,
+  scopeWidgetCss,
+  type DynamicUiWidgetItem,
+} from '../../engine/scripting/widgetHtmlUtils';
+
+export { scopeWidgetCss };
 
 interface UIWidgetOverlayLayerProps {
   mode: 'editor' | 'preview';
@@ -36,38 +42,12 @@ interface UIWidgetOverlayLayerProps {
   onWidgetBridge?: WidgetBridgeCallbacks;
 }
 
-/**
- * Aisla selectores CSS simples bajo el atributo data-nx-widget="id" para evitar
- * contaminación con los estilos del editor mientras conserva @keyframes y @media.
- */
-export function scopeWidgetCss(rawCss: string, scopeAttr: string): string {
-  if (!rawCss || !rawCss.trim()) return '';
-  const scopePrefix = `[data-nx-widget="${scopeAttr}"]`;
-  return rawCss.replace(/(^|\})\s*([^{}@]+)\{/g, (_m, brace, selectorGroup: string) => {
-    const trimmed = selectorGroup.trim();
-    if (!trimmed) return `${brace} {`;
-    if (/^(from|to|\d+%)$/.test(trimmed)) {
-      return `${brace}\n${trimmed} {`;
-    }
-    const scopedSelectors = trimmed
-      .split(',')
-      .map((s) => {
-        const part = s.trim();
-        if (!part) return '';
-        if (part === ':host' || part === ':root' || part === 'body') {
-          return scopePrefix;
-        }
-        if (part.includes(scopePrefix)) return part;
-        return `${scopePrefix} ${part}`;
-      })
-      .filter(Boolean)
-      .join(', ');
-    return `${brace}\n${scopedSelectors} {`;
-  });
-}
-
 interface WidgetRuntimeMountProps {
-  widget: GameObjectData;
+  widgetId: string;
+  html: string;
+  css: string;
+  js?: string;
+  opacity?: number;
   mode: 'editor' | 'preview';
   variables?: Map<string, unknown>;
   audioBuses?: AudioBusSettings;
@@ -78,7 +58,11 @@ interface WidgetRuntimeMountProps {
 }
 
 const WidgetHtmlMount: React.FC<WidgetRuntimeMountProps> = ({
-  widget,
+  widgetId,
+  html,
+  css,
+  js,
+  opacity = 1,
   mode,
   variables,
   audioBuses,
@@ -92,25 +76,21 @@ const WidgetHtmlMount: React.FC<WidgetRuntimeMountProps> = ({
   const bridgeRef = useRef(bridge);
   bridgeRef.current = bridge;
 
-  const uiCfg = widget.uiWidget;
-  const scopedCss = useMemo(
-    () => scopeWidgetCss(uiCfg?.css ?? '', widget.id),
-    [uiCfg?.css, widget.id]
-  );
-  const processedHtml = useMemo(() => {
-    let raw = sanitizeWidgetHtml(uiCfg?.html ?? '');
+  const { scopedCss, processedHtml } = useMemo(() => {
+    let raw = html ?? '';
     if (i18n) {
       raw = raw.replace(/@t\(([^)]+)\)/g, (_m, k) =>
         resolveI18nText(i18n, String(k).trim(), locale)
       );
     }
-    return raw;
-  }, [uiCfg?.html, i18n, locale]);
+    const extracted = extractAndScopeWidgetHtmlCss(raw, css ?? '', widgetId);
+    return { scopedCss: extracted.css, processedHtml: extracted.html };
+  }, [html, css, widgetId, i18n, locale]);
 
   // Montar HTML y script JS en preview (en editor solo render visual + CSS animado seguro)
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || !uiCfg) return;
+    if (!el) return;
 
     if (cleanupRef.current) {
       cleanupRef.current();
@@ -142,7 +122,7 @@ const WidgetHtmlMount: React.FC<WidgetRuntimeMountProps> = ({
                 action: 'script.call',
                 param: `${objRef}:${method}`,
                 value: arg !== undefined ? String(arg) : undefined,
-                objectId: widget.id,
+                objectId: widgetId,
               },
               bridgeRef.current
             );
@@ -162,7 +142,7 @@ const WidgetHtmlMount: React.FC<WidgetRuntimeMountProps> = ({
           action: act,
           param,
           value,
-          objectId: widget.id,
+          objectId: widgetId,
         },
         bridgeRef.current
       );
@@ -198,9 +178,9 @@ const WidgetHtmlMount: React.FC<WidgetRuntimeMountProps> = ({
     el.addEventListener('input', onInput);
 
     // Ejecutar script propio del widget si existe
-    if (uiCfg.js && uiCfg.js.trim()) {
+    if (js && js.trim()) {
       const apiBridge = {
-        objectId: widget.id,
+        objectId: widgetId,
         setVar: (name: string, value: string | number | boolean) =>
           bridgeRef.current?.onSetVariable?.(name, value),
         addVar: (name: string, delta: number) =>
@@ -215,9 +195,9 @@ const WidgetHtmlMount: React.FC<WidgetRuntimeMountProps> = ({
         restartScene: () => bridgeRef.current?.onRestartScene?.(),
         togglePause: () => bridgeRef.current?.onPauseToggle?.(),
         emit: (eventName: string) => bridgeRef.current?.onEmitEvent?.(eventName),
-        close: () => bridgeRef.current?.onToggleInterface?.(widget.id, false),
+        close: () => bridgeRef.current?.onToggleInterface?.(widgetId, false),
       };
-      const compiled = compileInterfaceWidgetScript(uiCfg.js);
+      const compiled = compileInterfaceWidgetScript(js);
       if (compiled.fn) {
         try {
           const maybeCleanup = compiled.fn(el, apiBridge);
@@ -238,7 +218,7 @@ const WidgetHtmlMount: React.FC<WidgetRuntimeMountProps> = ({
         cleanupRef.current = null;
       }
     };
-  }, [mode, uiCfg, widget.id]);
+  }, [mode, js, widgetId]);
 
   // Sincronización reactiva DOM de variables [data-nexus-var], barras, tablas repeat, i18n y sliders de audio
   useEffect(() => {
@@ -333,14 +313,12 @@ const WidgetHtmlMount: React.FC<WidgetRuntimeMountProps> = ({
     }
   }, [variables, audioBuses, processedHtml, dataTables, i18n, locale, mode]);
 
-  if (!uiCfg) return null;
-
   return (
     <div
       ref={containerRef}
-      data-nx-widget={widget.id}
+      data-nx-widget={widgetId}
       className="h-full w-full overflow-hidden"
-      style={{ opacity: widget.opacity }}
+      style={{ opacity }}
     >
       {scopedCss && <style>{scopedCss}</style>}
       <div
@@ -415,6 +393,8 @@ export const UIWidgetOverlayLayer: React.FC<UIWidgetOverlayLayerProps> = ({
         top: offsetY + (obj.transform.y - h * obj.transform.anchorY) * uniform,
         width: w * uniform,
         height: h * uniform,
+        rawWidth: w,
+        rawHeight: h,
         scaleFactor: uniform,
       };
     }
@@ -426,6 +406,8 @@ export const UIWidgetOverlayLayer: React.FC<UIWidgetOverlayLayerProps> = ({
       top: topStage * camera.zoom + camera.y,
       width: w * camera.zoom,
       height: h * camera.zoom,
+      rawWidth: w,
+      rawHeight: h,
       scaleFactor: camera.zoom,
     };
   };
@@ -521,8 +503,109 @@ export const UIWidgetOverlayLayer: React.FC<UIWidgetOverlayLayerProps> = ({
               </div>
             )}
 
+            <div
+              style={{
+                width: `${box.rawWidth}px`,
+                height: `${box.rawHeight}px`,
+                transform: box.scaleFactor !== 1 ? `scale(${box.scaleFactor})` : undefined,
+                transformOrigin: 'top left',
+              }}
+            >
+              <WidgetHtmlMount
+                widgetId={widget.id}
+                html={widget.uiWidget?.html ?? ''}
+                css={widget.uiWidget?.css ?? ''}
+                js={widget.uiWidget?.js}
+                opacity={widget.opacity}
+                mode={mode}
+                variables={variables}
+                audioBuses={audioBuses}
+                dataTables={dataTables}
+                i18n={i18n}
+                locale={locale}
+                bridge={onWidgetBridge}
+              />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+interface DynamicWidgetsOverlayLayerProps {
+  mode: 'editor' | 'preview';
+  widgets: DynamicUiWidgetItem[];
+  stage: StageResolution;
+  viewportWidth: number;
+  viewportHeight: number;
+  variables?: Map<string, unknown>;
+  audioBuses?: AudioBusSettings;
+  dataTables?: DataTableDef[];
+  i18n?: I18nConfig;
+  locale?: I18nLocale;
+  onWidgetBridge?: WidgetBridgeCallbacks;
+}
+
+export const DynamicWidgetsOverlayLayer: React.FC<DynamicWidgetsOverlayLayerProps> = ({
+  mode,
+  widgets,
+  stage,
+  viewportWidth,
+  viewportHeight,
+  variables,
+  audioBuses,
+  dataTables,
+  i18n,
+  locale,
+  onWidgetBridge,
+}) => {
+  const visibleWidgets = useMemo(
+    () => widgets.filter((w) => w.visible !== false),
+    [widgets]
+  );
+
+  if (visibleWidgets.length === 0) return null;
+
+  const sx = viewportWidth > 0 ? viewportWidth / Math.max(1, stage.width) : 1;
+  const sy = viewportHeight > 0 ? viewportHeight / Math.max(1, stage.height) : 1;
+  const uniform = mode === 'editor' ? Math.min(sx, sy) : 1;
+  const offsetX = mode === 'editor' ? (viewportWidth - stage.width * uniform) * 0.5 : 0;
+  const offsetY = mode === 'editor' ? (viewportHeight - stage.height * uniform) * 0.5 : 0;
+
+  return (
+    <div
+      className="pointer-events-none absolute inset-0 overflow-hidden"
+      style={{ zIndex: 28 }}
+      data-testid="nexus-dynamic-ui-layer"
+    >
+      {visibleWidgets.map((w) => {
+        const left = mode === 'editor' ? offsetX + (w.x ?? 24) * uniform : w.x ?? 24;
+        const top = mode === 'editor' ? offsetY + (w.y ?? 24) * uniform : w.y ?? 24;
+        const rawHtml = w.html ?? w.text ?? '';
+        const customStyle: React.CSSProperties = {
+          position: 'absolute',
+          left: `${left}px`,
+          top: `${top}px`,
+          width: w.width ? `${w.width}px` : undefined,
+          height: w.height ? `${w.height}px` : undefined,
+          transform: uniform !== 1 ? `scale(${uniform})` : undefined,
+          transformOrigin: 'top left',
+          pointerEvents: mode === 'preview' ? 'auto' : 'none',
+          ...(w.style as React.CSSProperties | undefined),
+        };
+
+        return (
+          <div key={w.id} style={customStyle}>
+            {mode === 'editor' && (
+              <div className="pointer-events-none mb-0.5 inline-flex items-center rounded bg-cyan-500/90 px-1.5 py-0.5 text-[9px] font-bold text-zinc-950 shadow">
+                UI Script: {w.id}
+              </div>
+            )}
             <WidgetHtmlMount
-              widget={widget}
+              widgetId={w.id}
+              html={rawHtml}
+              css={w.css ?? ''}
               mode={mode}
               variables={variables}
               audioBuses={audioBuses}

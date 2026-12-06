@@ -456,7 +456,7 @@ test('Exportadores HTML5 2D y 3D generan JavaScript sintácticamente válido con
   const js2d = generateNexusRuntimeJs(opts);
   assert.doesNotThrow(() => new Function(js2d));
   assert.ok(js2d.includes('NineSliceSprite'));
-  assert.ok(js2d.includes('collisionPairs'));
+  assert.ok(js2d.includes('nextCollisions'));
   assert.ok(js2d.includes('hasAiLos2D'));
   assert.ok(js2d.includes('ambientOverlay2D'));
   assert.ok(js2d.includes('compute2DShadowPolygonsExport'));
