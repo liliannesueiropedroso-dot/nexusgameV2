@@ -136,7 +136,7 @@ export const COLLISION_LAYERS: CollisionLayer[] = [
   'UI',
 ];
 
-export type ColliderShapeType = 'box' | 'circle' | 'capsule' | 'smart_alpha';
+export type ColliderShapeType = 'box' | 'circle' | 'capsule' | 'smart_alpha' | 'polygon';
 
 export interface SmartColliderRect {
   x: number;
@@ -148,6 +148,7 @@ export interface SmartColliderRect {
 export interface Collider2D {
   id: string;
   shape: ColliderShapeType;
+  enabled?: boolean;
   isSensor: boolean;
   offsetX: number;
   offsetY: number;
@@ -158,6 +159,8 @@ export interface Collider2D {
   mask?: CollisionLayer[];
   smartRects?: SmartColliderRect[];
   alphaThreshold?: number;
+  /** Vértices locales relativos al pivote del objeto para polígonos cerrados dibujados por puntos */
+  points?: Vector2[];
 }
 
 export interface RigidBody2DConfig {
@@ -274,6 +277,7 @@ export interface SpriteAnimationConfig {
     frameCount?: number;
     fps?: number;
     loop?: boolean;
+    flipX?: boolean;
   };
 }
 
@@ -1392,6 +1396,96 @@ export interface WaterConfig {
   planarReflections?: boolean;
   /** Amortiguación hidrodinámica */
   buoyancyDrag?: number;
+  /** Textura PNG opcional para la espuma animada en superficie */
+  foamTextureAssetId?: string | null;
+  /** Textura PNG opcional para salpicaduras al entrar o moverse en el agua */
+  splashTextureAssetId?: string | null;
+  /** Textura PNG opcional para los anillos de onda/ripple */
+  rippleTextureAssetId?: string | null;
+  /** Normal map opcional para detalle de micro-olas */
+  normalTextureAssetId?: string | null;
+}
+
+export type VegetationKind =
+  | 'grass'
+  | 'short_lawn'
+  | 'tall_grass'
+  | 'reed'
+  | 'flower'
+  | 'bush'
+  | 'tree';
+
+export interface VegetationTrunkConfig {
+  height: number;
+  baseRadius: number;
+  topRadius: number;
+  curve: number;
+  flare: number;
+  color: string;
+  assetId?: string | null;
+}
+
+export interface VegetationBranchConfig {
+  levels: number;
+  count: number;
+  angleDeg: number;
+  lengthRatio: number;
+  spreadDeg: number;
+  hangingFoliage?: number;
+}
+
+export interface VegetationLeafCardConfig {
+  assetId?: string | null;
+  pattern: 'oak' | 'pine' | 'palm' | 'bush' | 'fern' | 'flower' | 'reed' | 'grass';
+  cardSize: number;
+  cardCount: number;
+  colorTint?: string;
+  alphaCutoff?: number;
+}
+
+export interface VegetationPlacementRules {
+  avoidRoads: boolean;
+  avoidWater: boolean;
+  maxSlopeDeg: number;
+  maxDirtWeight?: number;
+  maxRockWeight?: number;
+  allowSand?: boolean;
+  shorelineOnly?: boolean;
+  minScale: number;
+  maxScale: number;
+  densityPerStroke?: number;
+}
+
+export interface VegetationWindProfile {
+  strength: number;
+  speed: number;
+  dirDeg: number;
+  gustStrength: number;
+  gustFreq: number;
+  stiffness: number;
+  gustResponse: number;
+  shakeVsBend: number;
+  trampleRecoverySec: number;
+}
+
+export interface VegetationSpecies {
+  id: string;
+  name: string;
+  kind: Exclude<VegetationKind, 'grass'>;
+  colorBase: string;
+  colorTip: string;
+  interactionRadius: number;
+  alignToNormal: boolean;
+  trunkCollider: boolean;
+  trunkColliderRadius: number;
+  trunk?: VegetationTrunkConfig;
+  branches?: VegetationBranchConfig;
+  leaves?: VegetationLeafCardConfig;
+  wind: VegetationWindProfile;
+  placement: VegetationPlacementRules;
+  lodNear: number;
+  lodMid: number;
+  lodFar: number;
 }
 
 export interface WindFoliageInstance {
@@ -1401,10 +1495,14 @@ export interface WindFoliageInstance {
   scale: number;
   rotY: number;
   variant?: number;
+  seed?: number;
+  speciesId?: string;
 }
 
 export interface WindFoliageConfig {
-  kind: 'grass' | 'bush' | 'flower';
+  kind: VegetationKind;
+  speciesId?: string;
+  seed?: number;
   colorBase: string;
   colorTip: string;
   assetId?: string | null;
@@ -1413,7 +1511,25 @@ export interface WindFoliageConfig {
   alignToNormal?: boolean;
   windStrength: number;
   windSpeed: number;
+  windDirDeg?: number;
+  gustStrength?: number;
+  gustFreq?: number;
+  stiffness?: number;
+  gustResponse?: number;
+  shakeVsBend?: number;
   interactionRadius: number;
+  trampleRecoverySec?: number;
+  avoidRoads?: boolean;
+  avoidWater?: boolean;
+  maxSlopeDeg?: number;
+  lodNear?: number;
+  lodMid?: number;
+  lodFar?: number;
+  trunkCollider?: boolean;
+  trunkColliderRadius?: number;
+  trunk?: Partial<VegetationTrunkConfig>;
+  branches?: Partial<VegetationBranchConfig>;
+  leaves?: Partial<VegetationLeafCardConfig>;
   instances: WindFoliageInstance[];
 }
 
@@ -1658,6 +1774,33 @@ export interface ProjectSaveSlot {
   };
 }
 
+export type AnimDirectionalMode = 'single' | 'side_2' | 'topdown_4' | 'iso_8';
+
+export type AnimDirection8 =
+  | 'n'
+  | 'ne'
+  | 'e'
+  | 'se'
+  | 's'
+  | 'sw'
+  | 'w'
+  | 'nw';
+
+export interface AnimDirectionalVariant {
+  id: string;
+  direction: AnimDirection8;
+  label?: string;
+  key?: string;
+  keyCode?: string;
+  row?: number;
+  startFrame: number;
+  frameCount: number;
+  cols?: number;
+  rows?: number;
+  flipX?: boolean;
+  assetId?: string | null;
+}
+
 export interface AnimStateNode {
   id: string;
   name: string;
@@ -1672,6 +1815,9 @@ export interface AnimStateNode {
   rows?: number;
   startFrame?: number;
   frameCount?: number;
+  /** Variantes por dirección/tecla dentro de una misma tarjeta de estado 2D (multi-fila / 4-dir / 8-vistas) */
+  directionalMode?: AnimDirectionalMode;
+  directionalVariants?: AnimDirectionalVariant[];
   /** Captura directa de tecla en la tarjeta de estado (ej. 'Space', 'KeyE') */
   triggerKey?: string;
   triggerKeyMode?: 'pressed' | 'held';
@@ -1783,7 +1929,7 @@ export interface ObjectOptimizationConfig {
 
 export interface SoftBodyConfig {
   enabled: boolean;
-  kind: 'rope' | 'chain' | 'bridge' | 'gel' | 'sand';
+  kind: 'rope' | 'chain' | 'bridge' | 'gel' | 'sand' | 'cloth';
   segments: number;
   length: number;
   stiffness: number;
@@ -1794,6 +1940,50 @@ export interface SoftBodyConfig {
   particleCount?: number;
   radius?: number;
   color?: string;
+  /** Columnas y filas para mallas de tela (cloth) */
+  cols?: number;
+  rows?: number;
+  /** Fuerza y dirección del viento aerodinámico sobre tela/cuerdas */
+  windStrength?: number;
+  windDirDeg?: number;
+  /** Crea un esqueleto dinámico de huesos Three.js conducido por los nodos Verlet */
+  useDynamicSkeleton?: boolean;
+  /** Modelo GLB opcional deformado por el esqueleto dinámico */
+  modelAssetId?: string | null;
+  /** Textura PNG opcional para tela/cuerda */
+  textureAssetId?: string | null;
+}
+
+export interface FootprintTrailConfig {
+  enabled: boolean;
+  textureAssetId?: string | null;
+  color?: string;
+  size?: number;
+  strideDistance?: number;
+  lifetimeSec?: number;
+  maxDecals?: number;
+  surfaceFilter?: 'all' | 'snow' | 'sand_dirt';
+  emitStepParticles?: boolean;
+  particleColor?: string;
+}
+
+export interface ParallaxLayer2D {
+  id: string;
+  name: string;
+  assetId: string | null;
+  visible: boolean;
+  factorX: number;
+  factorY: number;
+  offsetX: number;
+  offsetY: number;
+  scale: number;
+  repeatX: boolean;
+  repeatY: boolean;
+  autoScrollX?: number;
+  autoScrollY?: number;
+  tint?: string;
+  opacity: number;
+  zIndex?: number;
 }
 
 export type VehicleKind3D = 'car' | 'moto' | 'boat' | 'plane' | 'helicopter' | 'spaceship' | 'horse';
@@ -1864,6 +2054,9 @@ export interface GameObjectData {
   optimization?: ObjectOptimizationConfig;
   streaming?: ObjectStreamingMeta;
   softBody?: SoftBodyConfig;
+  footprintTrail?: FootprintTrailConfig;
+  ySort?: boolean;
+  ySortOffset?: number;
   vehicle?: Vehicle4WConfig;
   transform: Transform2D;
   sprite?: SpriteProperties;
@@ -2014,6 +2207,8 @@ export interface SceneData {
   gridVisible: boolean;
   gridSize: number;
   snapToGrid: boolean;
+  ySortEnabled?: boolean;
+  parallaxLayers?: ParallaxLayer2D[];
   performanceProfile?: ScenePerformanceProfile;
   cameraConfig?: SceneCameraConfig;
   backgroundMusic?: SceneBackgroundMusicConfig;

@@ -5,6 +5,7 @@
 
 import type { Html5CompileOptions } from './portalSdks';
 import { buildHtml5RulesRuntimeScript } from './rulesExportRuntime';
+import { buildHtml5VegetationRuntimeScript } from '../../engine/vegetation/exportRuntimeGenerator';
 
 export function generateNexus3DRuntimeJs(options: Html5CompileOptions): string {
   return `(async function () {
@@ -435,11 +436,218 @@ ${buildHtml5RulesRuntimeScript()}
     return { mesh: mesh, uniforms: uniforms };
   }
 
-  function createWaterSurfaceMesh(cfg, obstaclePositions) {
+  var _procWaterTexCache = {};
+  function getProcWaterFoamTex() {
+    if (_procWaterTexCache.foam) return _procWaterTexCache.foam;
+    var c = document.createElement('canvas'); c.width = 128; c.height = 128;
+    var ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = 'rgba(224,242,254,0.08)'; ctx.fillRect(0, 0, 128, 128);
+      var seed = 1337;
+      function rnd() { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }
+      for (var i = 0; i < 64; i++) {
+        var cx = rnd() * 128, cy = rnd() * 128, r = 4 + rnd() * 11, al = 0.25 + rnd() * 0.55;
+        for (var ox = -128; ox <= 128; ox += 128) for (var oy = -128; oy <= 128; oy += 128) {
+          var g = ctx.createRadialGradient(cx + ox, cy + oy, r * 0.15, cx + ox, cy + oy, r);
+          g.addColorStop(0, 'rgba(255,255,255,' + al.toFixed(2) + ')');
+          g.addColorStop(0.6, 'rgba(224,242,254,' + (al * 0.65).toFixed(2) + ')');
+          g.addColorStop(1, 'rgba(255,255,255,0)');
+          ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx + ox, cy + oy, r, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    }
+    var tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
+    if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    _procWaterTexCache.foam = tex;
+    return tex;
+  }
+  function getProcWaterRippleTex() {
+    if (_procWaterTexCache.ripple) return _procWaterTexCache.ripple;
+    var c = document.createElement('canvas'); c.width = 128; c.height = 128;
+    var ctx = c.getContext('2d');
+    if (ctx) {
+      var g = ctx.createRadialGradient(64, 64, 10, 64, 64, 62);
+      g.addColorStop(0, 'rgba(255,255,255,0)');
+      g.addColorStop(0.45, 'rgba(224,242,254,0.18)');
+      g.addColorStop(0.62, 'rgba(255,255,255,0.88)');
+      g.addColorStop(0.72, 'rgba(186,230,253,0.4)');
+      g.addColorStop(0.84, 'rgba(255,255,255,0.72)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, 128, 128);
+    }
+    var tex = new THREE.CanvasTexture(c);
+    if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    _procWaterTexCache.ripple = tex;
+    return tex;
+  }
+  function getProcWaterSplashTex() {
+    if (_procWaterTexCache.splash) return _procWaterTexCache.splash;
+    var c = document.createElement('canvas'); c.width = 128; c.height = 128;
+    var ctx = c.getContext('2d');
+    if (ctx) {
+      for (var i = 0; i < 24; i++) {
+        var ang = (i / 24) * Math.PI * 2 + (i % 2) * 0.11, dst = 18 + (i % 3) * 11;
+        var px = 64 + Math.cos(ang) * dst, py = 64 + Math.sin(ang) * dst, r = 4 + (i % 4) * 2.5;
+        var g = ctx.createRadialGradient(px, py, 1, px, py, r);
+        g.addColorStop(0, 'rgba(255,255,255,0.95)'); g.addColorStop(0.65, 'rgba(224,242,254,0.65)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    var tex = new THREE.CanvasTexture(c);
+    if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    _procWaterTexCache.splash = tex;
+    return tex;
+  }
+  function getProcWaterNormalTex() {
+    if (_procWaterTexCache.normal) return _procWaterTexCache.normal;
+    var c = document.createElement('canvas'); c.width = 128; c.height = 128;
+    var ctx = c.getContext('2d');
+    if (ctx) {
+      var img = ctx.createImageData(128, 128), d = img.data, twoPi = Math.PI * 2;
+      for (var y = 0; y < 128; y++) {
+        var v = (y / 128) * twoPi;
+        for (var x = 0; x < 128; x++) {
+          var u = (x / 128) * twoPi;
+          var dx = Math.cos(u * 2 + Math.sin(v * 3)) * 0.45 + Math.cos(u * 5 - v * 4) * 0.25;
+          var dy = Math.sin(v * 2 + Math.cos(u * 3)) * 0.45 + Math.sin(v * 5 + u * 3) * 0.25;
+          var nx = -dx * 0.65, ny = -dy * 0.65, nz = 1.0, len = Math.hypot(nx, ny, nz) || 1;
+          var idx = (y * 128 + x) * 4;
+          d[idx] = Math.round(((nx / len) * 0.5 + 0.5) * 255);
+          d[idx + 1] = Math.round(((ny / len) * 0.5 + 0.5) * 255);
+          d[idx + 2] = Math.round(((nz / len) * 0.5 + 0.5) * 255);
+          d[idx + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+    }
+    var tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
+    tex.needsUpdate = true;
+    _procWaterTexCache.normal = tex;
+    return tex;
+  }
+  function getProcFootprintTex3D() {
+    if (_procWaterTexCache.footprint) return _procWaterTexCache.footprint;
+    var c = document.createElement('canvas'); c.width = 128; c.height = 128;
+    var ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.beginPath(); ctx.ellipse(64, 42, 22, 30, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(64, 92, 16, 17, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      for (var y = 26; y <= 58; y += 10) ctx.fillRect(42, y, 44, 3);
+      ctx.fillRect(46, 90, 36, 3);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    var tex = new THREE.CanvasTexture(c);
+    if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    _procWaterTexCache.footprint = tex;
+    return tex;
+  }
+  function createFootprintTrailState3D(maxDecals) {
+    var safeMax = Math.max(4, Math.min(200, Math.round(maxDecals || 48)));
+    var decals = [];
+    for (var i = 0; i < safeMax; i++) {
+      decals.push({ active: false, x: 0, y: 0, z: 0, yawRad: 0, normalX: 0, normalY: 1, normalZ: 0, side: 1, age: 0, maxAge: 6, size: 0.42, opacity: 0, color: '#334155' });
+    }
+    return { decals: decals, lastX: 0, lastZ: 0, initialized: false, distAcc: 0, nextSide: -1 };
+  }
+  function sampleGroundNormal3D(objs, wx, wz) {
+    var eps = 0.3;
+    var hL = groundHeightAt(objs, wx - eps, wz), hR = groundHeightAt(objs, wx + eps, wz);
+    var hD = groundHeightAt(objs, wx, wz - eps), hU = groundHeightAt(objs, wx, wz + eps);
+    var nx = hL - hR, ny = 2 * eps, nz = hD - hU, len = Math.hypot(nx, ny, nz) || 1;
+    return [nx / len, ny / len, nz / len];
+  }
+  function sampleGroundSurfaceKind3D(objs, wx, wz) {
+    for (var i = 0; i < objs.length; i++) {
+      var o = objs[i];
+      if (!o.visible || o.type !== 'mesh_3d') continue;
+      var m3 = o.source && o.source.mesh3d;
+      if (!m3) continue;
+      var t = o.t3 || { x: 0, y: 0, z: 0, sx: 1, sz: 1 };
+      var nm = (o.name || '') + ' ' + ((o.tags || []).join(' '));
+      if (m3.shape === 'terrain' && m3.terrainData) {
+        var td = m3.terrainData;
+        var sx = Math.max(0.05, Math.abs(t.sx || 1)), sz = Math.max(0.05, Math.abs(t.sz || 1));
+        var lx = (wx - t.x) / sx, lz = (wz - t.z) / sz;
+        var hw = td.width * 0.5, hd = td.depth * 0.5;
+        if (lx >= -hw && lx <= hw && lz >= -hd && lz <= hd) {
+          if (/nieve|snow|glaciar|hielo/i.test(nm)) return 'snow';
+          var u = Math.max(0, Math.min(1, (lx + hw) / td.width)), v = Math.max(0, Math.min(1, (lz + hd) / td.depth));
+          var seg = Math.max(1, td.segments), cx = Math.min(seg, Math.max(0, Math.round(u * seg))), rz = Math.min(seg, Math.max(0, Math.round(v * seg)));
+          var si = (rz * (seg + 1) + cx) * 4;
+          var wg = td.splatWeights[si] !== undefined ? td.splatWeights[si] : 1;
+          var wd = td.splatWeights[si + 1] || 0, wr = td.splatWeights[si + 2] || 0, ws = td.splatWeights[si + 3] || 0;
+          if (ws + wd >= wg && ws + wd >= wr) return 'sand_dirt';
+          if (wr > wg) return 'rock';
+          return 'grass';
+        }
+      }
+      if (m3.shape === 'plane' || m3.shape === 'box') {
+        var phw = Math.max(0.5, Math.abs(t.sx || 1) * 0.5), phd = Math.max(0.5, Math.abs(t.sz || 1) * 0.5);
+        if (Math.abs(wx - t.x) <= phw && Math.abs(wz - t.z) <= phd) {
+          var hx = m3.color || '';
+          if (/nieve|snow|ice|hielo/i.test(nm) || (hx.indexOf('#') === 0 && hx.length >= 7 && parseInt(hx.slice(1, 3), 16) >= 185 && parseInt(hx.slice(3, 5), 16) >= 195 && parseInt(hx.slice(5, 7), 16) >= 205)) return 'snow';
+          if (/arena|sand|tierra|dirt|lodo|mud/i.test(nm)) return 'sand_dirt';
+        }
+      }
+    }
+    return 'other';
+  }
+  function stepFootprintTrail3D(state, input, cfg, dt) {
+    var safeDt = Math.max(0, Math.min(0.1, dt));
+    for (var i = 0; i < state.decals.length; i++) {
+      var d = state.decals[i];
+      if (!d.active) continue;
+      d.age += safeDt;
+      if (d.age >= d.maxAge) { d.active = false; d.opacity = 0; continue; }
+      var life = Math.max(0, 1 - d.age / Math.max(0.1, d.maxAge));
+      d.opacity = Math.min(0.88, life * life * 0.9);
+    }
+    var noSpawn = { spawned: false, spawnX: input.x, spawnY: input.groundY, spawnZ: input.z, side: state.nextSide };
+    if (!cfg || !cfg.enabled) return noSpawn;
+    if (!state.initialized) { state.initialized = true; state.lastX = input.x; state.lastZ = input.z; return noSpawn; }
+    var dx = input.x - state.lastX, dz = input.z - state.lastZ, moved = Math.hypot(dx, dz);
+    state.lastX = input.x; state.lastZ = input.z;
+    var filter = cfg.surfaceFilter || 'all';
+    var okSurf = filter === 'all' || (filter === 'snow' && input.surfaceKind === 'snow') || (filter === 'sand_dirt' && input.surfaceKind === 'sand_dirt');
+    if (!input.isGrounded || !okSurf || moved < 0.002) return noSpawn;
+    state.distAcc += moved;
+    var stride = Math.max(0.22, cfg.strideDistance || 0.9);
+    if (state.distAcc < stride) return noSpawn;
+    state.distAcc -= stride;
+    var slot = state.decals.find(function (x) { return !x.active; });
+    if (!slot) slot = state.decals.reduce(function (oldD, curD) { return curD.age > oldD.age ? curD : oldD; }, state.decals[0]);
+    if (!slot) return noSpawn;
+    var mLen = Math.hypot(input.vx, input.vz);
+    var headRad = mLen > 0.05 ? Math.atan2(input.vx, input.vz) : ((dx * dx + dz * dz > 1e-6) ? Math.atan2(dx, dz) : ((input.yawDeg || 0) * Math.PI) / 180);
+    var side = state.nextSide;
+    state.nextSide = side === -1 ? 1 : -1;
+    var sz = Math.max(0.14, cfg.size || 0.42), lat = side * sz * 0.42;
+    var px = input.x + Math.cos(headRad) * lat, pz = input.z - Math.sin(headRad) * lat, py = input.groundY + 0.025;
+    slot.active = true; slot.x = px; slot.y = py; slot.z = pz; slot.yawRad = headRad;
+    slot.normalX = input.normal[0]; slot.normalY = input.normal[1]; slot.normalZ = input.normal[2];
+    slot.side = side; slot.age = 0; slot.maxAge = Math.max(0.5, cfg.lifetimeSec || 6);
+    slot.size = sz; slot.opacity = 0.85; slot.color = cfg.color || '#334155';
+    return { spawned: true, spawnX: px, spawnY: py, spawnZ: pz, side: side };
+  }
+
+  function createWaterSurfaceMesh(cfg, obstaclePositions, texOpts) {
     var padded = [];
     for (var i = 0; i < 8; i++) {
       padded.push(obstaclePositions[i] ? obstaclePositions[i].clone() : new THREE.Vector3(9999, -999, 9999));
     }
+    var foamT = (texOpts && texOpts.foamTexture) || getProcWaterFoamTex();
+    var normT = (texOpts && texOpts.normalTexture) || getProcWaterNormalTex();
+    if (foamT) { foamT.wrapS = THREE.RepeatWrapping; foamT.wrapT = THREE.RepeatWrapping; }
+    if (normT) { normT.wrapS = THREE.RepeatWrapping; normT.wrapT = THREE.RepeatWrapping; }
     var uniforms = {
       uTime: { value: 0 },
       uFlow: { value: new THREE.Vector2(cfg.flowX !== undefined ? cfg.flowX : 0.6, cfg.flowZ !== undefined ? cfg.flowZ : 0.2) },
@@ -451,7 +659,11 @@ ${buildHtml5RulesRuntimeScript()}
       uPlayerPos: { value: new THREE.Vector3(9999, -999, 9999) },
       uSplashTime: { value: -10 },
       uObstacles: { value: padded },
-      uObstacleCount: { value: Math.min(8, obstaclePositions.length) }
+      uObstacleCount: { value: Math.min(8, obstaclePositions.length) },
+      uFoamTex: { value: foamT },
+      uNormalTex: { value: normT },
+      uHasFoamTex: { value: foamT ? 1.0 : 0.0 },
+      uHasNormalTex: { value: normT ? 1.0 : 0.0 }
     };
     var geo = new THREE.PlaneGeometry(Math.max(4, cfg.width || 24), Math.max(4, cfg.depth || 24), 40, 40);
     geo.rotateX(-Math.PI / 2);
@@ -476,99 +688,46 @@ ${buildHtml5RulesRuntimeScript()}
       fragmentShader: [
         'uniform float uTime; uniform vec2 uFlow; uniform vec3 uShallow; uniform vec3 uDeep; uniform float uFoam;',
         'uniform vec3 uPlayerPos; uniform float uSplashTime; uniform vec3 uObstacles[8]; uniform int uObstacleCount;',
+        'uniform sampler2D uFoamTex; uniform sampler2D uNormalTex; uniform float uHasFoamTex; uniform float uHasNormalTex;',
         'varying vec3 vWorldPos; varying float vWaveH;',
         'void main() {',
-        '  vec2 uv = vWorldPos.xz * 0.35 - uFlow * (uTime * 0.28);',
-        '  float shimmer = sin(uv.x * 4.5 + uTime * 1.7) * cos(uv.y * 4.5 - uTime * 1.4);',
-        '  float crest = smoothstep(0.04, 0.22, vWaveH + shimmer * 0.05);',
-        '  vec3 base = mix(uDeep, uShallow, 0.42 + crest * 0.45);',
-        '  float foam = crest * 0.35 * uFoam;',
+        '  vec2 uvA = vWorldPos.xz * 0.28 - uFlow * (uTime * 0.26);',
+        '  vec2 uvB = vWorldPos.xz * 0.17 + vec2(uFlow.y, -uFlow.x) * (uTime * 0.18);',
+        '  float normalShimmer = 0.0; float specHighlight = 0.0;',
+        '  if (uHasNormalTex > 0.5) {',
+        '    vec3 n1 = texture2D(uNormalTex, uvA).xyz * 2.0 - 1.0;',
+        '    vec3 n2 = texture2D(uNormalTex, uvB).xyz * 2.0 - 1.0;',
+        '    vec3 n = normalize(vec3(n1.x + n2.x, 2.2, n1.y + n2.y));',
+        '    vec3 halfV = normalize(normalize(vec3(0.45, 0.82, 0.35)) + normalize(cameraPosition - vWorldPos));',
+        '    specHighlight = pow(max(0.0, dot(n, halfV)), 28.0) * 0.42;',
+        '    normalShimmer = (n.x + n.z) * 0.16;',
+        '  } else { normalShimmer = sin(uvA.x * 4.5 + uTime * 1.7) * cos(uvA.y * 4.5 - uTime * 1.4) * 0.06; }',
+        '  float crest = smoothstep(0.03, 0.22, vWaveH + normalShimmer);',
+        '  vec3 base = mix(uDeep, uShallow, 0.42 + crest * 0.45) + vec3(0.95, 0.98, 1.0) * specHighlight;',
+        '  float foamMask = 1.0;',
+        '  if (uHasFoamTex > 0.5) { foamMask = clamp(0.42 + max(texture2D(uFoamTex, uvA * 1.35).a, texture2D(uFoamTex, uvB * 1.65).a) * 0.95, 0.25, 1.35); }',
+        '  float foam = crest * 0.38 * uFoam * foamMask;',
         '  for (int i = 0; i < 8; i++) {',
         '    if (i >= uObstacleCount) break;',
         '    float d = distance(vWorldPos.xz, uObstacles[i].xz);',
         '    float ring = 1.0 - smoothstep(0.55, 1.85, d);',
-        '    foam += ring * (0.5 + 0.5 * sin(d * 8.0 - uTime * 4.2)) * 0.75 * uFoam;',
+        '    foam += ring * (0.5 + 0.5 * sin(d * 8.0 - uTime * 4.2)) * 0.75 * uFoam * foamMask;',
         '  }',
         '  float dp = distance(vWorldPos.xz, uPlayerPos.xz);',
         '  if (dp < 3.6) {',
         '    float age = max(0.0, uTime - uSplashTime);',
         '    float pulse = (1.0 - smoothstep(0.0, 3.2, dp)) * (0.45 + 0.55 * sin(dp * 6.0 - uTime * 7.0));',
-        '    foam += pulse * (age < 1.5 ? 0.9 : 0.35) * uFoam;',
+        '    foam += pulse * (age < 1.5 ? 0.9 : 0.35) * uFoam * foamMask;',
         '  }',
-        '  vec3 finalCol = mix(base, vec3(0.92, 0.98, 1.0), clamp(foam, 0.0, 0.85));',
-        '  gl_FragColor = vec4(finalCol, 0.80);',
+        '  vec3 finalCol = mix(base, vec3(0.94, 0.99, 1.0), clamp(foam, 0.0, 0.9));',
+        '  gl_FragColor = vec4(finalCol, clamp(0.76 + foam * 0.16, 0.74, 0.94));',
         '}'
       ].join('\\n')
     });
     return { mesh: new THREE.Mesh(geo, mat), uniforms: uniforms };
   }
 
-  function createWindFoliageInstancedMesh(cfg) {
-    var instances = cfg.instances || [];
-    var count = Math.max(1, instances.length);
-    var uniforms = {
-      uTime: { value: 0 },
-      uWindStrength: { value: cfg.windStrength !== undefined ? cfg.windStrength : 0.38 },
-      uWindSpeed: { value: cfg.windSpeed !== undefined ? cfg.windSpeed : 2.4 },
-      uPlayerPos: { value: new THREE.Vector3(9999, -999, 9999) },
-      uInteractionRadius: { value: cfg.interactionRadius !== undefined ? cfg.interactionRadius : 1.8 }
-    };
-    var geom;
-    if (cfg.kind === 'bush') { geom = new THREE.DodecahedronGeometry(0.45, 0); geom.translate(0, 0.35, 0); }
-    else if (cfg.kind === 'flower') { geom = new THREE.ConeGeometry(0.18, 0.65, 5); geom.translate(0, 0.32, 0); }
-    else { geom = new THREE.ConeGeometry(0.14, 0.85, 4); geom.translate(0, 0.425, 0); }
-
-    var mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(cfg.colorTip || '#4ade80'), roughness: 0.78, metalness: 0.05 });
-    mat.onBeforeCompile = function (shader) {
-      shader.uniforms.uTime = uniforms.uTime;
-      shader.uniforms.uWindStrength = uniforms.uWindStrength;
-      shader.uniforms.uWindSpeed = uniforms.uWindSpeed;
-      shader.uniforms.uPlayerPos = uniforms.uPlayerPos;
-      shader.uniforms.uInteractionRadius = uniforms.uInteractionRadius;
-      shader.vertexShader = 'uniform float uTime; uniform float uWindStrength; uniform float uWindSpeed; uniform vec3 uPlayerPos; uniform float uInteractionRadius;\\n' +
-        shader.vertexShader.replace('#include <begin_vertex>', [
-          '#include <begin_vertex>',
-          'float hMask = clamp(position.y * 1.15, 0.0, 1.0);',
-          'vec4 instOrigin = vec4(0.0, 0.0, 0.0, 1.0);',
-          '#ifdef USE_INSTANCING',
-          '  instOrigin = instanceMatrix * instOrigin;',
-          '#endif',
-          'vec4 worldOrigin = modelMatrix * instOrigin;',
-          'float sway = sin(uTime * uWindSpeed + worldOrigin.x * 0.85 + worldOrigin.z * 0.65) * uWindStrength * hMask;',
-          'transformed.x += sway; transformed.z += sway * 0.45;',
-          'vec2 away = worldOrigin.xz - uPlayerPos.xz;',
-          'float distP = length(away);',
-          'if (distP < uInteractionRadius && distP > 0.001) {',
-          '  float push = (1.0 - distP / uInteractionRadius) * 0.72 * hMask;',
-          '  vec2 dirP = away / distP;',
-          '  transformed.x += dirP.x * push; transformed.z += dirP.y * push; transformed.y -= push * 0.35;',
-          '}'
-        ].join('\\n'));
-    };
-
-    var inst = new THREE.InstancedMesh(geom, mat, count);
-    var dummy = new THREE.Object3D();
-    var baseCol = new THREE.Color(cfg.colorBase || '#15803d');
-    var tipCol = new THREE.Color(cfg.colorTip || '#4ade80');
-    if (instances.length === 0) {
-      dummy.position.set(0, -999, 0); dummy.scale.set(0.001, 0.001, 0.001); dummy.updateMatrix();
-      inst.setMatrixAt(0, dummy.matrix);
-    } else {
-      for (var i = 0; i < instances.length; i++) {
-        var it = instances[i];
-        dummy.position.set(it.x, it.y, it.z);
-        dummy.rotation.set(0, it.rotY || 0, 0);
-        dummy.scale.setScalar(Math.max(0.25, it.scale || 1));
-        dummy.updateMatrix();
-        inst.setMatrixAt(i, dummy.matrix);
-        inst.setColorAt(i, baseCol.clone().lerp(tipCol, 0.4 + ((i % 5) / 4) * 0.6));
-      }
-    }
-    inst.instanceMatrix.needsUpdate = true;
-    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-    inst.computeBoundingSphere();
-    return { mesh: inst, uniforms: uniforms };
-  }
+${buildHtml5VegetationRuntimeScript()}
 
   // ---- Trimesh Exacto (Arches, Túneles, CSG, GLB) ----
   function extractTrimeshFromGeom(geom, mat4) {
@@ -841,20 +1000,65 @@ ${buildHtml5RulesRuntimeScript()}
     };
   }
 
-  // ---- Verlet Soft-Body & Vehículo 4 Ruedas ----
+  // ---- Verlet Soft-Body (Rope/Chain/Bridge/Cloth/Gel/Sand) & Vehículo 4 Ruedas ----
   function createSoftBodySimulation(cfg, ox, oy, oz) {
     var segs = Math.max(3, Math.min(28, Math.round(cfg.segments || 8)));
-    var totalLen = Math.max(1, cfg.length || 6);
+    var totalLen = Math.max(0.8, cfg.length || 6);
     var damping = Math.max(0.85, Math.min(0.999, cfg.damping || 0.97));
     var gravity = cfg.gravity !== undefined ? cfg.gravity : -18;
     var stiffness = Math.max(0.1, Math.min(1, cfg.stiffness || 0.9));
-    var nodes = [], constraints = [];
-    if (cfg.kind === 'gel') {
+    var cols = Math.max(4, Math.min(24, Math.round(cfg.cols !== undefined ? cfg.cols : Math.max(6, segs))));
+    var rows = Math.max(3, Math.min(20, Math.round(cfg.rows !== undefined ? cfg.rows : Math.max(5, Math.round(segs * 0.8)))));
+    var windStrength = Number(cfg.windStrength !== undefined ? cfg.windStrength : 8);
+    var windDirDeg = Number(cfg.windDirDeg !== undefined ? cfg.windDirDeg : 25);
+    var useDynamicSkeleton = Boolean(cfg.useDynamicSkeleton);
+    var nodes = [], constraints = [], clothIndices = [], restOffsets = [];
+    if (cfg.kind === 'cloth') {
+      var cWidth = totalLen;
+      var cHeight = Math.max(0.8, cWidth * ((rows - 1) / Math.max(1, cols - 1)) * 0.88);
+      var stepX = cWidth / Math.max(1, cols - 1);
+      var stepY = cHeight / Math.max(1, rows - 1);
+      var pinTop = cfg.anchorStart !== false;
+      var pinEnd = Boolean(cfg.anchorEnd);
+      for (var cr = 0; cr < rows; cr++) {
+        for (var cc = 0; cc < cols; cc++) {
+          var cdx = -cWidth * 0.5 + cc * stepX, cdy = -cr * stepY, cdz = 0;
+          var cwx = ox + cdx, cwy = oy + cdy, cwz = oz + cdz;
+          var cpin = false;
+          if (pinTop && !pinEnd) cpin = cr === 0;
+          else if (!pinTop && pinEnd) cpin = cc === 0;
+          else if (pinTop && pinEnd) cpin = (cr === 0 || cr === rows - 1) && (cc === 0 || cc === cols - 1);
+          nodes.push({ x: cwx, y: cwy, z: cwz, oldX: cwx, oldY: cwy, oldZ: cwz, pinned: cpin });
+          restOffsets.push({ dx: cdx, dy: cdy, dz: cdz });
+        }
+      }
+      function addSpring(a, b, stiff) {
+        var na = nodes[a], nb = nodes[b];
+        var d = Math.hypot(nb.x - na.x, nb.y - na.y, nb.z - na.z);
+        constraints.push({ a: a, b: b, restLen: Math.max(0.01, d), stiffness: stiff });
+      }
+      for (var r2 = 0; r2 < rows; r2++) {
+        for (var c2 = 0; c2 < cols; c2++) {
+          var idx0 = r2 * cols + c2;
+          if (c2 + 1 < cols) addSpring(idx0, r2 * cols + c2 + 1, stiffness);
+          if (r2 + 1 < rows) addSpring(idx0, (r2 + 1) * cols + c2, stiffness);
+          if (r2 + 1 < rows && c2 + 1 < cols) {
+            var idxR = r2 * cols + c2 + 1, idxD = (r2 + 1) * cols + c2, idxDR = (r2 + 1) * cols + c2 + 1;
+            addSpring(idx0, idxDR, Math.max(0.2, stiffness * 0.85));
+            addSpring(idxR, idxD, Math.max(0.2, stiffness * 0.85));
+            clothIndices.push(idx0, idxD, idxR, idxR, idxD, idxDR);
+          }
+          if (c2 + 2 < cols) addSpring(idx0, r2 * cols + c2 + 2, Math.max(0.12, stiffness * 0.45));
+          if (r2 + 2 < rows) addSpring(idx0, (r2 + 2) * cols + c2, Math.max(0.12, stiffness * 0.45));
+        }
+      }
+    } else if (cfg.kind === 'gel') {
       var half = Math.max(0.35, totalLen * 0.25);
       var coords = [[-half,-half,-half],[half,-half,-half],[-half,half,-half],[half,half,-half],[-half,-half,half],[half,-half,half],[-half,half,half],[half,half,half]];
       for (var i = 0; i < coords.length; i++) {
         var wx = ox + coords[i][0], wy = oy + coords[i][1], wz = oz + coords[i][2];
         nodes.push({ x: wx, y: wy, z: wz, oldX: wx, oldY: wy, oldZ: wz, pinned: false });
+        restOffsets.push({ dx: coords[i][0], dy: coords[i][1], dz: coords[i][2] });
       }
       for (var i2 = 0; i2 < nodes.length; i2++) {
         for (var j2 = i2 + 1; j2 < nodes.length; j2++) {
@@ -864,32 +1068,78 @@ ${buildHtml5RulesRuntimeScript()}
     } else if (cfg.kind === 'sand') {
       var count = Math.max(8, Math.min(48, Math.round(cfg.particleCount || 20)));
       for (var s = 0; s < count; s++) {
-        var sx = ox + ((s % 5) - 2) * 0.26, sy = oy + Math.floor(s / 5) * 0.28, sz = oz + (((s * 7) % 5) - 2) * 0.26;
-        nodes.push({ x: sx, y: sy, z: sz, oldX: sx, oldY: sy, oldZ: sz, pinned: false });
+        var sdx = ((s % 5) - 2) * 0.26, sdy = Math.floor(s / 5) * 0.28, sdz = (((s * 7) % 5) - 2) * 0.26;
+        nodes.push({ x: ox + sdx, y: oy + sdy, z: oz + sdz, oldX: ox + sdx, oldY: oy + sdy, oldZ: oz + sdz, pinned: false });
+        restOffsets.push({ dx: sdx, dy: sdy, dz: sdz });
       }
     } else {
       var step = totalLen / segs, isH = cfg.kind === 'bridge';
       for (var k = 0; k <= segs; k++) {
-        var kx = isH ? ox - totalLen * 0.5 + k * step : ox;
-        var ky = isH ? oy : oy - k * step;
+        var kdx = isH ? -totalLen * 0.5 + k * step : 0, kdy = isH ? 0 : -k * step;
+        var kx = ox + kdx, ky = oy + kdy;
         var pin = (k === 0 && cfg.anchorStart !== false) || (k === segs && Boolean(cfg.anchorEnd || cfg.kind === 'bridge'));
         nodes.push({ x: kx, y: ky, z: oz, oldX: kx, oldY: ky, oldZ: oz, pinned: pin });
+        restOffsets.push({ dx: kdx, dy: kdy, dz: 0 });
       }
       for (var c = 0; c < segs; c++) constraints.push({ a: c, b: c + 1, restLen: step, stiffness: stiffness });
     }
-    return { kind: cfg.kind, nodes: nodes, constraints: constraints, radius: Math.max(0.08, cfg.radius || (cfg.kind === 'sand' ? 0.14 : 0.18)), damping: damping, gravity: gravity, color: cfg.color || (cfg.kind === 'sand' ? '#eab308' : cfg.kind === 'gel' ? '#4ade80' : '#d97706') };
+    return {
+      kind: cfg.kind, nodes: nodes, constraints: constraints,
+      radius: Math.max(0.06, cfg.radius || (cfg.kind === 'sand' ? 0.14 : cfg.kind === 'cloth' ? 0.08 : 0.18)),
+      damping: damping, gravity: gravity,
+      color: cfg.color || (cfg.kind === 'sand' ? '#eab308' : cfg.kind === 'gel' ? '#4ade80' : cfg.kind === 'cloth' ? '#e11d48' : '#d97706'),
+      cols: cols, rows: rows, windStrength: windStrength, windDirDeg: windDirDeg,
+      useDynamicSkeleton: useDynamicSkeleton, time: 0,
+      originX: ox, originY: oy, originZ: oz, clothIndices: clothIndices, restOffsets: restOffsets
+    };
+  }
+
+  function syncSoftBodyPinnedOrigin(sim, ox, oy, oz, yawDeg) {
+    if (Math.abs(ox - sim.originX) < 1e-4 && Math.abs(oy - sim.originY) < 1e-4 && Math.abs(oz - sim.originZ) < 1e-4) return;
+    sim.originX = ox; sim.originY = oy; sim.originZ = oz;
+    var yr = ((yawDeg || 0) * Math.PI) / 180, cy = Math.cos(yr), sy = Math.sin(yr);
+    for (var i = 0; i < sim.nodes.length; i++) {
+      var n = sim.nodes[i], ro = sim.restOffsets[i];
+      if (!n.pinned || !ro) continue;
+      var wx = ox + ro.dx * cy + ro.dz * sy, wy = oy + ro.dy, wz = oz - ro.dx * sy + ro.dz * cy;
+      n.x = wx; n.y = wy; n.z = wz; n.oldX = wx; n.oldY = wy; n.oldZ = wz;
+    }
   }
 
   function stepSoftBody(sim, dt, sampleFloorY, actorPush) {
     var sdt = Math.min(0.033, Math.max(0.001, dt)), dt2 = sdt * sdt;
+    sim.time = (sim.time || 0) + sdt;
+    var isCloth = sim.kind === 'cloth';
+    var windStr = isCloth ? Math.max(0, sim.windStrength || 0) : 0;
+    var windRad = ((sim.windDirDeg || 0) * Math.PI) / 180;
+    var windX = Math.cos(windRad), windZ = Math.sin(windRad), perpX = -windZ, perpZ = windX;
     for (var i = 0; i < sim.nodes.length; i++) {
       var n = sim.nodes[i];
       if (n.pinned) continue;
       var vx = (n.x - n.oldX) * sim.damping, vy = (n.y - n.oldY) * sim.damping, vz = (n.z - n.oldZ) * sim.damping;
       n.oldX = n.x; n.oldY = n.y; n.oldZ = n.z;
-      n.x += vx; n.y += vy + sim.gravity * dt2; n.z += vz;
+      var axW = 0, ayW = 0, azW = 0;
+      if (isCloth && windStr > 0.005) {
+        var r = Math.floor(i / Math.max(1, sim.cols)), col = i % Math.max(1, sim.cols);
+        var nL = sim.nodes[r * sim.cols + Math.max(0, col - 1)];
+        var nR = sim.nodes[r * sim.cols + Math.min(sim.cols - 1, col + 1)];
+        var nU = sim.nodes[Math.max(0, r - 1) * sim.cols + col];
+        var nD = sim.nodes[Math.min(sim.rows - 1, r + 1) * sim.cols + col];
+        var tx = nR.x - nL.x, ty = nR.y - nL.y, tz = nR.z - nL.z;
+        var bx = nD.x - nU.x, by = nD.y - nU.y, bz = nD.z - nU.z;
+        var nx = ty * bz - tz * by, ny = tz * bx - tx * bz, nz = tx * by - ty * bx;
+        var nLen = Math.hypot(nx, ny, nz) || 1; nx /= nLen; ny /= nLen; nz /= nLen;
+        var aeroDot = Math.abs(nx * windX + nz * windZ);
+        var gust = 1 + 0.52 * Math.sin(sim.time * 4.2 + n.x * 0.85 + n.z * 0.65) + 0.24 * Math.cos(sim.time * 8.1 + n.y * 1.4);
+        var flut = Math.sin(sim.time * 9.5 + col * 0.9 + r * 0.6) * 0.28;
+        var mag = windStr * (0.42 + aeroDot * 0.85) * gust;
+        axW = windX * mag + perpX * windStr * flut;
+        ayW = Math.max(0, ny * windStr * 0.3) + 0.14 * mag;
+        azW = windZ * mag + perpZ * windStr * flut;
+      }
+      n.x += vx + axW * dt2; n.y += vy + (sim.gravity + ayW) * dt2; n.z += vz + azW * dt2;
     }
-    var iters = sim.kind === 'sand' ? 2 : 5;
+    var iters = sim.kind === 'sand' ? 2 : isCloth ? 6 : 5;
     for (var it = 0; it < iters; it++) {
       for (var ci = 0; ci < sim.constraints.length; ci++) {
         var c = sim.constraints[ci], a = sim.nodes[c.a], b = sim.nodes[c.b];
@@ -2093,6 +2343,10 @@ ${buildHtml5RulesRuntimeScript()}
     var waterBindings = new Map();
     var ripplePool3D = [];
     var wakeTrails3D = new Map();
+    var footprintSystems3D = new Map();
+    var footprintUnitGeo3D = new THREE.PlaneGeometry(1, 1);
+    footprintUnitGeo3D.rotateX(-Math.PI / 2);
+    var fpUp3D = new THREE.Vector3(0, 1, 0), fpNorm3D = new THREE.Vector3(), fpSlopeQ3D = new THREE.Quaternion(), fpYawQ3D = new THREE.Quaternion();
     var foliageBindings = new Map();
     var softBodyMeshes = new Map();
     var vehicleWheelMeshes = new Map();
@@ -2209,7 +2463,12 @@ ${buildHtml5RulesRuntimeScript()}
       if (m.emissiveAssetId) ids.push(m.emissiveAssetId);
       if (m.aoAssetId) ids.push(m.aoAssetId);
       if (src.optimization && src.optimization.lodAssetId) ids.push(src.optimization.lodAssetId);
+      if (m.foliageConfig && m.foliageConfig.assetId) ids.push(m.foliageConfig.assetId);
+      if (m.foliageConfig && m.foliageConfig.leaves && m.foliageConfig.leaves.assetId) ids.push(m.foliageConfig.leaves.assetId);
+      if (m.foliageConfig && m.foliageConfig.trunk && m.foliageConfig.trunk.assetId) ids.push(m.foliageConfig.trunk.assetId);
       if (m.foliageConfig && m.foliageConfig.modelAssetId) ids.push(m.foliageConfig.modelAssetId);
+      if (src.softBody && src.softBody.textureAssetId) ids.push(src.softBody.textureAssetId);
+      if (src.softBody && src.softBody.modelAssetId) ids.push(src.softBody.modelAssetId);
       return Array.from(new Set(ids));
     }
 
@@ -3480,13 +3739,19 @@ ${buildHtml5RulesRuntimeScript()}
       mixerMap.clear();
       waterBindings.clear();
       wakeTrails3D.clear();
+      footprintSystems3D.forEach(function (fpS) {
+        fpS.meshes.forEach(function (m) { worldGroup.remove(m); });
+      });
+      footprintSystems3D.clear();
       ripplePool3D = [];
+      var procRipT3D = getProcWaterRippleTex();
       for (var riP = 0; riP < 24; riP++) {
-        var rGeo = new THREE.RingGeometry(0.42, 0.54, 24);
+        var rGeo = new THREE.PlaneGeometry(1.5, 1.5);
         rGeo.rotateX(-Math.PI / 2);
-        var rMat = new THREE.MeshBasicMaterial({ color: '#e0f2fe', transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide });
+        var rMat = new THREE.MeshBasicMaterial({ color: '#e0f2fe', map: procRipT3D, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide });
         var rMesh = new THREE.Mesh(rGeo, rMat);
         rMesh.visible = false;
+        rMesh.frustumCulled = false;
         worldGroup.add(rMesh);
         ripplePool3D.push({ active: false, x: 0, y: 0, z: 0, age: 0, maxAge: 1.15, scale: 0.1, maxScale: 3.0, opacity: 0.85, mesh: rMesh });
       }
@@ -3592,7 +3857,14 @@ ${buildHtml5RulesRuntimeScript()}
         } else if (src.type === 'mesh_3d') {
           var m3 = src.mesh3d || { shape: 'box', color: '#3b82f6', metalness: 0.2, roughness: 0.65, castShadow: true, receiveShadow: true };
           if (m3.shape === 'water' && m3.waterConfig) {
-            var wb = createWaterSurfaceMesh(m3.waterConfig, obsPts);
+            var wc3d = m3.waterConfig;
+            var wFoamT = wc3d.foamTextureAssetId && (assetMap.has(wc3d.foamTextureAssetId) || OFFLINE_ASSETS[wc3d.foamTextureAssetId])
+              ? loadTexture3D(wc3d.foamTextureAssetId, function (t) { if (THREE.SRGBColorSpace) t.colorSpace = THREE.SRGBColorSpace; })
+              : null;
+            var wNormT = wc3d.normalTextureAssetId && (assetMap.has(wc3d.normalTextureAssetId) || OFFLINE_ASSETS[wc3d.normalTextureAssetId])
+              ? loadTexture3D(wc3d.normalTextureAssetId)
+              : null;
+            var wb = createWaterSurfaceMesh(wc3d, obsPts, { foamTexture: wFoamT, normalTexture: wNormT });
             wb.mesh.position.set(t3.x, t3.y, t3.z);
             attachNode3D(src, wb.mesh);
             meshBindings.set(src.id, wb.mesh);
@@ -3600,7 +3872,23 @@ ${buildHtml5RulesRuntimeScript()}
           } else if (m3.shape === 'grass_field' && m3.foliageConfig) {
             var fCfg = m3.foliageConfig;
             var folHolder = new THREE.Group();
-            var fb = createWindFoliageInstancedMesh(fCfg);
+            var leafAid = (fCfg.leaves && fCfg.leaves.assetId) || fCfg.assetId;
+            var barkAid = fCfg.trunk && fCfg.trunk.assetId;
+            var leafTex3d = leafAid && (assetMap.has(leafAid) || OFFLINE_ASSETS[leafAid])
+              ? loadTexture3D(leafAid, function (t) { if (THREE.SRGBColorSpace) t.colorSpace = THREE.SRGBColorSpace; })
+              : null;
+            var barkTex3d = barkAid && (assetMap.has(barkAid) || OFFLINE_ASSETS[barkAid])
+              ? loadTexture3D(barkAid, function (t) { if (THREE.SRGBColorSpace) t.colorSpace = THREE.SRGBColorSpace; })
+              : null;
+            var refObjsInit = activeSim ? activeSim.objects : [];
+            var fb = createWindFoliageInstancedMesh(fCfg, {
+              leafTexture: leafTex3d,
+              barkTexture: barkTex3d,
+              castShadow: m3.castShadow !== false && !software,
+              receiveShadow: m3.receiveShadow !== false && !software,
+              groundHeightFn: function (wx, wz) { return groundHeightAt(refObjsInit, wx, wz); }
+            });
+            fb.update(0, 0, camera.position, null);
             folHolder.add(fb.mesh);
             attachNode3D(src, folHolder);
             meshBindings.set(src.id, folHolder);
@@ -3970,17 +4258,54 @@ ${buildHtml5RulesRuntimeScript()}
           if (src.softBody && src.softBody.enabled) {
             var sbSim = createSoftBodySimulation(src.softBody, t3.x, t3.y, t3.z);
             sbSims.set(src.id, sbSim);
-            var sbGroup = new THREE.Group();
-            var nodeGeo = new THREE.SphereGeometry(sbSim.radius, 8, 6);
-            var nodeMat = new THREE.MeshStandardMaterial({ color: sbSim.color, roughness: 0.65 });
-            var nMeshes = sbSim.nodes.map(function (nd) {
-              var nm = new THREE.Mesh(nodeGeo, nodeMat);
-              nm.position.set(nd.x, nd.y, nd.z);
-              sbGroup.add(nm);
-              return nm;
-            });
-            worldGroup.add(sbGroup);
-            softBodyMeshes.set(src.id, nMeshes);
+            if (sbSim.kind === 'cloth') {
+              var cPosArr = new Float32Array(sbSim.nodes.length * 3);
+              var cUvArr = new Float32Array(sbSim.nodes.length * 2);
+              for (var r3 = 0; r3 < sbSim.rows; r3++) {
+                for (var c3 = 0; c3 < sbSim.cols; c3++) {
+                  var nIdx3 = r3 * sbSim.cols + c3;
+                  var nd3 = sbSim.nodes[nIdx3];
+                  if (!nd3) continue;
+                  cPosArr[nIdx3 * 3] = nd3.x; cPosArr[nIdx3 * 3 + 1] = nd3.y; cPosArr[nIdx3 * 3 + 2] = nd3.z;
+                  cUvArr[nIdx3 * 2] = c3 / Math.max(1, sbSim.cols - 1);
+                  cUvArr[nIdx3 * 2 + 1] = 1 - r3 / Math.max(1, sbSim.rows - 1);
+                }
+              }
+              var cGeom = new THREE.BufferGeometry();
+              cGeom.setAttribute('position', new THREE.BufferAttribute(cPosArr, 3));
+              cGeom.setAttribute('uv', new THREE.BufferAttribute(cUvArr, 2));
+              if (sbSim.clothIndices.length >= 3) cGeom.setIndex(sbSim.clothIndices);
+              cGeom.computeVertexNormals();
+              var cTex = src.softBody.textureAssetId ? loadTexture3D(src.softBody.textureAssetId, function (tx) { if (THREE.SRGBColorSpace) tx.colorSpace = THREE.SRGBColorSpace; tx.needsUpdate = true; }) : null;
+              var cMat = new THREE.MeshStandardMaterial({ color: cTex ? '#ffffff' : sbSim.color, map: cTex || null, roughness: 0.72, metalness: 0.04, side: THREE.DoubleSide });
+              var cMesh = new THREE.Mesh(cGeom, cMat);
+              cMesh.castShadow = true; cMesh.receiveShadow = true; cMesh.frustumCulled = false;
+              var cBones = [];
+              if (sbSim.useDynamicSkeleton) {
+                var rBone = new THREE.Bone(), prevB = rBone, mCol = Math.floor(sbSim.cols * 0.5);
+                for (var br = 0; br < sbSim.rows; br++) {
+                  var bBone = new THREE.Bone();
+                  var bn = sbSim.nodes[br * sbSim.cols + mCol];
+                  if (br === 0) bBone.position.set(bn.x, bn.y, bn.z);
+                  else { var bPrev = sbSim.nodes[(br - 1) * sbSim.cols + mCol]; bBone.position.set(bn.x - bPrev.x, bn.y - bPrev.y, bn.z - bPrev.z); }
+                  prevB.add(bBone); cBones.push(bBone); prevB = bBone;
+                }
+              }
+              worldGroup.add(cMesh);
+              softBodyMeshes.set(src.id, { isCloth: true, mesh: cMesh, geom: cGeom, bones: cBones, ownerNode: meshBindings.get(src.id) || null });
+            } else {
+              var sbGroup = new THREE.Group();
+              var nodeGeo = new THREE.SphereGeometry(sbSim.radius, 8, 6);
+              var nodeMat = new THREE.MeshStandardMaterial({ color: sbSim.color, roughness: 0.65 });
+              var nMeshes = sbSim.nodes.map(function (nd) {
+                var nm = new THREE.Mesh(nodeGeo, nodeMat);
+                nm.position.set(nd.x, nd.y, nd.z);
+                sbGroup.add(nm);
+                return nm;
+              });
+              worldGroup.add(sbGroup);
+              softBodyMeshes.set(src.id, nMeshes);
+            }
           }
         } else if (src.type === 'light_3d' && src.light3d) {
           var l3 = src.light3d;
@@ -4025,6 +4350,34 @@ ${buildHtml5RulesRuntimeScript()}
             vehicleWheelMeshes.set(src.id, wMeshes);
           }
         }
+        if (src.footprintTrail && src.footprintTrail.enabled) {
+          var fpCfg3 = src.footprintTrail;
+          var maxDec3 = Math.max(4, Math.min(200, Math.round(fpCfg3.maxDecals || 48)));
+          var fpState3 = createFootprintTrailState3D(maxDec3);
+          var fpTex3 = (fpCfg3.textureAssetId && (assetMap.has(fpCfg3.textureAssetId) || OFFLINE_ASSETS[fpCfg3.textureAssetId]))
+            ? loadTexture3D(fpCfg3.textureAssetId, function (t) { if (THREE.SRGBColorSpace) t.colorSpace = THREE.SRGBColorSpace; })
+            : getProcFootprintTex3D();
+          var fpMeshes3 = [];
+          for (var fpi = 0; fpi < maxDec3; fpi++) {
+            var fpMat3 = new THREE.MeshBasicMaterial({
+              color: fpCfg3.color || '#334155',
+              map: fpTex3,
+              transparent: true,
+              opacity: 0,
+              depthWrite: false,
+              polygonOffset: true,
+              polygonOffsetFactor: -2,
+              polygonOffsetUnits: -2,
+              side: THREE.DoubleSide
+            });
+            var fpM3 = new THREE.Mesh(footprintUnitGeo3D, fpMat3);
+            fpM3.visible = false; fpM3.frustumCulled = false;
+            worldGroup.add(fpM3);
+            fpMeshes3.push(fpM3);
+          }
+          footprintSystems3D.set(src.id, { state: fpState3, meshes: fpMeshes3 });
+        }
+
         return st;
       }
 
@@ -5899,6 +6252,14 @@ ${buildHtml5RulesRuntimeScript()}
           return isWorldVisible3D(o, objMapById3d) && !dynamicIdSet.has(o.id) && !isDescendantOfDynamic3d(o) && !(activeSim.mountedActorId === o.id && activeSim.mountedVehicleId) && o.type === 'mesh_3d' && (!o.source.mesh3d || o.source.mesh3d.shape !== 'grass_field') && (!o.source.physics3d || o.source.physics3d.enabled !== false) && (!o.source.physics3d || o.source.physics3d.bodyType !== 'dynamic');
         });
 
+        var treeTrunkColliders3D = [];
+        for (var tfi = 0; tfi < objs.length; tfi++) {
+          var tfObj = objs[tfi];
+          if (!isWorldVisible3D(tfObj, objMapById3d) || tfObj.type !== 'mesh_3d' || !tfObj.source.mesh3d || tfObj.source.mesh3d.shape !== 'grass_field' || !tfObj.source.mesh3d.foliageConfig) continue;
+          var tfTrunks = extractTreeTrunkColliders(tfObj.source.mesh3d.foliageConfig, getWorldT3(tfObj, objs));
+          for (var ttk = 0; ttk < tfTrunks.length; ttk++) treeTrunkColliders3D.push(tfTrunks[ttk]);
+        }
+
         var aiObsBoxes3D = staticSolids.filter(function (s) {
           var shp = s.source.mesh3d && s.source.mesh3d.shape;
           return shp !== 'plane' && shp !== 'terrain' && shp !== 'water' && (!s.source.physics3d || !s.source.physics3d.isTrigger);
@@ -6697,6 +7058,22 @@ ${buildHtml5RulesRuntimeScript()}
                     }
                   }
                 }
+                for (var tvi = 0; tvi < treeTrunkColliders3D.length; tvi++) {
+                  var tcV = treeTrunkColliders3D[tvi];
+                  if (vState.y + colHy <= tcV.cy - tcV.halfHeight || vState.y - colHy >= tcV.cy + tcV.halfHeight) continue;
+                  var dxTV = vState.x - tcV.cx, dzTV = vState.z - tcV.cz, dXZV = Math.hypot(dxTV, dzTV);
+                  var minRV = tcV.radius + colRx;
+                  if (dXZV < minRV) {
+                    var nxTV = dXZV > 1e-4 ? dxTV / dXZV : 1, nzTV = dXZV > 1e-4 ? dzTV / dXZV : 0;
+                    var pushTV = minRV - dXZV;
+                    vState.x += nxTV * pushTV; vState.z += nzTV * pushTV;
+                    var vnTV = vState.vx * nxTV + vState.vz * nzTV;
+                    if (vnTV < 0) {
+                      vState.vx -= vnTV * nxTV * 1.15; vState.vz -= vnTV * nzTV * 1.15;
+                      vState.speedForward = vState.vx * Math.sin(vState.yawRad) + vState.vz * Math.cos(vState.yawRad);
+                    }
+                  }
+                }
               }
               b.t3.x = vState.x; b.t3.y = vState.y; b.t3.z = vState.z;
               b.t3.ry = vState.yawRad / DEG2RAD; b.t3.rx = vState.pitchRad / DEG2RAD; b.t3.rz = vState.rollRad / DEG2RAD;
@@ -6827,6 +7204,25 @@ ${buildHtml5RulesRuntimeScript()}
                   curCollisions.add([b.id, s.id].sort().join('|'));
                 }
               });
+              for (var tbi = 0; tbi < treeTrunkColliders3D.length; tbi++) {
+                var tcB = treeTrunkColliders3D[tbi];
+                var bCxT = b.t3.x + bodyOff.x, bCyT = b.t3.y + bodyOff.y, bCzT = b.t3.z + bodyOff.z;
+                if (bCyT + ay <= tcB.cy - tcB.halfHeight || bCyT - ay >= tcB.cy + tcB.halfHeight) continue;
+                var dxTB = bCxT - tcB.cx, dzTB = bCzT - tcB.cz, dXZB = Math.hypot(dxTB, dzTB);
+                var minRB = tcB.radius + Math.max(ax, az) * 0.78;
+                if (dXZB < minRB) {
+                  var topYT = tcB.cy + tcB.halfHeight;
+                  if (bCyT - ay >= topYT - 0.28 && b.vy <= 0) {
+                    b.t3.y = topYT + ay - bodyOff.y; b.vy = 0; b.isGrounded = true;
+                  } else {
+                    var nxTB = dXZB > 1e-4 ? dxTB / dXZB : 1, nzTB = dXZB > 1e-4 ? dzTB / dXZB : 0;
+                    var pushTB = minRB - dXZB;
+                    b.t3.x += nxTB * pushTB; b.t3.z += nzTB * pushTB;
+                    var vnTB = b.vx * nxTB + b.vz * nzTB;
+                    if (vnTB < 0) { b.vx -= vnTB * nxTB; b.vz -= vnTB * nzTB; }
+                  }
+                }
+              }
             }
             if (b.t3.y < -35) { b.t3.y = 4; b.vy = 0; }
           });
@@ -6996,9 +7392,11 @@ ${buildHtml5RulesRuntimeScript()}
 
         var player = primaryPlayer3d || objs[0];
         var playerWorld = player ? getWorldT3(player, objs) : null;
+        foliageBindings.forEach(function (fb) {
+          fb.update(activeSim.elapsedTime, dt, camera.position, playerWorld);
+        });
         if (playerWorld) {
           waterBindings.forEach(function (wb) { wb.uniforms.uTime.value = activeSim.elapsedTime; wb.uniforms.uPlayerPos.value.set(playerWorld.x, playerWorld.y, playerWorld.z); });
-          foliageBindings.forEach(function (fb) { fb.uniforms.uTime.value = activeSim.elapsedTime; fb.uniforms.uPlayerPos.value.set(playerWorld.x, playerWorld.y, playerWorld.z); });
           if (activeSim.mpSocket && activeSim.mpSocket.readyState === 1 && now - (activeSim.mpLastSend || 0) >= 80) {
             activeSim.mpLastSend = now;
             try {
@@ -7020,8 +7418,34 @@ ${buildHtml5RulesRuntimeScript()}
           var sbOwner = objMapById3d.get(id);
           var sbVis = sbOwner ? isWorldVisible3D(sbOwner, objMapById3d) : true;
           var nms = softBodyMeshes.get(id);
+          if (nms && nms.isCloth) {
+            nms.mesh.visible = sbVis;
+            if (!sbVis) return;
+            if (sbOwner) syncSoftBodyPinnedOrigin(sbSim, sbOwner.t3.x, sbOwner.t3.y, sbOwner.t3.z, sbOwner.t3.ry);
+            stepSoftBody(sbSim, dt, function (wx, wz) { return groundHeightAt(objs, wx, wz); }, actorPush);
+            var cpAttr = nms.geom.getAttribute('position');
+            if (cpAttr) {
+              var cArr = cpAttr.array;
+              for (var ci2 = 0; ci2 < sbSim.nodes.length; ci2++) {
+                var cnd = sbSim.nodes[ci2];
+                cArr[ci2 * 3] = cnd.x; cArr[ci2 * 3 + 1] = cnd.y; cArr[ci2 * 3 + 2] = cnd.z;
+              }
+              cpAttr.needsUpdate = true;
+              nms.geom.computeVertexNormals();
+            }
+            if (sbSim.useDynamicSkeleton && nms.bones && nms.bones.length > 0) {
+              var mCol2 = Math.floor(sbSim.cols * 0.5);
+              for (var bi2 = 0; bi2 < nms.bones.length; bi2++) {
+                var ndB = sbSim.nodes[Math.min(sbSim.nodes.length - 1, bi2 * sbSim.cols + mCol2)];
+                if (bi2 === 0) nms.bones[bi2].position.set(ndB.x, ndB.y, ndB.z);
+                else { var pNdB = sbSim.nodes[Math.min(sbSim.nodes.length - 1, (bi2 - 1) * sbSim.cols + mCol2)]; nms.bones[bi2].position.set(ndB.x - pNdB.x, ndB.y - pNdB.y, ndB.z - pNdB.z); }
+              }
+            }
+            return;
+          }
           if (nms) nms.forEach(function (nm) { nm.visible = sbVis; });
           if (!sbVis) return;
+          if (sbOwner) syncSoftBodyPinnedOrigin(sbSim, sbOwner.t3.x, sbOwner.t3.y, sbOwner.t3.z, sbOwner.t3.ry);
           stepSoftBody(sbSim, dt, function (wx, wz) { return groundHeightAt(objs, wx, wz); }, actorPush);
           if (nms) nms.forEach(function (nm, ni) { var nd = sbSim.nodes[ni]; if (nd) nm.position.set(nd.x, nd.y, nd.z); });
         });
@@ -7055,16 +7479,23 @@ ${buildHtml5RulesRuntimeScript()}
               var hyE = (ent.source.physics3d && ent.source.physics3d.halfExtents && ent.source.physics3d.halfExtents.y) || Math.max(0.2, Math.abs(ent.t3.sy || 1) * 0.5);
               var isInW = wyE !== null && ent.t3.y - hyE <= wyE + 0.35;
               prevTrk.rippleCooldown = Math.max(0, prevTrk.rippleCooldown - dt);
-              function triggerRipple3D(rx, ry, rz, maxSc) {
+              function triggerRipple3D(rx, ry, rz, maxSc, isSplash) {
                 var sl = ripplePool3D.find(function (r) { return !r.active; }) || ripplePool3D[0];
-                if (sl) { sl.active = true; sl.x = rx; sl.y = ry + 0.04; sl.z = rz; sl.age = 0; sl.maxAge = 1.15; sl.scale = 0.1; sl.maxScale = maxSc; sl.opacity = 0.85; }
+                if (sl) {
+                  sl.active = true; sl.x = rx; sl.y = ry + 0.04; sl.z = rz; sl.age = 0; sl.maxAge = isSplash ? 1.4 : 1.15; sl.scale = 0.1; sl.maxScale = maxSc; sl.opacity = 0.85;
+                  var rAid = isSplash ? wc3.splashTextureAssetId : wc3.rippleTextureAssetId;
+                  var desiredT = (rAid && (assetMap.has(rAid) || OFFLINE_ASSETS[rAid]))
+                    ? loadTexture3D(rAid, function (t) { if (THREE.SRGBColorSpace) t.colorSpace = THREE.SRGBColorSpace; })
+                    : (isSplash ? getProcWaterSplashTex() : getProcWaterRippleTex());
+                  if (sl.mesh.material.map !== desiredT) { sl.mesh.material.map = desiredT; sl.mesh.material.needsUpdate = true; }
+                }
               }
               if (isInW && !prevTrk.inside && wyE !== null) {
-                triggerRipple3D(ent.t3.x, wyE, ent.t3.z, 3.2);
-                burstParticles3D(ent.t3.x, wyE + 0.25, ent.t3.z, 10, { colorStart: '#e0f2fe', speedMin: 28, speedMax: 72, sizeStart: 0.26, lifetime: 0.55 });
+                triggerRipple3D(ent.t3.x, wyE, ent.t3.z, 3.2, true);
+                burstParticles3D(ent.t3.x, wyE + 0.25, ent.t3.z, 12, { colorStart: '#e0f2fe', speedMin: 28, speedMax: 78, sizeStart: 0.3, lifetime: 0.55, textureAssetId: wc3.splashTextureAssetId || undefined });
                 prevTrk.rippleCooldown = 0.25;
               } else if (isInW && spdE > 0.1 && prevTrk.rippleCooldown <= 0 && wyE !== null) {
-                triggerRipple3D(ent.t3.x, wyE, ent.t3.z, 2.7);
+                triggerRipple3D(ent.t3.x, wyE, ent.t3.z, 2.7, false);
                 prevTrk.rippleCooldown = 0.25;
               }
               prevTrk.inside = isInW;
@@ -7132,6 +7563,40 @@ ${buildHtml5RulesRuntimeScript()}
           rpS.mesh.scale.set(rpS.scale, 1, rpS.scale);
           rpS.mesh.material.opacity = rpS.opacity;
         }
+
+        footprintSystems3D.forEach(function (fpSys, fpId) {
+          var fpOwner = objMapById3d.get(fpId);
+          var fpCfg = fpOwner && fpOwner.source && fpOwner.source.footprintTrail;
+          if (!fpOwner || !fpCfg || !fpCfg.enabled || !isWorldVisible3D(fpOwner, objMapById3d)) {
+            fpSys.meshes.forEach(function (m) { m.visible = false; });
+            return;
+          }
+          var gY = groundHeightAt(objs, fpOwner.t3.x, fpOwner.t3.z);
+          var gNorm = sampleGroundNormal3D(objs, fpOwner.t3.x, fpOwner.t3.z);
+          var surfKind = sampleGroundSurfaceKind3D(objs, fpOwner.t3.x, fpOwner.t3.z);
+          var fpRes = stepFootprintTrail3D(fpSys.state, {
+            x: fpOwner.t3.x, y: fpOwner.t3.y, z: fpOwner.t3.z,
+            vx: fpOwner.vx || 0, vz: fpOwner.vz || 0, yawDeg: fpOwner.t3.ry || 0,
+            isGrounded: Boolean(fpOwner.isGrounded) || Math.abs(fpOwner.t3.y - gY) <= Math.max(0.65, Math.abs(fpOwner.t3.sy || 1) * 0.65),
+            surfaceKind: surfKind, groundY: gY, normal: gNorm
+          }, fpCfg, dt);
+          if (fpRes.spawned && fpCfg.emitStepParticles !== false) {
+            var pColF = fpCfg.particleColor || (surfKind === 'snow' ? '#f8fafc' : '#cbd5e1');
+            burstParticles3D(fpRes.spawnX, fpRes.spawnY + 0.08, fpRes.spawnZ, 3, { colorStart: pColF, colorEnd: pColF, speedMin: 12, speedMax: 32, sizeStart: 0.18, sizeEnd: 0.04, lifetime: 0.42 });
+          }
+          for (var di = 0; di < fpSys.state.decals.length && di < fpSys.meshes.length; di++) {
+            var dec = fpSys.state.decals[di], dm = fpSys.meshes[di];
+            dm.visible = dec.active;
+            if (!dec.active) continue;
+            dm.position.set(dec.x, dec.y, dec.z);
+            fpNorm3D.set(dec.normalX, dec.normalY, dec.normalZ).normalize();
+            fpSlopeQ3D.setFromUnitVectors(fpUp3D, fpNorm3D);
+            fpYawQ3D.setFromAxisAngle(fpUp3D, dec.yawRad);
+            dm.quaternion.copy(fpSlopeQ3D).multiply(fpYawQ3D);
+            dm.scale.set(dec.size * dec.side, 1, dec.size * 1.35);
+            dm.material.opacity = dec.opacity;
+          }
+        });
 
         objs.forEach(function (o) {
           if (!isWorldVisible3D(o, objMapById3d)) return;

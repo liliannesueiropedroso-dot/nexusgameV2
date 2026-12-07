@@ -756,9 +756,112 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     return true;
   }
 
+  function shouldObjectActAsSolid2D(obj) {
+    var comps = obj.components || [];
+    var hasSolid = comps.some(function (c) { return c.enabled && c.type === 'solid'; });
+    var isStatic = obj.rigidbody && obj.rigidbody.bodyType === 'static';
+    if (hasSolid || isStatic) return true;
+    var hasExplicitNonSensor = Boolean(obj.colliders && obj.colliders.some(function (c) { return c.enabled !== false && !c.isSensor; }));
+    if (!hasExplicitNonSensor) return false;
+    if (obj.rigidbody && obj.rigidbody.bodyType === 'dynamic') return false;
+    var isDynamicEntity = comps.some(function (c) {
+      return c.enabled && (
+        c.type === 'player_platformer' || c.type === 'player_topdown' || c.type === 'click_to_move' ||
+        c.type === 'movement.platformer_pro' || c.type === 'movement.topdown_8dir' || c.type === 'movement.vehicle_drift' ||
+        c.type === 'chase_player' || c.type === 'ai.enemy_chaser' || c.type === 'projectile' ||
+        c.type === 'collectible' || c.type === 'arcade.collectible_magnet_target' ||
+        c.type === 'goal_portal' || c.type === 'checkpoint'
+      );
+    });
+    return !isDynamicEntity;
+  }
+
+  function polySignedArea2D(pts) {
+    var area = 0;
+    for (var i = 0; i < pts.length; i++) {
+      var a = pts[i], b = pts[(i + 1) % pts.length];
+      area += a.x * b.y - b.x * a.y;
+    }
+    return area * 0.5;
+  }
+
+  function isConvexPoly2D(pts) {
+    if (pts.length < 3) return false;
+    var sign = 0;
+    for (var i = 0; i < pts.length; i++) {
+      var a = pts[i], b = pts[(i + 1) % pts.length], c = pts[(i + 2) % pts.length];
+      var cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+      if (Math.abs(cross) > 1e-4) {
+        var s = cross > 0 ? 1 : -1;
+        if (sign === 0) sign = s;
+        else if (sign !== s) return false;
+      }
+    }
+    return sign !== 0;
+  }
+
+  function ptInTri2D(p, a, b, c) {
+    var d1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
+    var d2 = (p.x - c.x) * (b.y - c.y) - (b.x - c.x) * (p.y - c.y);
+    var d3 = (p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y);
+    var hasNeg = d1 < -1e-4 || d2 < -1e-4 || d3 < -1e-4;
+    var hasPos = d1 > 1e-4 || d2 > 1e-4 || d3 > 1e-4;
+    return !(hasNeg && hasPos);
+  }
+
+  function decomposePolyConvex2D(rawPts) {
+    if (!rawPts || rawPts.length < 3) return [];
+    var pts = rawPts.map(function (p) { return { x: p.x, y: p.y }; });
+    if (polySignedArea2D(pts) < 0) pts.reverse();
+    if (pts.length === 3 || isConvexPoly2D(pts)) return [pts];
+    var tris = [];
+    var work = pts.slice();
+    var guard = 0;
+    while (work.length > 3 && guard++ < 512) {
+      var clipped = false;
+      for (var i = 0; i < work.length; i++) {
+        var prev = work[(i - 1 + work.length) % work.length];
+        var curr = work[i];
+        var next = work[(i + 1) % work.length];
+        var cross = (curr.x - prev.x) * (next.y - prev.y) - (curr.y - prev.y) * (next.x - prev.x);
+        if (cross <= 1e-4) continue;
+        var inside = false;
+        for (var j = 0; j < work.length; j++) {
+          if (j === (i - 1 + work.length) % work.length || j === i || j === (i + 1) % work.length) continue;
+          if (ptInTri2D(work[j], prev, curr, next)) { inside = true; break; }
+        }
+        if (!inside) {
+          tris.push([prev, curr, next]);
+          work.splice(i, 1);
+          clipped = true;
+          break;
+        }
+      }
+      if (!clipped) break;
+    }
+    if (work.length === 3) tris.push(work);
+    return tris.length > 0 ? tris : [pts];
+  }
+
+  function localToWorldPolyPts2D(obj, col, objMap) {
+    var pts = col.points || [];
+    if (pts.length === 0) return [];
+    var wt = obj.parentId && objMap ? getWorldTransform2D(obj, objMap) : obj.transform;
+    var fx = obj.sprite && obj.sprite.flipX ? -1 : 1;
+    var fy = obj.sprite && obj.sprite.flipY ? -1 : 1;
+    var rad = (wt.rotation || 0) * Math.PI / 180;
+    var cos = Math.cos(rad), sin = Math.sin(rad);
+    var ox = col.offsetX || 0, oy = col.offsetY || 0;
+    return pts.map(function (p) {
+      var lx = (p.x + ox) * wt.scaleX * fx;
+      var ly = (p.y + oy) * wt.scaleY * fy;
+      return { x: wt.x + lx * cos - ly * sin, y: wt.y + lx * sin + ly * cos };
+    });
+  }
+
   function getWorldColliders(obj, objMap) {
     var cols = obj.colliders;
-    var wt = obj.parentId ? getWorldTransform2D(obj, objMap) : obj.transform;
+    var wt = obj.parentId && objMap ? getWorldTransform2D(obj, objMap) : obj.transform;
     var sx = Math.abs(wt.scaleX);
     var sy = Math.abs(wt.scaleY);
     var objLayer = obj.layer || 'Default';
@@ -775,6 +878,21 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     var out = [];
     cols.forEach(function (col) {
       if (col.enabled === false) return;
+      if (col.shape === 'polygon' && col.points && col.points.length >= 3) {
+        var worldPts = localToWorldPolyPts2D(obj, col, objMap);
+        var convexParts = decomposePolyConvex2D(worldPts);
+        convexParts.forEach(function (part) {
+          var l = Infinity, r = -Infinity, t = Infinity, b = -Infinity, sxSum = 0, sySum = 0;
+          for (var pi = 0; pi < part.length; pi++) {
+            var pt = part[pi];
+            if (pt.x < l) l = pt.x; if (pt.x > r) r = pt.x;
+            if (pt.y < t) t = pt.y; if (pt.y > b) b = pt.y;
+            sxSum += pt.x; sySum += pt.y;
+          }
+          out.push({ kind: 'polygon', points: part, left: l, right: r, top: t, bottom: b, cx: sxSum / part.length, cy: sySum / part.length, isSensor: Boolean(col.isSensor), layer: col.layer || objLayer, mask: col.mask });
+        });
+        return;
+      }
       if (col.shape === 'smart_alpha' && col.smartRects && col.smartRects.length > 0) {
         var sw = Math.max(4, Math.abs(wt.width * sx));
         var sh = Math.max(4, Math.abs(wt.height * sy));
@@ -795,11 +913,23 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       }
       var cw = Math.max(1, col.width * sx);
       var ch = Math.max(1, col.height * sy);
-      var cx = wt.x + (0.5 - wt.anchorX) * wt.width * sx + (col.offsetX || 0) * sx;
-      var cy = wt.y + (0.5 - wt.anchorY) * wt.height * sy + (col.offsetY || 0) * sy;
+      var cx = wt.x + (col.offsetX || 0) * wt.scaleX;
+      var cy = wt.y + (col.offsetY || 0) * wt.scaleY;
       if (col.shape === 'circle') {
-        var r = Math.max(1, (col.radius || Math.max(col.width, col.height) * 0.5) * Math.max(sx, sy));
+        var r = Math.max(2, (col.radius || Math.max(col.width, col.height) * 0.5) * Math.max(sx, sy));
         out.push({ kind: 'circle', left: cx - r, right: cx + r, top: cy - r, bottom: cy + r, cx: cx, cy: cy, radius: r, isSensor: Boolean(col.isSensor), layer: col.layer || objLayer, mask: col.mask });
+      } else if (col.shape === 'capsule') {
+        if (ch >= cw) {
+          var cr = cw * 0.5, midH = Math.max(1, ch - cw), topCy = cy - midH * 0.5, botCy = cy + midH * 0.5;
+          out.push({ kind: 'circle', left: cx - cr, right: cx + cr, top: topCy - cr, bottom: topCy + cr, cx: cx, cy: topCy, radius: cr, isSensor: Boolean(col.isSensor), layer: col.layer || objLayer, mask: col.mask });
+          out.push({ kind: 'box', left: cx - cr, right: cx + cr, top: topCy, bottom: botCy, cx: cx, cy: cy, isSensor: Boolean(col.isSensor), layer: col.layer || objLayer, mask: col.mask });
+          out.push({ kind: 'circle', left: cx - cr, right: cx + cr, top: botCy - cr, bottom: botCy + cr, cx: cx, cy: botCy, radius: cr, isSensor: Boolean(col.isSensor), layer: col.layer || objLayer, mask: col.mask });
+        } else {
+          var crh = ch * 0.5, midW = Math.max(1, cw - ch), lCx = cx - midW * 0.5, rCx = cx + midW * 0.5;
+          out.push({ kind: 'circle', left: lCx - crh, right: lCx + crh, top: cy - crh, bottom: cy + crh, cx: lCx, cy: cy, radius: crh, isSensor: Boolean(col.isSensor), layer: col.layer || objLayer, mask: col.mask });
+          out.push({ kind: 'box', left: lCx, right: rCx, top: cy - crh, bottom: cy + crh, cx: cx, cy: cy, isSensor: Boolean(col.isSensor), layer: col.layer || objLayer, mask: col.mask });
+          out.push({ kind: 'circle', left: rCx - crh, right: rCx + crh, top: cy - crh, bottom: cy + crh, cx: rCx, cy: cy, radius: crh, isSensor: Boolean(col.isSensor), layer: col.layer || objLayer, mask: col.mask });
+        }
       } else {
         out.push({ kind: 'box', left: cx - cw * 0.5, right: cx + cw * 0.5, top: cy - ch * 0.5, bottom: cy + ch * 0.5, cx: cx, cy: cy, radius: Math.max(cw, ch) * 0.5, isSensor: Boolean(col.isSensor), layer: col.layer || objLayer, mask: col.mask });
       }
@@ -976,15 +1106,100 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     return false;
   }
 
+  var DIR8_VEC_2D = {
+    s: { x: 0, y: 1 }, se: { x: 1, y: 1 }, e: { x: 1, y: 0 }, ne: { x: 1, y: -1 },
+    n: { x: 0, y: -1 }, nw: { x: -1, y: -1 }, w: { x: -1, y: 0 }, sw: { x: -1, y: 1 }
+  };
+
+  function inferDir8_2d(ctx) {
+    var dx = ctx.moveX || 0, dy = ctx.moveY || 0;
+    if (Math.hypot(dx, dy) < 0.05 && ctx.heldKeys) {
+      var l = ctx.heldKeys.has('ArrowLeft') || ctx.heldKeys.has('KeyA');
+      var r = ctx.heldKeys.has('ArrowRight') || ctx.heldKeys.has('KeyD');
+      var u = ctx.heldKeys.has('ArrowUp') || ctx.heldKeys.has('KeyW');
+      var d = ctx.heldKeys.has('ArrowDown') || ctx.heldKeys.has('KeyS');
+      dx = (r ? 1 : 0) - (l ? 1 : 0);
+      dy = (d ? 1 : 0) - (u ? 1 : 0);
+    }
+    if (Math.hypot(dx, dy) < 0.05) return ctx.lastDir8 || (ctx.spriteFlipX ? 'w' : null);
+    var deg = Math.atan2(dy, dx) * 180 / Math.PI;
+    if (deg >= -22.5 && deg < 22.5) return 'e';
+    if (deg >= 22.5 && deg < 67.5) return 'se';
+    if (deg >= 67.5 && deg < 112.5) return 's';
+    if (deg >= 112.5 && deg < 157.5) return 'sw';
+    if (deg >= 157.5 || deg < -157.5) return 'w';
+    if (deg >= -157.5 && deg < -112.5) return 'nw';
+    if (deg >= -112.5 && deg < -67.5) return 'n';
+    return 'ne';
+  }
+
+  function resolveDirVariant2d(node, ctx) {
+    var dir8 = inferDir8_2d(ctx);
+    var vars = node.directionalVariants || [];
+    if (vars.length === 0) {
+      return { dir8: dir8, cols: node.cols, rows: node.rows, startFrame: node.startFrame, frameCount: node.frameCount, assetId: node.assetId || null, variantId: null };
+    }
+    for (var vi = 0; vi < vars.length; vi++) {
+      var v = vars[vi];
+      if (v.key && ((ctx.heldKeys && ctx.heldKeys.has(v.key)) || (ctx.justPressedKeys && ctx.justPressedKeys.has(v.key)))) {
+        return { dir8: v.direction, cols: v.cols || node.cols, rows: v.rows || node.rows, startFrame: v.startFrame, frameCount: v.frameCount, assetId: v.assetId || node.assetId || null, flipX: Boolean(v.flipX), variantId: v.id };
+      }
+    }
+    if (dir8) {
+      var mode = node.directionalMode || 'single';
+      var tDir = dir8;
+      if (mode === 'side_2') tDir = (dir8 === 'w' || dir8 === 'nw' || dir8 === 'sw') ? 'w' : 'e';
+      else if (mode === 'topdown_4') { if (dir8 === 'ne' || dir8 === 'se') tDir = 'e'; else if (dir8 === 'nw' || dir8 === 'sw') tDir = 'w'; }
+      var exact = vars.find(function (item) { return item.direction === tDir; });
+      if (exact) {
+        return { dir8: tDir, cols: exact.cols || node.cols, rows: exact.rows || node.rows, startFrame: exact.startFrame, frameCount: exact.frameCount, assetId: exact.assetId || node.assetId || null, flipX: Boolean(exact.flipX), variantId: exact.id };
+      }
+      if (mode === 'side_2' && tDir === 'w') {
+        var rVar = vars.find(function (item) { return item.direction === 'e'; });
+        if (rVar) {
+          return { dir8: 'w', cols: rVar.cols || node.cols, rows: rVar.rows || node.rows, startFrame: rVar.startFrame, frameCount: rVar.frameCount, assetId: rVar.assetId || node.assetId || null, flipX: true, variantId: rVar.id + ':flipW' };
+        }
+      }
+      var tv = DIR8_VEC_2D[tDir];
+      var bestV = null, bestDot = -Infinity;
+      vars.forEach(function (item) {
+        var iv = DIR8_VEC_2D[item.direction];
+        if (!iv) return;
+        var dot = (iv.x * tv.x + iv.y * tv.y) / (Math.hypot(iv.x, iv.y) * Math.hypot(tv.x, tv.y));
+        if (dot > bestDot) { bestDot = dot; bestV = item; }
+      });
+      if (bestV) {
+        return { dir8: tDir, cols: bestV.cols || node.cols, rows: bestV.rows || node.rows, startFrame: bestV.startFrame, frameCount: bestV.frameCount, assetId: bestV.assetId || node.assetId || null, flipX: Boolean(bestV.flipX), variantId: bestV.id };
+      }
+    }
+    return { dir8: dir8, cols: node.cols, rows: node.rows, startFrame: node.startFrame, frameCount: node.frameCount, assetId: node.assetId || null, variantId: null };
+  }
+
   function stepAnimFsm2d(fsm, curState, ctx) {
     if (!fsm || !fsm.states || fsm.states.length === 0) return null;
+    function mkRes(nxt, changed) {
+      var d = resolveDirVariant2d(nxt, ctx);
+      return {
+        changed: changed !== false,
+        stateName: nxt.name,
+        clipName: nxt.clipName,
+        assetId: d.assetId,
+        cols: d.cols,
+        rows: d.rows,
+        startFrame: d.startFrame,
+        frameCount: d.frameCount,
+        flipX: d.flipX,
+        resolvedDir: d.dir8,
+        activeVariantId: d.variantId,
+        timeScale: nxt.timeScale || 1,
+        loopMode: nxt.loopMode || 'LoopRepeat',
+        node: nxt
+      };
+    }
     var cur = fsm.states.find(function (s) { return s.name === curState || s.id === curState; });
     if (!cur) {
       cur = fsm.states.find(function (s) { return s.id === fsm.initialStateId; }) || fsm.states[0];
-      return { changed: true, stateName: cur.name, clipName: cur.clipName, timeScale: cur.timeScale || 1, loopMode: cur.loopMode || 'LoopRepeat', node: cur };
-    }
-    function mkRes(nxt) {
-      return { changed: true, stateName: nxt.name, clipName: nxt.clipName, timeScale: nxt.timeScale || 1, loopMode: nxt.loopMode || 'LoopRepeat', node: nxt };
+      return mkRes(cur, true);
     }
     var trs = fsm.transitions || [];
     var curTerm = isTerminalNode2d(cur);
@@ -993,7 +1208,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         var tr = list[i];
         if (!evalAnimExpr2d(tr.conditionExpr, ctx)) continue;
         var nxt = fsm.states.find(function (s) { return s.id === tr.toStateId; });
-        if (nxt && nxt.id !== cur.id) return mkRes(nxt);
+        if (nxt && nxt.id !== cur.id) return mkRes(nxt, true);
       }
       return null;
     }
@@ -1002,12 +1217,12 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     if (r1) return r1;
     for (var ti = 0; ti < fsm.states.length; ti++) {
       var stT = fsm.states[ti];
-      if (stT.id !== cur.id && stT.fromAnyState && isTerminalNode2d(stT) && nodeTriggerMatches2d(stT, ctx)) return mkRes(stT);
+      if (stT.id !== cur.id && stT.fromAnyState && isTerminalNode2d(stT) && nodeTriggerMatches2d(stT, ctx)) return mkRes(stT, true);
     }
     if (!curTerm) {
       for (var ai = 0; ai < fsm.states.length; ai++) {
         var stA = fsm.states[ai];
-        if (stA.id !== cur.id && stA.fromAnyState && !isTerminalNode2d(stA) && nodeTriggerMatches2d(stA, ctx)) return mkRes(stA);
+        if (stA.id !== cur.id && stA.fromAnyState && !isTerminalNode2d(stA) && nodeTriggerMatches2d(stA, ctx)) return mkRes(stA, true);
       }
     }
     var direct = trs.filter(function (t) { return t.fromStateId === cur.id; });
@@ -1016,7 +1231,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     if (!curTerm && isLocomotionNode2d(cur, fsm.initialStateId)) {
       for (var li = 0; li < fsm.states.length; li++) {
         var stL = fsm.states[li];
-        if (stL.id !== cur.id && !stL.fromAnyState && nodeTriggerMatches2d(stL, ctx)) return mkRes(stL);
+        if (stL.id !== cur.id && !stL.fromAnyState && nodeTriggerMatches2d(stL, ctx)) return mkRes(stL, true);
       }
     }
     var wGen = trs.filter(function (t) { return t.fromStateId === '*' && wTerm.indexOf(t) < 0; });
@@ -1027,9 +1242,9 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       if (cur.returnMode === 'state' && cur.returnStateId) ret = fsm.states.find(function (s) { return s.id === cur.returnStateId; }) || null;
       else if (cur.returnMode === 'idle') ret = fsm.states.find(function (s) { return /\\b(idle|reposo|quieto|quieta|stand)\\b/i.test((s.name || '') + ' ' + (s.clipName || '')); }) || fsm.states.find(function (s) { return s.id === fsm.initialStateId; }) || fsm.states[0];
       else if (cur.returnMode === 'smart_locomotion') ret = resolveSmartLocomotion2d(fsm, cur, ctx);
-      if (ret && ret.id !== cur.id) return mkRes(ret);
+      if (ret && ret.id !== cur.id) return mkRes(ret, true);
     }
-    return { changed: false, stateName: cur.name, clipName: cur.clipName, timeScale: cur.timeScale || 1, loopMode: cur.loopMode || 'LoopRepeat', node: cur };
+    return mkRes(cur, false);
   }
 
   function canLayersCollide(aLayer, bLayer, aMask, bMask) {
@@ -1039,8 +1254,134 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     return aAllowsB && bAllowsA;
   }
 
+  function projPolyAxis2D(pts, ax, ay) {
+    var min = Infinity, max = -Infinity;
+    for (var i = 0; i < pts.length; i++) {
+      var p = pts[i].x * ax + pts[i].y * ay;
+      if (p < min) min = p;
+      if (p > max) max = p;
+    }
+    return { min: min, max: max };
+  }
+
+  function satPolyMTV2D(ptsA, cxA, cyA, ptsB, cxB, cyB) {
+    var bestPen = Infinity, bestNx = 0, bestNy = 0;
+    function testEdges(pts) {
+      for (var i = 0; i < pts.length; i++) {
+        var p1 = pts[i], p2 = pts[(i + 1) % pts.length];
+        var ex = p2.x - p1.x, ey = p2.y - p1.y, len = Math.hypot(ex, ey);
+        if (len < 1e-6) continue;
+        var ax = -ey / len, ay = ex / len;
+        var pA = projPolyAxis2D(ptsA, ax, ay), pB = projPolyAxis2D(ptsB, ax, ay);
+        var overlap = Math.min(pA.max, pB.max) - Math.max(pA.min, pB.min);
+        if (overlap <= 0) return false;
+        if (overlap < bestPen) { bestPen = overlap; bestNx = ax; bestNy = ay; }
+      }
+      return true;
+    }
+    if (!testEdges(ptsA) || !testEdges(ptsB) || !isFinite(bestPen)) return null;
+    if ((cxA - cxB) * bestNx + (cyA - cyB) * bestNy < 0) { bestNx = -bestNx; bestNy = -bestNy; }
+    return { x: bestNx * bestPen, y: bestNy * bestPen };
+  }
+
+  function satCirclePolyMTV2D(cx, cy, rad, pts, pCx, pCy) {
+    var bestPen = Infinity, bestNx = 0, bestNy = 0;
+    function testAxis(ax, ay) {
+      var len = Math.hypot(ax, ay);
+      if (len < 1e-6) return true;
+      var nx = ax / len, ny = ay / len;
+      var pP = projPolyAxis2D(pts, nx, ny), cP = cx * nx + cy * ny;
+      var overlap = Math.min(cP + rad, pP.max) - Math.max(cP - rad, pP.min);
+      if (overlap <= 0) return false;
+      if (overlap < bestPen) { bestPen = overlap; bestNx = nx; bestNy = ny; }
+      return true;
+    }
+    for (var i = 0; i < pts.length; i++) {
+      var p1 = pts[i], p2 = pts[(i + 1) % pts.length];
+      if (!testAxis(-(p2.y - p1.y), p2.x - p1.x)) return null;
+    }
+    var cl = pts[0], bestD = Infinity;
+    for (var j = 0; j < pts.length; j++) {
+      var d = (pts[j].x - cx) * (pts[j].x - cx) + (pts[j].y - cy) * (pts[j].y - cy);
+      if (d < bestD) { bestD = d; cl = pts[j]; }
+    }
+    if (!testAxis(cx - cl.x, cy - cl.y) || !isFinite(bestPen)) return null;
+    if ((cx - pCx) * bestNx + (cy - pCy) * bestNy < 0) { bestNx = -bestNx; bestNy = -bestNy; }
+    return { x: bestNx * bestPen, y: bestNy * bestPen };
+  }
+
+  function boxToPts2D(b) {
+    return [{ x: b.left, y: b.top }, { x: b.right, y: b.top }, { x: b.right, y: b.bottom }, { x: b.left, y: b.bottom }];
+  }
+
+  function computeWorldColliderMTV(mover, solid) {
+    if (mover.right <= solid.left || mover.left >= solid.right || mover.bottom <= solid.top || mover.top >= solid.bottom) return null;
+    var mk = mover.kind || 'box', sk = solid.kind || 'box';
+    if (mk === 'box' && sk === 'box') {
+      var pL = mover.right - solid.left, pR = solid.right - mover.left;
+      var pT = mover.bottom - solid.top, pB = solid.bottom - mover.top;
+      var minX = pL < pR ? -pL : pR, minY = pT < pB ? -pT : pB;
+      return Math.abs(minX) <= Math.abs(minY) ? { x: minX, y: 0 } : { x: 0, y: minY };
+    }
+    if (mk === 'circle' && sk === 'circle') {
+      var dx = mover.cx - solid.cx, dy = mover.cy - solid.cy, dist = Math.hypot(dx, dy), rSum = mover.radius + solid.radius;
+      if (dist >= rSum) return null;
+      if (dist < 1e-5) return { x: 0, y: -rSum };
+      var pen = rSum - dist;
+      return { x: (dx / dist) * pen, y: (dy / dist) * pen };
+    }
+    if (mk === 'circle' && sk === 'box') {
+      var clX = Math.max(solid.left, Math.min(mover.cx, solid.right));
+      var clY = Math.max(solid.top, Math.min(mover.cy, solid.bottom));
+      var dx2 = mover.cx - clX, dy2 = mover.cy - clY, dSq = dx2 * dx2 + dy2 * dy2;
+      if (dSq >= mover.radius * mover.radius) return null;
+      if (dSq > 1e-6) {
+        var d2 = Math.sqrt(dSq), pen2 = mover.radius - d2;
+        return { x: (dx2 / d2) * pen2, y: (dy2 / d2) * pen2 };
+      }
+      var bL = mover.cx - solid.left, bR = solid.right - mover.cx, bT = mover.cy - solid.top, bB = solid.bottom - mover.cy;
+      var mP = Math.min(bL, bR, bT, bB);
+      if (mP === bL) return { x: -(bL + mover.radius), y: 0 };
+      if (mP === bR) return { x: bR + mover.radius, y: 0 };
+      if (mP === bT) return { x: 0, y: -(bT + mover.radius) };
+      return { x: 0, y: bB + mover.radius };
+    }
+    if (mk === 'box' && sk === 'circle') {
+      var inv1 = computeWorldColliderMTV(solid, mover);
+      return inv1 ? { x: -inv1.x, y: -inv1.y } : null;
+    }
+    if (mk === 'circle' && sk === 'polygon') {
+      return satCirclePolyMTV2D(mover.cx, mover.cy, mover.radius, solid.points, solid.cx, solid.cy);
+    }
+    if (mk === 'polygon' && sk === 'circle') {
+      var inv2 = satCirclePolyMTV2D(solid.cx, solid.cy, solid.radius, mover.points, mover.cx, mover.cy);
+      return inv2 ? { x: -inv2.x, y: -inv2.y } : null;
+    }
+    var ptsA = mk === 'polygon' ? mover.points : boxToPts2D(mover);
+    var ptsB = sk === 'polygon' ? solid.points : boxToPts2D(solid);
+    var cAx = mover.cx !== undefined ? mover.cx : (mover.left + mover.right) * 0.5;
+    var cAy = mover.cy !== undefined ? mover.cy : (mover.top + mover.bottom) * 0.5;
+    var cBx = solid.cx !== undefined ? solid.cx : (solid.left + solid.right) * 0.5;
+    var cBy = solid.cy !== undefined ? solid.cy : (solid.top + solid.bottom) * 0.5;
+    return satPolyMTV2D(ptsA, cAx, cAy, ptsB, cBx, cBy);
+  }
+
   function colsOverlap(a, b) {
-    return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    if (a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom) return false;
+    var ak = a.kind || 'box', bk = b.kind || 'box';
+    if (ak === 'box' && bk === 'box') return true;
+    if (ak === 'circle' && bk === 'circle') {
+      var dx = a.cx - b.cx, dy = a.cy - b.cy, rs = a.radius + b.radius;
+      return dx * dx + dy * dy < rs * rs;
+    }
+    if (ak === 'polygon' || bk === 'polygon') {
+      return computeWorldColliderMTV(a, b) !== null;
+    }
+    var circ = ak === 'circle' ? a : b, bx = ak === 'box' ? a : b;
+    var cx = Math.max(bx.left, Math.min(circ.cx, bx.right));
+    var cy = Math.max(bx.top, Math.min(circ.cy, bx.bottom));
+    var ddx = circ.cx - cx, ddy = circ.cy - cy;
+    return ddx * ddx + ddy * ddy < circ.radius * circ.radius;
   }
 
   // Web Audio API autónomo profesional con buses persistentes y música de fondo
@@ -1574,7 +1915,11 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
 
     var world = new PIXI.Container();
     var bgRect = new PIXI.Graphics();
+    var parallaxContainer2D = new PIXI.Container();
+    parallaxContainer2D.sortableChildren = true;
+    var parallaxPool2D = new Map();
     var sceneRoot = new PIXI.Container();
+    sceneRoot.sortableChildren = true;
     var ambientOverlay2D = new PIXI.Graphics();
     var lightCanvas = document.createElement('canvas');
     lightCanvas.width = Math.max(64, stageW);
@@ -1591,6 +1936,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     var particleSpriteContainer = new PIXI.Container();
     var transitionGraphics = new PIXI.Graphics();
     world.addChild(bgRect);
+    world.addChild(parallaxContainer2D);
     world.addChild(sceneRoot);
     world.addChild(ambientOverlay2D);
     world.addChild(lightSprite);
@@ -1598,6 +1944,75 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     world.addChild(particleSpriteContainer);
     world.addChild(transitionGraphics);
     app.stage.addChild(world);
+
+    function computeYSortZIndex2D(obj, objMap, sceneYSortEnabled, orderIdx) {
+      if (obj.type && String(obj.type).indexOf('ui_') === 0) return 1000000 + orderIdx;
+      if (obj.ySort === false) return orderIdx;
+      var useYSort = obj.ySort === true || (Boolean(sceneYSortEnabled) && obj.type !== 'tilemap' && obj.type !== 'light_2d' && !obj.parentId);
+      if (!useYSort) return orderIdx;
+      var wt = obj.parentId && objMap ? getWorldTransform2D(obj, objMap) : obj.transform;
+      var h = Math.abs((obj.transform.height || 0) * (wt.scaleY || 1));
+      var ay = obj.transform.anchorY !== undefined ? obj.transform.anchorY : 0.5;
+      var footY = wt.y + h * (1 - ay) + (obj.ySortOffset || 0);
+      return 100000 + Math.round(footY * 10);
+    }
+
+    function syncParallaxLayers2D(sim) {
+      var layers = sim && sim.scene && sim.scene.parallaxLayers;
+      if (!layers || layers.length === 0) {
+        parallaxPool2D.forEach(function (spr) { spr.visible = false; });
+        return;
+      }
+      var camX = (sim.cameraPos && sim.cameraPos.x) || 0;
+      var camY = (sim.cameraPos && sim.cameraPos.y) || 0;
+      var elapsedSec = sim.elapsed || 0;
+      var activeIds = new Set();
+      var sorted = layers.slice().sort(function (a, b) { return (a.zIndex || 0) - (b.zIndex || 0); });
+      sorted.forEach(function (layer, idx) {
+        if (layer.visible === false || !layer.assetId) return;
+        var tex = textures.get(layer.assetId);
+        if (!tex || tex.width <= 0 || tex.height <= 0) return;
+        activeIds.add(layer.id);
+        var spr = parallaxPool2D.get(layer.id);
+        if (!spr) {
+          spr = new PIXI.TilingSprite({ texture: tex, width: Math.max(1, stageW), height: Math.max(1, stageH) });
+          parallaxPool2D.set(layer.id, spr);
+          parallaxContainer2D.addChild(spr);
+        } else if (spr.texture !== tex) {
+          spr.texture = tex;
+        }
+        var scale = Math.max(0.05, Number(layer.scale !== undefined ? layer.scale : 1) || 1);
+        var fx = Number(layer.factorX !== undefined ? layer.factorX : 0.35);
+        var fy = Number(layer.factorY !== undefined ? layer.factorY : 0.1);
+        var ax = Number(layer.autoScrollX || 0);
+        var ay = Number(layer.autoScrollY || 0);
+        var ox = Number(layer.offsetX || 0);
+        var oy = Number(layer.offsetY || 0);
+        var repeatX = layer.repeatX !== false;
+        var repeatY = layer.repeatY !== false;
+        var shiftX = -(camX * fx) + ax * elapsedSec + ox;
+        var shiftY = -(camY * fy) + ay * elapsedSec + oy;
+        spr.visible = true;
+        spr.zIndex = (layer.zIndex !== undefined ? layer.zIndex : idx) * 10 + idx;
+        spr.position.set(repeatX ? 0 : shiftX, repeatY ? 0 : shiftY);
+        spr.width = repeatX ? Math.max(1, stageW) : Math.max(1, tex.width * scale);
+        spr.height = repeatY ? Math.max(1, stageH) : Math.max(1, tex.height * scale);
+        spr.tileScale.set(scale, scale);
+        spr.tilePosition.set(repeatX ? shiftX : 0, repeatY ? shiftY : 0);
+        spr.alpha = Math.max(0, Math.min(1, Number(layer.opacity !== undefined ? layer.opacity : 1)));
+      });
+      parallaxPool2D.forEach(function (spr, id) {
+        if (!activeIds.has(id)) {
+          if (layers.some(function (l) { return l.id === id; })) {
+            spr.visible = false;
+          } else {
+            if (spr.parent) spr.parent.removeChild(spr);
+            spr.destroy({ texture: false, textureSource: false });
+            parallaxPool2D.delete(id);
+          }
+        }
+      });
+    }
 
     function parseHexRgb2DExport(hex) {
       var clean = String(hex || '#fde68a').trim().replace(/^#/, '');
@@ -2279,13 +2694,15 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       sim.animatedSprites = [];
 
       var hasCollectibles = (sim.scene.mechanics || []).length > 0;
-      sim.scene.objects.forEach(function (obj) {
+      var mountObjMap = new Map((sim.scene.objects || []).map(function (o) { return [o.id, o]; }));
+      sim.scene.objects.forEach(function (obj, objIdx) {
         if (obj.components && obj.components.some(function (c) { return c.enabled && c.type === 'collectible'; })) hasCollectibles = true;
         var node = createDisplayForObject(obj, sim);
         node.position.set(obj.transform.x, obj.transform.y);
         node.rotation = obj.transform.rotation * DEG_TO_RAD;
         node.scale.set(obj.transform.scaleX * (obj.sprite && obj.sprite.flipX ? -1 : 1), obj.transform.scaleY * (obj.sprite && obj.sprite.flipY ? -1 : 1));
         node.alpha = obj.opacity;
+        node.zIndex = computeYSortZIndex2D(obj, mountObjMap, sim.scene.ySortEnabled, objIdx);
         node.visible = obj.visible;
         sim.nodeMap.set(obj.id, node);
       });
@@ -2296,6 +2713,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         if (obj.parentId && sim.nodeMap.has(obj.parentId)) sim.nodeMap.get(obj.parentId).addChild(node);
         else sceneRoot.addChild(node);
       });
+      syncParallaxLayers2D(sim);
 
       if (scoreBox) scoreBox.classList.toggle('hidden', !hasCollectibles);
       if (scoreSpan) scoreSpan.textContent = String(sim.variables.get('puntos') || 0);
@@ -3748,8 +4166,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       sim.scene.objects.forEach(function (obj) {
         if (!isWorldVisible2D(obj, oMap)) return;
         var hasSolid = obj.components && obj.components.some(function (c) { return c.enabled && c.type === 'solid'; });
-        var isStatic = obj.rigidbody && obj.rigidbody.bodyType === 'static';
-        if (!hasSolid && !isStatic) return;
+        if (!shouldObjectActAsSolid2D(obj)) return;
         if (obj.type === 'tilemap' && obj.tilemap && hasSolid) {
           var tm = obj.tilemap;
           var tw = tm.tileWidth * obj.transform.scaleX;
@@ -3768,10 +4185,10 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
               if (damageZones) damageZones.push({ left: l, right: l + tw, top: t, bottom: t + th, dps: Math.max(1, Number(tMeta.damagePerSec !== undefined ? tMeta.damagePerSec : 15)) });
               return;
             }
-            boxes.push({ left: l, right: l + tw, top: t, bottom: t + th, layer: obj.layer || 'Ground', mask: undefined, oneWay: cKind === 'one_way' });
+            boxes.push({ kind: 'box', left: l, right: l + tw, top: t, bottom: t + th, cx: l + tw * 0.5, cy: t + th * 0.5, layer: obj.layer || 'Ground', mask: undefined, oneWay: cKind === 'one_way' });
           });
         } else {
-          getWorldColliders(obj).forEach(function (c) {
+          getWorldColliders(obj, oMap).forEach(function (c) {
             if (!c.isSensor) boxes.push(c);
           });
         }
@@ -3781,22 +4198,36 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
 
     function resolveH(obj, body, solids) {
       body.onWall = false;
+      var hitAny = false;
       var cols = getWorldColliders(obj).filter(function (c) { return !c.isSensor; });
       for (var i = 0; i < cols.length; i++) {
         for (var j = 0; j < solids.length; j++) {
-          var c = cols[i]; var s = solids[j];
+          var s = solids[j];
           if (s.oneWay) continue;
-          if (!canLayersCollide(c.layer, s.layer, c.mask, s.mask)) continue;
-          if (colsOverlap(c, s)) {
-            if (body.vx > 0) obj.transform.x -= c.right - s.left;
-            else if (body.vx < 0) obj.transform.x += s.right - c.left;
+          cols = getWorldColliders(obj).filter(function (c2) { return !c2.isSensor; });
+          var c = cols[i];
+          if (!c || !canLayersCollide(c.layer, s.layer, c.mask, s.mask)) continue;
+          var mtv = computeWorldColliderMTV(c, s);
+          if (mtv) {
+            if (s.kind === 'polygon' && mtv.y < 0 && Math.abs(mtv.y) <= Math.abs(mtv.x) * 1.45) {
+              obj.transform.y += mtv.y;
+              body.grounded = true;
+              continue;
+            }
+            if (Math.abs(mtv.x) > 0.001) {
+              obj.transform.x += mtv.x;
+            } else if (body.vx > 0) {
+              obj.transform.x -= c.right - s.left;
+            } else if (body.vx < 0) {
+              obj.transform.x += s.right - c.left;
+            }
             body.vx = 0;
             body.onWall = true;
-            return true;
+            hitAny = true;
           }
         }
       }
-      return false;
+      return hitAny;
     }
 
     function resolveV(obj, body, solids) {
@@ -3805,18 +4236,31 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       var cols = getWorldColliders(obj).filter(function (c) { return !c.isSensor; });
       for (var i = 0; i < cols.length; i++) {
         for (var j = 0; j < solids.length; j++) {
-          var c = cols[i]; var s = solids[j];
-          if (!canLayersCollide(c.layer, s.layer, c.mask, s.mask)) continue;
-          if (colsOverlap(c, s)) {
-            if (s.oneWay) {
+          var s = solids[j];
+          cols = getWorldColliders(obj).filter(function (c2) { return !c2.isSensor; });
+          var c = cols[i];
+          if (!c || !canLayersCollide(c.layer, s.layer, c.mask, s.mask)) continue;
+          if (s.oneWay) {
+            if (colsOverlap(c, s)) {
               var prevBot = c.bottom - body.vy * FIXED_DT;
               if (body.vy >= 0 && prevBot <= s.top + 8) {
                 obj.transform.y -= c.bottom - s.top; body.vy = 0; body.grounded = true;
               }
-              continue;
             }
-            if (body.vy > 0) { obj.transform.y -= c.bottom - s.top; body.vy = 0; body.grounded = true; }
-            else if (body.vy < 0) { obj.transform.y += s.bottom - c.top; body.vy = 0; body.onCeiling = true; }
+            continue;
+          }
+          var mtv = computeWorldColliderMTV(c, s);
+          if (mtv) {
+            if (Math.abs(mtv.y) > 0.001 || (s.kind === 'polygon' && Math.abs(mtv.y) >= 0)) {
+              obj.transform.x += mtv.x;
+              obj.transform.y += mtv.y;
+              if (mtv.y < -0.05) { body.vy = 0; body.grounded = true; }
+              else if (mtv.y > 0.05) { body.vy = 0; body.onCeiling = true; }
+            } else if (body.vy > 0) {
+              obj.transform.y -= c.bottom - s.top; body.vy = 0; body.grounded = true;
+            } else if (body.vy < 0) {
+              obj.transform.y += s.bottom - c.top; body.vy = 0; body.onCeiling = true;
+            }
           }
         }
       }
@@ -6027,22 +6471,41 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
               animProg = isLoop ? (stateEl % clipDur) / clipDur : Math.min(1, stateEl / clipDur);
               animFin = !isLoop && stateEl >= clipDur;
             }
-            var fsmRes = stepAnimFsm2d(obj.animStateMachine, curFsm, { speed: Math.hypot(bodyF.vx, bodyF.vy), vy: -bodyF.vy, isGrounded: bodyF.grounded, animFinished: animFin, animProgress: animProg, heldKeys: pressedKeys, justPressedKeys: justPressedKeys2d, variables: sim.variables });
-            if (fsmRes && (fsmRes.changed || !obj.sprite.animation || !obj.sprite.animation.fsmActiveState)) {
+            var dirList2d = ['e', 'se', 's', 'sw', 'w', 'nw', 'n', 'ne'];
+            var dirKey2d = 'fsm_dir:' + obj.id;
+            var savedDirIdx2d = sim.runtimeTimers.get(dirKey2d);
+            var lastDir2d = (savedDirIdx2d !== undefined && savedDirIdx2d >= 0 && savedDirIdx2d < 8) ? dirList2d[savedDirIdx2d] : undefined;
+            var curFsmSt2d = obj.sprite.animation && obj.sprite.animation.fsmActiveState;
+            var prevVKey2d = curFsmSt2d ? (curFsmSt2d.stateName + ':' + (curFsmSt2d.startFrame || 0) + ':' + (curFsmSt2d.flipX ? 1 : 0) + ':' + (curFsmSt2d.assetId || '')) : '';
+            var fsmRes = stepAnimFsm2d(obj.animStateMachine, curFsm, { speed: Math.hypot(bodyF.vx, bodyF.vy), vy: -bodyF.vy, isGrounded: bodyF.grounded, animFinished: animFin, animProgress: animProg, moveX: bodyF.vx, moveY: bodyF.vy, lastDir8: lastDir2d, spriteFlipX: Boolean(obj.sprite.flipX), heldKeys: pressedKeys, justPressedKeys: justPressedKeys2d, variables: sim.variables });
+            if (fsmRes && fsmRes.resolvedDir) {
+              var di2d = dirList2d.indexOf(fsmRes.resolvedDir);
+              if (di2d >= 0) sim.runtimeTimers.set(dirKey2d, di2d);
+            }
+            var nCols2 = fsmRes ? (fsmRes.cols || fsmRes.node.cols || (obj.sprite.animation && obj.sprite.animation.cols) || 4) : 4;
+            var nRows2 = fsmRes ? (fsmRes.rows || fsmRes.node.rows || (obj.sprite.animation && obj.sprite.animation.rows) || 1) : 1;
+            var nStart2 = fsmRes ? (fsmRes.startFrame !== undefined ? fsmRes.startFrame : (fsmRes.node.startFrame || 0)) : 0;
+            var nCount2 = fsmRes ? (fsmRes.frameCount || fsmRes.node.frameCount || (obj.sprite.animation && obj.sprite.animation.frameCount) || 4) : 4;
+            var nAid2 = fsmRes ? (fsmRes.assetId || fsmRes.node.assetId || obj.sprite.assetId) : obj.sprite.assetId;
+            var nextVKey2d = fsmRes ? (fsmRes.stateName + ':' + nStart2 + ':' + (fsmRes.flipX ? 1 : 0) + ':' + (nAid2 || '')) : '';
+            var dirSwitched = Boolean(fsmRes && fsmRes.activeVariantId && prevVKey2d !== nextVKey2d);
+            if (fsmRes && (fsmRes.changed || dirSwitched || !obj.sprite.animation || !obj.sprite.animation.fsmActiveState)) {
               sim.runtimeTimers.set(fsmTKey, 0);
-              if (!obj.sprite.animation) obj.sprite.animation = { enabled: true, cols: fsmRes.node.cols || 4, rows: fsmRes.node.rows || 1, frameCount: fsmRes.node.frameCount || 4, fps: 8, loop: true, playing: true };
+              if (!obj.sprite.animation) obj.sprite.animation = { enabled: true, cols: nCols2, rows: nRows2, frameCount: nCount2, fps: 8, loop: true, playing: true };
               var anim2 = obj.sprite.animation;
               anim2.enabled = true; anim2.playing = true; anim2.activeClip = fsmRes.clipName;
               anim2.fsmActiveState = {
                 stateName: fsmRes.stateName,
-                assetId: fsmRes.node.assetId || obj.sprite.assetId,
-                cols: fsmRes.node.cols || anim2.cols,
-                rows: fsmRes.node.rows || anim2.rows,
-                startFrame: fsmRes.node.startFrame || 0,
-                frameCount: fsmRes.node.frameCount || anim2.frameCount,
+                assetId: nAid2,
+                cols: nCols2,
+                rows: nRows2,
+                startFrame: nStart2,
+                frameCount: nCount2,
                 fps: Math.max(1, (anim2.fps || 8) * Math.max(0.1, fsmRes.timeScale || 1)),
-                loop: fsmRes.loopMode !== 'LoopOnce'
+                loop: fsmRes.loopMode !== 'LoopOnce',
+                flipX: fsmRes.flipX
               };
+              if (fsmRes.flipX !== undefined) obj.sprite.flipX = fsmRes.flipX;
               obj.stateMachine = { currentState: fsmRes.stateName, states: obj.animStateMachine.states.map(function (s) { return s.name; }) };
             } else if (fsmRes && fsmRes.node) {
               var evList2d = (fsmRes.node.frameEvents || []).concat((obj.sprite && obj.sprite.frameEvents) || []);
@@ -6316,11 +6779,13 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       syncLegacyKeys();
       var sim = activeSim;
       var renderZoom2d = resolveZoom2DExport(sim.scene.cameraConfig);
+      syncParallaxLayers2D(sim);
       sceneRoot.scale.set(renderZoom2d, renderZoom2d);
       sceneRoot.position.set(-sim.cameraPos.x * renderZoom2d, -sim.cameraPos.y * renderZoom2d);
       fxGraphics.scale.set(renderZoom2d, renderZoom2d);
 
-      sim.scene.objects.forEach(function (obj) {
+      var tickObjMap2 = new Map((sim.scene.objects || []).map(function (o) { return [o.id, o]; }));
+      sim.scene.objects.forEach(function (obj, objIdx) {
         var node = sim.nodeMap.get(obj.id);
         if (!node) return;
         if (obj.type === 'sprite' && obj.sprite && obj.sprite.animation && obj.sprite.animation.fsmActiveState) {
@@ -6342,6 +6807,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         node.rotation = obj.transform.rotation * DEG_TO_RAD;
         node.scale.set(obj.transform.scaleX * (sq ? sq.sx : 1) * (obj.sprite && obj.sprite.flipX ? -1 : 1), obj.transform.scaleY * (sq ? sq.sy : 1) * (obj.sprite && obj.sprite.flipY ? -1 : 1));
         node.alpha = Math.max(0, Math.min(1, obj.opacity));
+        node.zIndex = computeYSortZIndex2D(obj, tickObjMap2, sim.scene.ySortEnabled, objIdx);
         node.visible = obj.visible;
         if (obj.visible && obj.optimization) {
           var opt = obj.optimization;

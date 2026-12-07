@@ -8,6 +8,15 @@ import type {
   WindFoliageConfig,
   WindFoliageInstance,
 } from '../core/types';
+import { scatterVegetationInstances } from '../vegetation/placementMask';
+import {
+  createUnifiedVegetationField,
+  type VegetationFieldHandle,
+} from '../vegetation/foliageMeshBuilder';
+import {
+  getProceduralWaterFoamTexture,
+  getProceduralWaterNormalTexture,
+} from './waterEffects';
 
 // ============================================================================
 // 1. RUIDO DETERMINISTA & TERRENO PROCEDURAL 3D
@@ -464,25 +473,22 @@ export function scatterFoliageInstances(
   radius: number,
   count: number,
   minScale = 0.75,
-  maxScale = 1.35
+  maxScale = 1.35,
+  cfg?: Partial<WindFoliageConfig> | null
 ): WindFoliageInstance[] {
-  const next = [...existing];
-  for (let i = 0; i < count; i++) {
-    const a = Math.random() * Math.PI * 2;
-    const r = Math.sqrt(Math.random()) * Math.max(0.4, radius);
-    const wx = centerX + Math.cos(a) * r;
-    const wz = centerZ + Math.sin(a) * r;
-    const wy = groundHeightAt(scene, wx, wz);
-    next.push({
-      x: Number(wx.toFixed(3)),
-      y: Number(wy.toFixed(3)),
-      z: Number(wz.toFixed(3)),
-      scale: Number((minScale + Math.random() * (maxScale - minScale)).toFixed(3)),
-      rotY: Number((Math.random() * Math.PI * 2).toFixed(3)),
-      variant: i % 3,
-    });
-  }
-  return next.slice(0, 2500);
+  const scaleOverride =
+    minScale !== 0.75 || maxScale !== 1.35 ? { minScale, maxScale } : undefined;
+  return scatterVegetationInstances(
+    scene,
+    existing,
+    centerX,
+    centerZ,
+    radius,
+    count,
+    cfg,
+    undefined,
+    scaleOverride
+  );
 }
 
 // ============================================================================
@@ -614,7 +620,11 @@ export function createSkyDomeMesh(
 
 export function createWaterSurfaceMesh(
   cfg: WaterConfig,
-  obstaclePositions: THREE.Vector3[] = []
+  obstaclePositions: THREE.Vector3[] = [],
+  textures?: {
+    foamTexture?: THREE.Texture | null;
+    normalTexture?: THREE.Texture | null;
+  }
 ): {
   mesh: THREE.Mesh;
   uniforms: {
@@ -629,11 +639,26 @@ export function createWaterSurfaceMesh(
     uSplashTime: { value: number };
     uObstacles: { value: THREE.Vector3[] };
     uObstacleCount: { value: number };
+    uFoamTex: { value: THREE.Texture | null };
+    uNormalTex: { value: THREE.Texture | null };
+    uHasFoamTex: { value: number };
+    uHasNormalTex: { value: number };
   };
 } {
   const paddedObs: THREE.Vector3[] = [];
   for (let i = 0; i < 8; i++) {
     paddedObs.push(obstaclePositions[i] ? obstaclePositions[i].clone() : new THREE.Vector3(9999, -999, 9999));
+  }
+
+  const foamTex = textures?.foamTexture ?? getProceduralWaterFoamTexture();
+  const normalTex = textures?.normalTexture ?? getProceduralWaterNormalTexture();
+  if (foamTex) {
+    foamTex.wrapS = THREE.RepeatWrapping;
+    foamTex.wrapT = THREE.RepeatWrapping;
+  }
+  if (normalTex) {
+    normalTex.wrapS = THREE.RepeatWrapping;
+    normalTex.wrapT = THREE.RepeatWrapping;
   }
 
   const uniforms = {
@@ -648,6 +673,10 @@ export function createWaterSurfaceMesh(
     uSplashTime: { value: -10 },
     uObstacles: { value: paddedObs },
     uObstacleCount: { value: Math.min(8, obstaclePositions.length) },
+    uFoamTex: { value: foamTex },
+    uNormalTex: { value: normalTex },
+    uHasFoamTex: { value: foamTex ? 1.0 : 0.0 },
+    uHasNormalTex: { value: normalTex ? 1.0 : 0.0 },
   };
 
   const geo = new THREE.PlaneGeometry(Math.max(4, cfg.width || 24), Math.max(4, cfg.depth || 24), 48, 48);
@@ -696,23 +725,50 @@ export function createWaterSurfaceMesh(
       uniform float uSplashTime;
       uniform vec3 uObstacles[8];
       uniform int uObstacleCount;
+      uniform sampler2D uFoamTex;
+      uniform sampler2D uNormalTex;
+      uniform float uHasFoamTex;
+      uniform float uHasNormalTex;
       varying vec3 vWorldPos;
       varying float vWaveH;
 
       void main() {
-        vec2 uv = vWorldPos.xz * 0.35 - uFlow * (uTime * 0.28);
-        float shimmer = sin(uv.x * 4.5 + uTime * 1.7) * cos(uv.y * 4.5 - uTime * 1.4);
-        float crest = smoothstep(0.04, 0.22, vWaveH + shimmer * 0.05);
-        vec3 base = mix(uDeep, uShallow, 0.42 + crest * 0.45);
+        vec2 uvA = vWorldPos.xz * 0.28 - uFlow * (uTime * 0.26);
+        vec2 uvB = vWorldPos.xz * 0.17 + vec2(uFlow.y, -uFlow.x) * (uTime * 0.18);
 
-        // Espuma alrededor de rocas / obstáculos en el agua
-        float foam = crest * 0.35 * uFoam;
+        float normalShimmer = 0.0;
+        float specHighlight = 0.0;
+        if (uHasNormalTex > 0.5) {
+          vec3 n1 = texture2D(uNormalTex, uvA).xyz * 2.0 - 1.0;
+          vec3 n2 = texture2D(uNormalTex, uvB).xyz * 2.0 - 1.0;
+          vec3 n = normalize(vec3(n1.x + n2.x, 2.2, n1.y + n2.y));
+          vec3 sunDir = normalize(vec3(0.45, 0.82, 0.35));
+          vec3 viewDir = normalize(cameraPosition - vWorldPos);
+          vec3 halfV = normalize(sunDir + viewDir);
+          specHighlight = pow(max(0.0, dot(n, halfV)), 28.0) * 0.42;
+          normalShimmer = (n.x + n.z) * 0.16;
+        } else {
+          normalShimmer = sin(uvA.x * 4.5 + uTime * 1.7) * cos(uvA.y * 4.5 - uTime * 1.4) * 0.06;
+        }
+
+        float crest = smoothstep(0.03, 0.22, vWaveH + normalShimmer);
+        vec3 base = mix(uDeep, uShallow, 0.42 + crest * 0.45) + vec3(0.95, 0.98, 1.0) * specHighlight;
+
+        float foamMask = 1.0;
+        if (uHasFoamTex > 0.5) {
+          float f1 = texture2D(uFoamTex, uvA * 1.35).a;
+          float f2 = texture2D(uFoamTex, uvB * 1.65).a;
+          foamMask = clamp(0.42 + max(f1, f2) * 0.95, 0.25, 1.35);
+        }
+
+        // Espuma alrededor de crestas y rocas / obstáculos en el agua
+        float foam = crest * 0.38 * uFoam * foamMask;
         for (int i = 0; i < 8; i++) {
           if (i >= uObstacleCount) break;
           float d = distance(vWorldPos.xz, uObstacles[i].xz);
           float ring = 1.0 - smoothstep(0.55, 1.85, d);
           float ringWave = 0.5 + 0.5 * sin(d * 8.0 - uTime * 4.2);
-          foam += ring * ringWave * 0.75 * uFoam;
+          foam += ring * ringWave * 0.75 * uFoam * foamMask;
         }
 
         // Onda expansiva donde entra el jugador
@@ -720,11 +776,11 @@ export function createWaterSurfaceMesh(
         if (dp < 3.6) {
           float age = max(0.0, uTime - uSplashTime);
           float pulse = (1.0 - smoothstep(0.0, 3.2, dp)) * (0.45 + 0.55 * sin(dp * 6.0 - uTime * 7.0));
-          foam += pulse * (age < 1.5 ? 0.9 : 0.35) * uFoam;
+          foam += pulse * (age < 1.5 ? 0.9 : 0.35) * uFoam * foamMask;
         }
 
-        vec3 finalCol = mix(base, vec3(0.92, 0.98, 1.0), clamp(foam, 0.0, 0.85));
-        gl_FragColor = vec4(finalCol, 0.80);
+        vec3 finalCol = mix(base, vec3(0.94, 0.99, 1.0), clamp(foam, 0.0, 0.9));
+        gl_FragColor = vec4(finalCol, clamp(0.76 + foam * 0.16, 0.74, 0.94));
       }
     `,
   });
@@ -739,109 +795,6 @@ export function createWaterSurfaceMesh(
 
 export function createWindFoliageInstancedMesh(
   cfg: WindFoliageConfig
-): {
-  mesh: THREE.InstancedMesh;
-  uniforms: {
-    uTime: { value: number };
-    uWindStrength: { value: number };
-    uWindSpeed: { value: number };
-    uPlayerPos: { value: THREE.Vector3 };
-    uInteractionRadius: { value: number };
-  };
-} {
-  const count = Math.max(1, cfg.instances.length);
-  const uniforms = {
-    uTime: { value: 0 },
-    uWindStrength: { value: cfg.windStrength ?? 0.38 },
-    uWindSpeed: { value: cfg.windSpeed ?? 2.4 },
-    uPlayerPos: { value: new THREE.Vector3(9999, -999, 9999) },
-    uInteractionRadius: { value: cfg.interactionRadius ?? 1.8 },
-  };
-
-  let geom: THREE.BufferGeometry;
-  if (cfg.kind === 'bush') {
-    geom = new THREE.DodecahedronGeometry(0.45, 0);
-    geom.translate(0, 0.35, 0);
-  } else if (cfg.kind === 'flower') {
-    geom = new THREE.ConeGeometry(0.18, 0.65, 5);
-    geom.translate(0, 0.32, 0);
-  } else {
-    // Brizna de hierba estrecha anclada en la base (y = 0..0.85)
-    geom = new THREE.ConeGeometry(0.14, 0.85, 4);
-    geom.translate(0, 0.425, 0);
-  }
-
-  const mat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(cfg.colorTip || '#4ade80'),
-    roughness: 0.78,
-    metalness: 0.05,
-  });
-
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uTime = uniforms.uTime;
-    shader.uniforms.uWindStrength = uniforms.uWindStrength;
-    shader.uniforms.uWindSpeed = uniforms.uWindSpeed;
-    shader.uniforms.uPlayerPos = uniforms.uPlayerPos;
-    shader.uniforms.uInteractionRadius = uniforms.uInteractionRadius;
-
-    shader.vertexShader =
-      `
-      uniform float uTime;
-      uniform float uWindStrength;
-      uniform float uWindSpeed;
-      uniform vec3 uPlayerPos;
-      uniform float uInteractionRadius;
-      ` +
-      shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        `
-        #include <begin_vertex>
-        float hMask = clamp(position.y * 1.15, 0.0, 1.0);
-        vec4 instOrigin = vec4(0.0, 0.0, 0.0, 1.0);
-        #ifdef USE_INSTANCING
-          instOrigin = instanceMatrix * instOrigin;
-        #endif
-        vec4 worldOrigin = modelMatrix * instOrigin;
-        float sway = sin(uTime * uWindSpeed + worldOrigin.x * 0.85 + worldOrigin.z * 0.65) * uWindStrength * hMask;
-        transformed.x += sway;
-        transformed.z += sway * 0.45;
-        vec2 away = worldOrigin.xz - uPlayerPos.xz;
-        float distP = length(away);
-        if (distP < uInteractionRadius && distP > 0.001) {
-          float push = (1.0 - distP / uInteractionRadius) * 0.72 * hMask;
-          vec2 dirP = away / distP;
-          transformed.x += dirP.x * push;
-          transformed.z += dirP.y * push;
-          transformed.y -= push * 0.35;
-        }
-        `
-      );
-  };
-
-  const inst = new THREE.InstancedMesh(geom, mat, count);
-  const dummy = new THREE.Object3D();
-  const baseCol = new THREE.Color(cfg.colorBase || '#15803d');
-  const tipCol = new THREE.Color(cfg.colorTip || '#4ade80');
-
-  if (cfg.instances.length === 0) {
-    dummy.position.set(0, -999, 0);
-    dummy.scale.set(0.001, 0.001, 0.001);
-    dummy.updateMatrix();
-    inst.setMatrixAt(0, dummy.matrix);
-  } else {
-    for (let i = 0; i < cfg.instances.length; i++) {
-      const it = cfg.instances[i];
-      dummy.position.set(it.x, it.y, it.z);
-      dummy.rotation.set(0, it.rotY, 0);
-      dummy.scale.setScalar(Math.max(0.25, it.scale));
-      dummy.updateMatrix();
-      inst.setMatrixAt(i, dummy.matrix);
-      inst.setColorAt(i, baseCol.clone().lerp(tipCol, 0.4 + ((i % 5) / 4) * 0.6));
-    }
-  }
-  inst.instanceMatrix.needsUpdate = true;
-  if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-  inst.computeBoundingSphere();
-
-  return { mesh: inst, uniforms };
+): VegetationFieldHandle {
+  return createUnifiedVegetationField(cfg);
 }

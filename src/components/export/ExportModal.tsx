@@ -100,6 +100,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         checkAsset(o.tilemap?.assetId, 'Tileset');
         checkAsset(o.mesh3d?.glbAssetId, 'Modelo 3D');
         checkAsset(o.mesh3d?.foliageConfig?.modelAssetId, 'Modelo scatter');
+        checkAsset(o.mesh3d?.foliageConfig?.leaves?.assetId ?? o.mesh3d?.foliageConfig?.assetId, 'Textura hoja vegetación');
+        checkAsset(o.mesh3d?.foliageConfig?.trunk?.assetId, 'Textura corteza vegetación');
         checkAsset(o.optimization?.lodAssetId, 'Modelo LOD');
         if (o.uiWidget?.js?.trim()) {
           const res = validateScriptSyntax(o.uiWidget.js);

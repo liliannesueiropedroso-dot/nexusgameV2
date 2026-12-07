@@ -25,8 +25,9 @@ import type {
   ProjectVariableValue,
   SceneData,
   StageResolution,
+  Vector2,
 } from '../core/types';
-import { getWorldColliders } from '../physics/collision2d';
+import { getWorldColliders, localToWorldPolygonPoints2D } from '../physics/collision2d';
 import { isObjectEffectivelyVisible } from '../runtime/visibilityHibernation';
 import type { SceneTransitionEffect } from '../runtime/sceneManager';
 import type {
@@ -44,6 +45,7 @@ import {
   parseHexRgb2D,
 } from './lighting2dMath';
 import { getTileCollisionKind } from '../tilemap/autotile2d';
+import { computeParallaxLayerLayout, computeYSortZIndex } from './depthAndParallax2d';
 
 export type RendererMode = 'editor' | 'preview';
 
@@ -108,6 +110,8 @@ export class PixiStageRenderer {
   private worldContainer = new Container();
   private stageBackdrop = new Graphics();
   private gridGraphics = new Graphics();
+  private parallaxContainer = new Container();
+  private parallaxPool = new Map<string, TilingSprite>();
   private sceneRoot = new Container();
   private lightingLayer = new Graphics();
   private lightingGlowContainer = new Container();
@@ -156,6 +160,7 @@ export class PixiStageRenderer {
   private runtimeVariables: Map<string, ProjectVariableValue> | undefined;
   private hoveredObjectId: string | null = null;
   private transitionEffect: SceneTransitionEffect | null = null;
+  private polygonDrawState: { objectId: string; colliderId: string; hoverStagePt: Vector2 | null } | null = null;
 
   constructor(hostElement: HTMLElement, mode: RendererMode = 'editor') {
     this.hostElement = hostElement;
@@ -190,8 +195,11 @@ export class PixiStageRenderer {
     app.canvas.style.height = '100%';
     this.hostElement.appendChild(app.canvas);
 
+    this.sceneRoot.sortableChildren = true;
+    this.parallaxContainer.sortableChildren = true;
     this.worldContainer.addChild(this.stageBackdrop);
     this.worldContainer.addChild(this.gridGraphics);
+    this.worldContainer.addChild(this.parallaxContainer);
     this.worldContainer.addChild(this.sceneRoot);
     this.worldContainer.addChild(this.lightingLayer);
     this.worldContainer.addChild(this.lightingGlowContainer);
@@ -228,6 +236,7 @@ export class PixiStageRenderer {
     assetBlobs: Map<string, Blob>;
     animationElapsed?: number;
     showDebugColliders?: boolean;
+    polygonDrawState?: { objectId: string; colliderId: string; hoverStagePt: Vector2 | null } | null;
   }): void {
     this.currentScene = params.scene;
     this.currentStage = params.stage;
@@ -236,7 +245,8 @@ export class PixiStageRenderer {
     this.currentSelectedIds = params.selectedIds;
     this.currentTool = params.tool;
     this.currentBlobs = params.assetBlobs;
-    this.showDebugColliders = Boolean(params.showDebugColliders);
+    this.showDebugColliders = Boolean(params.showDebugColliders || params.polygonDrawState);
+    this.polygonDrawState = params.polygonDrawState ?? null;
     if (params.animationElapsed !== undefined) {
       this.animationElapsed = params.animationElapsed;
     }
@@ -419,6 +429,7 @@ export class PixiStageRenderer {
 
     this.drawStageBackdrop();
     this.drawGrid();
+    this.drawParallaxLayers();
     this.rebuildSceneDisplayObjects();
     this.drawLighting2D();
     this.drawStageBorder();
@@ -744,8 +755,21 @@ export class PixiStageRenderer {
         continue;
       }
 
+      if (obj.colliders && obj.colliders.some((c) => c.enabled !== false && c.shape === 'polygon')) {
+        for (const pCol of obj.colliders) {
+          if (pCol.enabled === false || pCol.shape !== 'polygon') continue;
+          const worldPts = localToWorldPolygonPoints2D(obj, pCol, objectMap);
+          if (worldPts.length < 3) continue;
+          const pColor = pCol.layer === 'UI' ? 0xa855f7 : pCol.isSensor ? 0xf59e0b : 0x22d3ee;
+          g.poly(worldPts.flatMap((pt) => [pt.x, pt.y]), true);
+          g.fill({ color: pColor, alpha: 0.16 });
+          g.stroke({ width: 1.8 * invZoom, color: pColor, alpha: 0.96 });
+        }
+      }
+
       const cols = getWorldColliders(obj, objectMap);
       for (const col of cols) {
+        if (col.kind === 'polygon') continue;
         const color = col.isSmartPart
           ? 0x06b6d4
           : col.layer === 'UI'
@@ -820,14 +844,50 @@ export class PixiStageRenderer {
         const hs = 5.5 * invZoom;
         for (const h of colHandles) {
           const isCenter = h.type === 'col-move';
-          const fillCol = isCenter ? 0xf59e0b : 0x34d399;
-          if (isCenter) {
-            g.circle(h.stageX, h.stageY, hs);
+          const isPolyPt = h.type === 'col-poly-pt';
+          const fillCol = isCenter ? 0xf59e0b : isPolyPt ? 0x22d3ee : 0x34d399;
+          if (isCenter || isPolyPt) {
+            g.circle(h.stageX, h.stageY, isPolyPt ? hs * 0.95 : hs);
           } else {
             g.rect(h.stageX - hs * 0.85, h.stageY - hs * 0.85, hs * 1.7, hs * 1.7);
           }
           g.fill({ color: fillCol, alpha: 0.95 });
           g.stroke({ width: 1.4 * invZoom, color: 0x09090b });
+        }
+      }
+    }
+
+    // Vista previa interactiva al dibujar puntos de un colisionador poligonal en el lienzo
+    if (this.mode === 'editor' && this.polygonDrawState) {
+      const targetObj = objectMap.get(this.polygonDrawState.objectId);
+      const targetCol = targetObj?.colliders?.find((c) => c.id === this.polygonDrawState?.colliderId);
+      if (targetObj && targetCol) {
+        const pts = localToWorldPolygonPoints2D(targetObj, targetCol, objectMap);
+        const hover = this.polygonDrawState.hoverStagePt;
+        if (pts.length >= 1) {
+          g.moveTo(pts[0].x, pts[0].y);
+          for (let i = 1; i < pts.length; i++) {
+            g.lineTo(pts[i].x, pts[i].y);
+          }
+          if (hover) {
+            g.lineTo(hover.x, hover.y);
+          }
+          g.stroke({ width: 2 * invZoom, color: 0x22d3ee, alpha: 0.95 });
+          if (hover && pts.length >= 2) {
+            g.moveTo(hover.x, hover.y);
+            g.lineTo(pts[0].x, pts[0].y);
+            g.stroke({ width: 1.3 * invZoom, color: 0x38bdf8, alpha: 0.45 });
+          }
+          for (let i = 0; i < pts.length; i++) {
+            const isFirst = i === 0;
+            g.circle(pts[i].x, pts[i].y, (isFirst ? 6.5 : 4.8) * invZoom);
+            g.fill({ color: isFirst ? 0xfacc15 : 0x22d3ee, alpha: 0.98 });
+            g.stroke({ width: 1.5 * invZoom, color: 0x09090b });
+          }
+        }
+        if (hover) {
+          g.circle(hover.x, hover.y, 4 * invZoom);
+          g.fill({ color: 0x38bdf8, alpha: 0.65 });
         }
       }
     }
@@ -952,6 +1012,84 @@ export class PixiStageRenderer {
       g.rect(bounds.minX, bounds.minY, bounds.width, bounds.height);
     }
     g.fill({ color: bgHex, alpha: 1 });
+  }
+
+  private drawParallaxLayers(): void {
+    const layers = this.currentScene?.parallaxLayers;
+    if (!this.currentScene || !layers || layers.length === 0) {
+      if (this.parallaxPool.size > 0) {
+        for (const spr of this.parallaxPool.values()) {
+          spr.visible = false;
+        }
+      }
+      return;
+    }
+
+    const bounds = resolveWorldBounds2D(this.currentScene.cameraConfig, this.currentStage);
+    const boxX = this.mode === 'preview' ? 0 : bounds.minX;
+    const boxY = this.mode === 'preview' ? 0 : bounds.minY;
+    const boxW = this.mode === 'preview' ? this.currentStage.width : bounds.width;
+    const boxH = this.mode === 'preview' ? this.currentStage.height : bounds.height;
+    const camX = this.mode === 'preview' ? this.cameraFollowOffset.x : 0;
+    const camY = this.mode === 'preview' ? this.cameraFollowOffset.y : 0;
+    const elapsedSec = this.mode === 'preview' ? this.animationElapsed : 0;
+
+    const activeIds = new Set<string>();
+    const sorted = [...layers].sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
+
+    sorted.forEach((layer, idx) => {
+      if (layer.visible === false || !layer.assetId) return;
+      const texEntry = this.textureCache.get(layer.assetId);
+      if (!texEntry || texEntry.texture.width <= 0 || texEntry.texture.height <= 0) return;
+
+      activeIds.add(layer.id);
+      let spr = this.parallaxPool.get(layer.id);
+      if (!spr) {
+        spr = new TilingSprite({
+          texture: texEntry.texture,
+          width: Math.max(1, boxW),
+          height: Math.max(1, boxH),
+        });
+        this.parallaxPool.set(layer.id, spr);
+        this.parallaxContainer.addChild(spr);
+      } else if (spr.texture !== texEntry.texture) {
+        spr.texture = texEntry.texture;
+      }
+
+      const layout = computeParallaxLayerLayout({
+        layer,
+        camX,
+        camY,
+        elapsedSec,
+        boxX,
+        boxY,
+        boxW,
+        boxH,
+        texW: texEntry.texture.width,
+        texH: texEntry.texture.height,
+      });
+
+      spr.visible = true;
+      spr.zIndex = (layer.zIndex ?? idx) * 10 + idx;
+      spr.position.set(layout.x, layout.y);
+      spr.width = layout.width;
+      spr.height = layout.height;
+      spr.tileScale.set(layout.scaleX, layout.scaleY);
+      spr.tilePosition.set(layout.tilePosX, layout.tilePosY);
+      spr.alpha = layout.alpha;
+    });
+
+    for (const [id, spr] of this.parallaxPool.entries()) {
+      if (!activeIds.has(id)) {
+        if (layers.some((l) => l.id === id)) {
+          spr.visible = false;
+        } else {
+          if (spr.parent) spr.parent.removeChild(spr);
+          spr.destroy({ texture: false, textureSource: false });
+          this.parallaxPool.delete(id);
+        }
+      }
+    }
   }
 
   private drawGrid(): void {
@@ -1217,7 +1355,9 @@ export class PixiStageRenderer {
     const displayMap = new Map<string, Container>();
     const objectMap = buildObjectMap(objects);
 
-    for (const obj of objects) {
+    const sceneYSortEnabled = Boolean(this.currentScene.ySortEnabled);
+    for (let objIdx = 0; objIdx < objects.length; objIdx += 1) {
+      const obj = objects[objIdx];
       const sig = this.computeObjectVisualSig(obj);
       let cached = this.nodeCache.get(obj.id);
       if (!cached || cached.sig !== sig) {
@@ -1241,6 +1381,7 @@ export class PixiStageRenderer {
         obj.transform.scaleY * (squash?.sy ?? 1) * (obj.sprite?.flipY ? -1 : 1)
       );
       node.alpha = Math.max(0, Math.min(1, obj.opacity));
+      node.zIndex = computeYSortZIndex(obj, objectMap, sceneYSortEnabled, objIdx);
       const effVisible = isObjectEffectivelyVisible(obj, objectMap);
       node.visible = effVisible;
 
@@ -1992,6 +2133,11 @@ export class PixiStageRenderer {
     this.destroyed = true;
     this.initialized = false;
     this.clearFrameTextures();
+    for (const spr of this.parallaxPool.values()) {
+      if (spr.parent) spr.parent.removeChild(spr);
+      spr.destroy({ texture: false, textureSource: false });
+    }
+    this.parallaxPool.clear();
     for (const entry of this.nodeCache.values()) {
       this.disposeCachedNode(entry);
     }

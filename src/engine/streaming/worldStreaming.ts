@@ -244,6 +244,8 @@ function collectObjectAssetDeps(obj: GameObjectData): string[] {
     if (obj.mesh3d.aoAssetId) deps.add(obj.mesh3d.aoAssetId);
     if (obj.mesh3d.emissiveAssetId) deps.add(obj.mesh3d.emissiveAssetId);
     if (obj.mesh3d.foliageConfig?.assetId) deps.add(obj.mesh3d.foliageConfig.assetId);
+    if (obj.mesh3d.foliageConfig?.leaves?.assetId) deps.add(obj.mesh3d.foliageConfig.leaves.assetId);
+    if (obj.mesh3d.foliageConfig?.trunk?.assetId) deps.add(obj.mesh3d.foliageConfig.trunk.assetId);
     if (obj.mesh3d.foliageConfig?.modelAssetId) deps.add(obj.mesh3d.foliageConfig.modelAssetId);
   }
   return Array.from(deps);

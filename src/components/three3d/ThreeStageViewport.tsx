@@ -11,6 +11,7 @@ import {
   Combine,
   Compass,
   Droplets,
+  Eraser,
   Eye,
   Fence,
   Focus,
@@ -55,7 +56,14 @@ import { createGameObject } from '../../engine/objects/factory';
 import {
   createSoftBodySimulation,
   getBoatPontoonLocalOffsets,
+  stepSoftBodySimulation,
+  type SoftBodySimulationState,
 } from '../../engine/physics/softBodyPhysics';
+import {
+  buildClothVisualHandle,
+  syncClothVisualHandle,
+  type ClothVisualHandle,
+} from '../../engine/three3d/clothVisualBuilder';
 import { buildWorldTrimeshData, extractWorldTrimeshFromObject3D } from '../../engine/physics3d/trimeshCollider';
 import { performCsgOperation } from '../../engine/three3d/csgOperations';
 import { buildModularGeometry } from '../../engine/three3d/geometryBuilders';
@@ -79,10 +87,17 @@ import {
   computeMagneticFenceSnap,
   createSkyDomeMesh,
   createWaterSurfaceMesh,
-  createWindFoliageInstancedMesh,
   groundHeightAt,
-  scatterFoliageInstances,
 } from '../../engine/three3d/terrainSystem';
+import {
+  createUnifiedVegetationField,
+  eraseVegetationInstances,
+  getSpeciesPreset,
+  resolveWindFoliageConfig,
+  scatterVegetationInstances,
+  VEGETATION_SPECIES_LIST,
+  type VegetationFieldHandle,
+} from '../../engine/vegetation';
 import {
   carveRiverAlongSpline,
   resampleSpline3D,
@@ -167,6 +182,7 @@ type ViewportBrushMode =
   | 'sculpt_flatten'
   | 'sculpt_paint'
   | 'scatter'
+  | 'scatter_erase'
   | 'fence'
   | 'spline_draw';
 
@@ -300,6 +316,23 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
   const [brushMode, setBrushMode] = useState<ViewportBrushMode>('gizmo');
   const [brushRadius, setBrushRadius] = useState(4);
   const [paintChannel, setPaintChannel] = useState<0 | 1 | 2 | 3>(0);
+  const [scatterSpeciesId, setScatterSpeciesId] = useState<string>('tall_grass');
+  const [scatterDensity, setScatterDensity] = useState<number>(16);
+
+  const selectedGrassSpeciesId = useMemo(() => {
+    if (selectedIds.length === 0) return null;
+    const primary = scene.objects.find((o) => o.id === selectedIds[0]);
+    if (primary?.type === 'mesh_3d' && primary.mesh3d?.shape === 'grass_field') {
+      return resolveWindFoliageConfig(primary.mesh3d.foliageConfig).speciesId;
+    }
+    return null;
+  }, [scene.objects, selectedIds]);
+
+  useEffect(() => {
+    if (selectedGrassSpeciesId) {
+      setScatterSpeciesId(selectedGrassSpeciesId);
+    }
+  }, [selectedGrassSpeciesId]);
   const [activeSplineId, setActiveSplineId] = useState<string | null>(null);
   const [splineWidth, setSplineWidth] = useState<number>(4.5);
   const [glbLoadRevision, setGlbLoadRevision] = useState(0);
@@ -344,6 +377,8 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     texCache: Map<string, THREE.Texture>;
     defaultEnvTex: THREE.Texture;
     animatedUniforms: Array<{ uTime: { value: number } }>;
+    foliageHandles: VegetationFieldHandle[];
+    clothPreviewSims: Array<{ handle: ClothVisualHandle; sim: SoftBodySimulationState; origin: { x: number; y: number; z: number } }>;
     skyMesh: THREE.Mesh | null;
     isSoftwareGl: boolean;
     requestRender: () => void;
@@ -363,6 +398,8 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     brushMode,
     brushRadius,
     paintChannel,
+    scatterSpeciesId,
+    scatterDensity,
     activeSplineId,
     splineWidth,
     onSelectObjects,
@@ -385,6 +422,8 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     brushMode,
     brushRadius,
     paintChannel,
+    scatterSpeciesId,
+    scatterDensity,
     activeSplineId,
     splineWidth,
     onSelectObjects,
@@ -548,6 +587,11 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       ) {
         presetViewDirRef.current = null;
         setCameraViewPreset('free');
+      }
+      if (threeRef.current?.foliageHandles?.length) {
+        for (const fh of threeRef.current.foliageHandles) {
+          fh.update(shaderTime, 0, camera.position, null);
+        }
       }
       requestRender();
     };
@@ -821,29 +865,125 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
         return;
       }
 
-      if (mode === 'scatter' && isInitialClick) {
-        let foliageObj = currentList.find(
-          (o) => o.type === 'mesh_3d' && o.mesh3d?.shape === 'grass_field'
+      if (mode === 'scatter' || mode === 'scatter_erase') {
+        if (
+          !isInitialClick &&
+          lastFencePos &&
+          Math.hypot(pt.x - lastFencePos.x, pt.z - lastFencePos.z) < Math.max(0.85, curState.brushRadius * 0.45)
+        ) {
+          return;
+        }
+        lastFencePos = { x: pt.x, z: pt.z };
+
+        if (mode === 'scatter_erase') {
+          const eraseRadius = Math.max(0.8, curState.brushRadius);
+          let changed = false;
+          const selectedSet = new Set(curState.selectedIds);
+          const hasSelectedGrass = currentList.some(
+            (o) => selectedSet.has(o.id) && o.type === 'mesh_3d' && o.mesh3d?.shape === 'grass_field'
+          );
+          const updated = currentList.map((o) => {
+            if (o.type !== 'mesh_3d' || o.mesh3d?.shape !== 'grass_field' || !o.mesh3d.foliageConfig) {
+              return o;
+            }
+            if (hasSelectedGrass && !selectedSet.has(o.id)) return o;
+            const prevInst = o.mesh3d.foliageConfig.instances ?? [];
+            const nextInst = eraseVegetationInstances(prevInst, pt.x, pt.z, eraseRadius);
+            if (nextInst.length === prevInst.length) return o;
+            changed = true;
+            return {
+              ...o,
+              mesh3d: {
+                ...o.mesh3d,
+                foliageConfig: {
+                  ...o.mesh3d.foliageConfig,
+                  instances: nextInst,
+                },
+              },
+            };
+          });
+          if (changed) {
+            brushWorkingObjects = updated;
+            if (isInitialClick) curState.onCommitObjectsChange(updated);
+            else curState.onPreviewObjectsChange(updated);
+          }
+          return;
+        }
+
+        const preset = getSpeciesPreset(curState.scatterSpeciesId);
+        const selectedGrass = currentList.find(
+          (o) =>
+            curState.selectedIds.includes(o.id) &&
+            o.type === 'mesh_3d' &&
+            o.mesh3d?.shape === 'grass_field' &&
+            (o.mesh3d.foliageConfig?.speciesId ?? o.mesh3d.foliageConfig?.kind) === preset.id
         );
+        let foliageObj =
+          selectedGrass ??
+          currentList.find(
+            (o) =>
+              o.type === 'mesh_3d' &&
+              o.mesh3d?.shape === 'grass_field' &&
+              (o.mesh3d.foliageConfig?.speciesId ?? o.mesh3d.foliageConfig?.kind) === preset.id
+          );
         let working = currentList;
         if (!foliageObj) {
           foliageObj = createGameObject('mesh_3d', currentList, {
-            name: 'Campo_Hierba',
+            name: preset.kind === 'tree' ? `Bosque_${preset.id}` : `Vegetacion_${preset.id}`,
             shape3d: 'grass_field',
             x3d: 0,
             y3d: 0,
             z3d: 0,
           });
+          if (foliageObj.mesh3d) {
+            foliageObj.mesh3d.foliageConfig = {
+              kind: preset.kind,
+              speciesId: preset.id,
+              seed: 4219,
+              colorBase: preset.colorBase,
+              colorTip: preset.colorTip,
+              windStrength: preset.wind.strength,
+              windSpeed: preset.wind.speed,
+              windDirDeg: preset.wind.dirDeg,
+              gustStrength: preset.wind.gustStrength,
+              gustFreq: preset.wind.gustFreq,
+              stiffness: preset.wind.stiffness,
+              gustResponse: preset.wind.gustResponse,
+              shakeVsBend: preset.wind.shakeVsBend,
+              interactionRadius: preset.interactionRadius,
+              trampleRecoverySec: preset.wind.trampleRecoverySec,
+              alignToNormal: preset.alignToNormal,
+              avoidRoads: preset.placement.avoidRoads,
+              avoidWater: preset.placement.avoidWater,
+              maxSlopeDeg: preset.placement.maxSlopeDeg,
+              lodNear: preset.lodNear,
+              lodMid: preset.lodMid,
+              lodFar: preset.lodFar,
+              trunkCollider: preset.trunkCollider,
+              trunkColliderRadius: preset.trunkColliderRadius,
+              trunk: preset.trunk ? { ...preset.trunk } : undefined,
+              branches: preset.branches ? { ...preset.branches } : undefined,
+              leaves: preset.leaves ? { ...preset.leaves } : undefined,
+              instances: [],
+            };
+          }
           working = [...currentList, foliageObj];
         }
-        const existingInst = foliageObj.mesh3d?.foliageConfig?.instances ?? [];
-        const nextInst = scatterFoliageInstances(
+        const existingCfg = foliageObj.mesh3d?.foliageConfig;
+        const resolvedCfg = resolveWindFoliageConfig(existingCfg);
+        const existingInst = existingCfg?.instances ?? [];
+        const strokeDensity =
+          preset.kind === 'tree'
+            ? Math.max(1, Math.min(8, Math.round(curState.scatterDensity * 0.2)))
+            : Math.max(2, curState.scatterDensity);
+        const nextInst = scatterVegetationInstances(
           { ...curState.scene, objects: working },
           existingInst,
           pt.x,
           pt.z,
-          Math.max(1.5, curState.brushRadius),
-          16
+          Math.max(1.2, curState.brushRadius),
+          strokeDensity,
+          resolvedCfg
         );
         const updated = working.map((o) =>
           o.id === foliageObj!.id && o.mesh3d
@@ -852,19 +992,16 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
                 mesh3d: {
                   ...o.mesh3d,
                   foliageConfig: {
-                    kind: o.mesh3d.foliageConfig?.kind ?? 'grass',
-                    windStrength: o.mesh3d.foliageConfig?.windStrength ?? 0.38,
-                    windSpeed: o.mesh3d.foliageConfig?.windSpeed ?? 2.4,
-                    interactionRadius: o.mesh3d.foliageConfig?.interactionRadius ?? 1.8,
-                    colorBase: o.mesh3d.foliageConfig?.colorBase ?? '#15803d',
-                    colorTip: o.mesh3d.foliageConfig?.colorTip ?? '#4ade80',
+                    ...(o.mesh3d.foliageConfig ?? resolvedCfg),
                     instances: nextInst,
                   },
                 },
               }
             : o
         );
-        curState.onCommitObjectsChange(updated);
+        brushWorkingObjects = updated;
+        if (isInitialClick) curState.onCommitObjectsChange(updated);
+        else curState.onPreviewObjectsChange(updated);
         return;
       }
 
@@ -1103,7 +1240,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
 
       if (!isBrushPainting) return;
       const mode = latestRef.current.brushMode;
-      if (mode === 'gizmo' || mode === 'scatter' || mode === 'box_select') return;
+      if (mode === 'gizmo' || mode === 'box_select') return;
       const pt = raycastWorldPoint(e.clientX, e.clientY);
       if (pt) applyBrushStrokeAt(pt, mode, false);
     };
@@ -1313,6 +1450,8 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       texCache,
       defaultEnvTex: envTex,
       animatedUniforms: [],
+      foliageHandles: [],
+      clothPreviewSims: [],
       skyMesh: null,
       isSoftwareGl,
       requestRender,
@@ -1323,14 +1462,21 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     }
     requestRender();
 
-    // Animar agua/nubes/hierba suavemente en GPU real (y en software bajo demanda para no saturar)
+    // Animar agua/nubes/vegetación/telas suavemente en GPU/Verlet real
     let shaderTime = 0;
     const shaderTimerId = window.setInterval(() => {
       const ctx = threeRef.current;
-      if (!ctx || ctx.isSoftwareGl || ctx.animatedUniforms.length === 0 || isDraggingGizmoRef.current) return;
+      if (!ctx || ctx.isSoftwareGl || (ctx.animatedUniforms.length === 0 && ctx.foliageHandles.length === 0 && ctx.clothPreviewSims.length === 0) || isDraggingGizmoRef.current) return;
       shaderTime += 0.033;
       for (const u of ctx.animatedUniforms) {
         u.uTime.value = shaderTime;
+      }
+      for (const fh of ctx.foliageHandles) {
+        fh.update(shaderTime, 0.033, camera.position, null);
+      }
+      for (const cp of ctx.clothPreviewSims) {
+        stepSoftBodySimulation(cp.sim, 0.016, () => -999);
+        syncClothVisualHandle(cp.handle, cp.sim, cp.origin);
       }
       ctx.requestRender();
     }, 33);
@@ -1393,6 +1539,8 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     threeScene.environment = ctx.defaultEnvTex;
 
     ctx.animatedUniforms = [];
+    ctx.foliageHandles = [];
+    ctx.clothPreviewSims = [];
     ctx.skyMesh = null;
 
     const lCfg = scene.lighting;
@@ -1608,21 +1756,45 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
             deepColor: '#0c4a6e',
             foamIntensity: 0.85,
           };
-          const waterRes = createWaterSurfaceMesh(wCfg, obstaclePositions);
+          const waterFoamTex = resolveTexture(wCfg.foamTextureAssetId, true);
+          const waterNormalTex = resolveTexture(wCfg.normalTextureAssetId, false);
+          const waterRes = createWaterSurfaceMesh(wCfg, obstaclePositions, {
+            foamTexture: waterFoamTex,
+            normalTexture: waterNormalTex,
+          });
           disposer.trackGeometry(waterRes.mesh.geometry);
           disposer.trackMaterial(waterRes.mesh.material);
           group.add(waterRes.mesh);
           ctx.animatedUniforms.push(waterRes.uniforms);
         } else if (mCfg.shape === 'grass_field') {
           const fCfg = mCfg.foliageConfig ?? {
-            kind: 'grass',
+            kind: 'tall_grass',
+            speciesId: 'tall_grass',
             instances: [],
-            windStrength: 0.38,
-            windSpeed: 2.4,
-            interactionRadius: 1.8,
+            windStrength: 0.42,
+            windSpeed: 2.5,
+            interactionRadius: 1.9,
             colorBase: '#15803d',
-            colorTip: '#4ade80',
+            colorTip: '#86efac',
           };
+          const leafTex = resolveTexture(fCfg.leaves?.assetId ?? fCfg.assetId, true);
+          const barkTex = resolveTexture(fCfg.trunk?.assetId, true);
+          const mountUnifiedVegetation = () => {
+            const vegHandle = createUnifiedVegetationField(fCfg, {
+              leafTexture: leafTex,
+              barkTexture: barkTex,
+              alignToNormalScene: scene,
+              castShadow: mCfg.castShadow,
+              receiveShadow: mCfg.receiveShadow,
+              isSoftwareGl: ctx.isSoftwareGl,
+            });
+            for (const g of vegHandle.disposableGeometries) disposer.trackGeometry(g);
+            for (const m of vegHandle.disposableMaterials) disposer.trackMaterial(m);
+            vegHandle.update(0, 0, ctx.camera.position, null);
+            group.add(vegHandle.mesh);
+            ctx.foliageHandles.push(vegHandle);
+          };
+
           if (fCfg.modelAssetId && fCfg.instances.length > 0) {
             const scatterKey = `${fCfg.modelAssetId}:norm1`;
             const cachedScatter = glbCache.get(scatterKey);
@@ -1666,18 +1838,10 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
                 instMesh.instanceMatrix.needsUpdate = true;
                 group.add(instMesh);
               } else {
-                const grassRes = createWindFoliageInstancedMesh(fCfg);
-                disposer.trackGeometry(grassRes.mesh.geometry);
-                disposer.trackMaterial(grassRes.mesh.material);
-                group.add(grassRes.mesh);
-                ctx.animatedUniforms.push(grassRes.uniforms);
+                mountUnifiedVegetation();
               }
             } else {
-              const grassRes = createWindFoliageInstancedMesh(fCfg);
-              disposer.trackGeometry(grassRes.mesh.geometry);
-              disposer.trackMaterial(grassRes.mesh.material);
-              group.add(grassRes.mesh);
-              ctx.animatedUniforms.push(grassRes.uniforms);
+              mountUnifiedVegetation();
               const blob = assetBlobs.get(fCfg.modelAssetId);
               if (blob) {
                 const targetKey = scatterKey;
@@ -1690,11 +1854,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
               }
             }
           } else {
-            const grassRes = createWindFoliageInstancedMesh(fCfg);
-            disposer.trackGeometry(grassRes.mesh.geometry);
-            disposer.trackMaterial(grassRes.mesh.material);
-            group.add(grassRes.mesh);
-            ctx.animatedUniforms.push(grassRes.uniforms);
+            mountUnifiedVegetation();
           }
         } else if (mCfg.shape === 'glb' && mCfg.glbAssetId) {
           const isUnpackedNode = Boolean(mCfg.glbNodePath);
@@ -1891,28 +2051,47 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           group.add(mesh);
         }
 
-        // Previsualización de Cuerdas / Puentes / Gel / Arena Soft-Body
+        // Previsualización de Cuerdas / Puentes / Gel / Arena / Telas Soft-Body
         if (obj.softBody?.enabled) {
           const sb = createSoftBodySimulation(obj.softBody, 0, 0, 0);
-          const nodeGeom = disposer.trackGeometry(new THREE.SphereGeometry(sb.radius, 8, 6));
-          const nodeMat = disposer.trackMaterial(
-            new THREE.MeshStandardMaterial({ color: sb.color, roughness: 0.55 })
-          );
-          for (const n of sb.nodes) {
-            const nm = new THREE.Mesh(nodeGeom, nodeMat);
-            nm.position.set(n.x, n.y, n.z);
-            group.add(nm);
-          }
-          if (sb.constraints.length > 0) {
-            const linePts: THREE.Vector3[] = [];
-            for (const c of sb.constraints) {
-              const a = sb.nodes[c.a];
-              const b = sb.nodes[c.b];
-              linePts.push(new THREE.Vector3(a.x, a.y, a.z), new THREE.Vector3(b.x, b.y, b.z));
+          if (sb.kind === 'cloth') {
+            for (let wi = 0; wi < 18; wi++) {
+              stepSoftBodySimulation(sb, 0.016, () => -999);
             }
-            const lGeo = disposer.trackGeometry(new THREE.BufferGeometry().setFromPoints(linePts));
-            const lMat = disposer.trackMaterial(new THREE.LineBasicMaterial({ color: sb.color }));
-            group.add(new THREE.LineSegments(lGeo, lMat));
+            const clothTex = resolveTexture(obj.softBody.textureAssetId, true);
+            const clothHandle = buildClothVisualHandle(sb, {
+              texture: clothTex,
+              showSkeletonHelper: Boolean(obj.softBody.useDynamicSkeleton),
+            });
+            disposer.trackGeometry(clothHandle.geometry);
+            disposer.trackMaterial(clothHandle.material);
+            group.add(clothHandle.group);
+            ctx.clothPreviewSims.push({
+              handle: clothHandle,
+              sim: sb,
+              origin: { x: 0, y: 0, z: 0 },
+            });
+          } else {
+            const nodeGeom = disposer.trackGeometry(new THREE.SphereGeometry(sb.radius, 8, 6));
+            const nodeMat = disposer.trackMaterial(
+              new THREE.MeshStandardMaterial({ color: sb.color, roughness: 0.55 })
+            );
+            for (const n of sb.nodes) {
+              const nm = new THREE.Mesh(nodeGeom, nodeMat);
+              nm.position.set(n.x, n.y, n.z);
+              group.add(nm);
+            }
+            if (sb.constraints.length > 0) {
+              const linePts: THREE.Vector3[] = [];
+              for (const c of sb.constraints) {
+                const a = sb.nodes[c.a];
+                const b = sb.nodes[c.b];
+                linePts.push(new THREE.Vector3(a.x, a.y, a.z), new THREE.Vector3(b.x, b.y, b.z));
+              }
+              const lGeo = disposer.trackGeometry(new THREE.BufferGeometry().setFromPoints(linePts));
+              const lMat = disposer.trackMaterial(new THREE.LineBasicMaterial({ color: sb.color }));
+              group.add(new THREE.LineSegments(lGeo, lMat));
+            }
           }
         }
 
@@ -3360,7 +3539,8 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
             ['sculpt_smooth', 'Suavizar terreno', Brush],
             ['sculpt_flatten', 'Aplanar terreno', Minimize2],
             ['sculpt_paint', 'Pintar textura', Paintbrush],
-            ['scatter', 'Esparcir hierba', Sprout],
+            ['scatter', 'Esparcir vegetación', Sprout],
+            ['scatter_erase', 'Borrar vegetación', Eraser],
             ['fence', 'Valla magnética', Fence],
             ['spline_draw', 'Spline 3D', Route],
           ] as Array<[ViewportBrushMode, string, typeof Mountain]>
@@ -3373,7 +3553,9 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
             title={bLabel}
             className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium ${
               brushMode === bMode
-                ? 'bg-emerald-600/30 text-emerald-200 ring-1 ring-emerald-500/60'
+                ? bMode === 'scatter_erase'
+                  ? 'bg-rose-600/30 text-rose-200 ring-1 ring-rose-500/60'
+                  : 'bg-emerald-600/30 text-emerald-200 ring-1 ring-emerald-500/60'
                 : 'text-zinc-400 hover:bg-[#232838] hover:text-zinc-100'
             }`}
           >
@@ -3383,7 +3565,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
         ))}
 
         {brushMode !== 'gizmo' && brushMode !== 'box_select' && brushMode !== 'spline_draw' && (
-          <div className="flex items-center gap-1.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-200">
+          <div className="flex flex-wrap items-center gap-1.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-200">
             <label className="flex items-center gap-1">
               <span>Radio</span>
               <input
@@ -3410,6 +3592,51 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
                 <option value={2}>Roca</option>
                 <option value={3}>Arena</option>
               </select>
+            )}
+            {(brushMode === 'scatter' || brushMode === 'scatter_erase') && (
+              <>
+                {brushMode === 'scatter' && (
+                  <>
+                    <select
+                      aria-label="Especie del pincel de vegetación"
+                      value={scatterSpeciesId}
+                      onChange={(e) => setScatterSpeciesId(e.target.value)}
+                      className="rounded border border-[#32384a] bg-[#141722] px-1.5 py-0.5 text-[11px] text-zinc-100"
+                    >
+                      {VEGETATION_SPECIES_LIST.map((sp) => (
+                        <option key={sp.id} value={sp.id}>
+                          {sp.kind === 'tree' ? '🌳' : sp.kind === 'reed' ? '🌾' : sp.kind === 'flower' ? '🌸' : '🌿'} {sp.name}
+                        </option>
+                      ))}
+                    </select>
+                    <label className="flex items-center gap-1">
+                      <span>Dens.</span>
+                      <input
+                        type="range"
+                        min={2}
+                        max={36}
+                        step={2}
+                        aria-label="Densidad de siembra"
+                        value={scatterDensity}
+                        onChange={(e) => setScatterDensity(Number(e.target.value))}
+                        className="w-14 accent-lime-400"
+                      />
+                      <span className="font-mono w-5">{scatterDensity}</span>
+                    </label>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setBrushMode(brushMode === 'scatter_erase' ? 'scatter' : 'scatter_erase')}
+                  className={`rounded px-1.5 py-0.5 text-[10.5px] font-semibold ${
+                    brushMode === 'scatter_erase'
+                      ? 'bg-emerald-600/30 text-emerald-100'
+                      : 'bg-rose-600/25 text-rose-200'
+                  }`}
+                >
+                  {brushMode === 'scatter_erase' ? 'Volver a Sembrar' : 'Modo Borrador'}
+                </button>
+              </>
             )}
           </div>
         )}

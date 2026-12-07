@@ -17,11 +17,15 @@ import {
 } from '../physics/characterController2d';
 import {
   canLayersCollide,
+  computeWorldColliderMTV,
   getWorldColliders,
+  shouldObjectActAsSolid2D,
+  worldCollidersOverlap,
   type WorldCollider,
 } from '../physics/collision2d';
 import type {
   ActionDefinition,
+  AnimDirection8,
   GameMechanic,
   GameObjectData,
   I18nLocale,
@@ -260,15 +264,7 @@ export interface SimulationState {
   tileDamageZones?: Array<{ left: number; right: number; top: number; bottom: number; dps: number }>;
 }
 
-interface SolidBox {
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
-  layer: WorldCollider['layer'];
-  mask?: WorldCollider['mask'];
-  oneWay?: boolean;
-}
+type SolidBox = WorldCollider;
 
 function getHealthComponent(obj: GameObjectData) {
   return obj.components.find(
@@ -323,8 +319,7 @@ function collectSolidBoxes(
   for (const obj of objects) {
     if (!isObjectEffectivelyVisible(obj, objectMap)) continue;
     const hasSolid = obj.components.some((c) => c.enabled && c.type === 'solid');
-    const isStaticBody = obj.rigidbody?.bodyType === 'static';
-    if (!hasSolid && !isStaticBody) continue;
+    if (!shouldObjectActAsSolid2D(obj)) continue;
 
     if (obj.type === 'tilemap' && obj.tilemap && hasSolid) {
       const tm = obj.tilemap;
@@ -354,10 +349,16 @@ function collectSolidBoxes(
           continue;
         }
         boxes.push({
+          kind: 'box',
+          objectId: obj.id,
+          colliderId: `tile_${col}_${row}`,
+          isSensor: false,
           left,
           right: left + tw,
           top,
           bottom: top + th,
+          cx: left + tw * 0.5,
+          cy: top + th * 0.5,
           layer: obj.layer ?? 'Ground',
           oneWay: tileMeta.kind === 'one_way',
         });
@@ -366,14 +367,7 @@ function collectSolidBoxes(
       const cols = getWorldColliders(obj, objectMap);
       for (const c of cols) {
         if (c.isSensor) continue;
-        boxes.push({
-          left: c.left,
-          right: c.right,
-          top: c.top,
-          bottom: c.bottom,
-          layer: c.layer,
-          mask: c.mask,
-        });
+        boxes.push(c);
       }
     }
   }
@@ -388,9 +382,12 @@ function getMoverSolidColliders(
 }
 
 function boxOverlaps(
-  a: { left: number; right: number; top: number; bottom: number },
+  a: WorldCollider,
   b: SolidBox
 ): boolean {
+  if (a.kind !== 'box' || b.kind !== 'box') {
+    return worldCollidersOverlap(a, b);
+  }
   return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 }
 
@@ -417,51 +414,50 @@ function resolveAxisHorizontal(
   objectMap: Map<string, GameObjectData>
 ): boolean {
   let collided = false;
-  const cols = getMoverSolidColliders(obj, objectMap);
-  for (const col of cols) {
-    for (const solid of solids) {
-      if (solid.oneWay) continue;
-      if (!canLayersCollide(col.layer, solid.layer, col.mask, solid.mask)) continue;
-      if (boxOverlaps(col, solid)) {
-        collided = true;
-        if (body.vx > 0) {
-          applyStagePushout(obj, -(col.right - solid.left), 0, objectMap);
-        } else if (body.vx < 0) {
-          applyStagePushout(obj, solid.right - col.left, 0, objectMap);
+  for (let pass = 0; pass < 3; pass++) {
+    let adjusted = false;
+    const cols = getMoverSolidColliders(obj, objectMap);
+    for (const col of cols) {
+      for (const solid of solids) {
+        if (solid.oneWay || solid.objectId === obj.id) continue;
+        if (!canLayersCollide(col.layer, solid.layer, col.mask, solid.mask)) continue;
+        if (col.kind === 'box' && solid.kind === 'box') {
+          if (col.left < solid.right && col.right > solid.left && col.top < solid.bottom && col.bottom > solid.top) {
+            collided = true;
+            if (body.vx > 0) {
+              applyStagePushout(obj, -(col.right - solid.left), 0, objectMap);
+            } else if (body.vx < 0) {
+              applyStagePushout(obj, solid.right - col.left, 0, objectMap);
+            } else if (col.cx < solid.cx) {
+              applyStagePushout(obj, -(col.right - solid.left), 0, objectMap);
+            } else {
+              applyStagePushout(obj, solid.right - col.left, 0, objectMap);
+            }
+            body.vx = 0;
+            adjusted = true;
+            break;
+          }
+        } else {
+          const mtv = computeWorldColliderMTV(col, solid);
+          if (mtv && (Math.abs(mtv.x) > 1e-4 || Math.abs(mtv.y) > 1e-4)) {
+            collided = true;
+            if (mtv.y < 0 && Math.abs(mtv.y) <= Math.abs(mtv.x) * 1.45 && body.vy >= -20) {
+              // Rampa suave en polígono o círculo: permite subir pendientes al caminar
+              applyStagePushout(obj, mtv.x, mtv.y, objectMap);
+            } else {
+              applyStagePushout(obj, mtv.x, 0, objectMap);
+              if (Math.abs(mtv.x) >= Math.abs(mtv.y) * 0.5) body.vx = 0;
+            }
+            adjusted = true;
+            break;
+          }
         }
-        body.vx = 0;
-        resolveAxisHorizontalRecursive(obj, body, solids, objectMap, 2);
-        return true;
       }
+      if (adjusted) break;
     }
+    if (!adjusted) break;
   }
   return collided;
-}
-
-function resolveAxisHorizontalRecursive(
-  obj: GameObjectData,
-  body: BodyPhysicsState,
-  solids: SolidBox[],
-  objectMap: Map<string, GameObjectData>,
-  depth: number
-): void {
-  if (depth <= 0) return;
-  const cols = getMoverSolidColliders(obj, objectMap);
-  for (const col of cols) {
-    for (const solid of solids) {
-      if (solid.oneWay) continue;
-      if (!canLayersCollide(col.layer, solid.layer, col.mask, solid.mask)) continue;
-      if (boxOverlaps(col, solid)) {
-        if (col.cx < (solid.left + solid.right) * 0.5) {
-          applyStagePushout(obj, -(col.right - solid.left), 0, objectMap);
-        } else {
-          applyStagePushout(obj, solid.right - col.left, 0, objectMap);
-        }
-        body.vx = 0;
-        return;
-      }
-    }
-  }
 }
 
 function resolveAxisVertical(
@@ -471,34 +467,61 @@ function resolveAxisVertical(
   objectMap: Map<string, GameObjectData>
 ): void {
   body.grounded = false;
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 3; pass++) {
     let adjusted = false;
     const cols = getMoverSolidColliders(obj, objectMap);
     for (const col of cols) {
       for (const solid of solids) {
+        if (solid.objectId === obj.id) continue;
         if (!canLayersCollide(col.layer, solid.layer, col.mask, solid.mask)) continue;
-        if (boxOverlaps(col, solid)) {
-          if (solid.oneWay) {
-            const prevBottom = col.bottom - body.vy * FIXED_DT;
-            if (body.vy >= 0 && prevBottom <= solid.top + 8) {
+        if (col.kind === 'box' && solid.kind === 'box') {
+          if (col.left < solid.right && col.right > solid.left && col.top < solid.bottom && col.bottom > solid.top) {
+            if (solid.oneWay) {
+              const prevBottom = col.bottom - body.vy * FIXED_DT;
+              if (body.vy >= 0 && prevBottom <= solid.top + 8) {
+                applyStagePushout(obj, 0, -(col.bottom - solid.top), objectMap);
+                body.vy = 0;
+                body.grounded = true;
+                adjusted = true;
+                break;
+              }
+              continue;
+            }
+            if (body.vy >= 0) {
               applyStagePushout(obj, 0, -(col.bottom - solid.top), objectMap);
               body.vy = 0;
               body.grounded = true;
-              adjusted = true;
-              break;
+            } else {
+              applyStagePushout(obj, 0, solid.bottom - col.top, objectMap);
+              body.vy = 0;
             }
-            continue;
+            adjusted = true;
+            break;
           }
-          if (body.vy >= 0) {
-            applyStagePushout(obj, 0, -(col.bottom - solid.top), objectMap);
-            body.vy = 0;
-            body.grounded = true;
-          } else {
-            applyStagePushout(obj, 0, solid.bottom - col.top, objectMap);
-            body.vy = 0;
+        } else {
+          const mtv = computeWorldColliderMTV(col, solid);
+          if (mtv && (Math.abs(mtv.x) > 1e-4 || Math.abs(mtv.y) > 1e-4)) {
+            if (solid.oneWay) {
+              const prevBottom = col.bottom - body.vy * FIXED_DT;
+              if (body.vy >= 0 && prevBottom <= solid.top + 8 && mtv.y < 0) {
+                applyStagePushout(obj, 0, mtv.y, objectMap);
+                body.vy = 0;
+                body.grounded = true;
+                adjusted = true;
+                break;
+              }
+              continue;
+            }
+            applyStagePushout(obj, mtv.x, mtv.y, objectMap);
+            if (mtv.y < -1e-3 && body.vy >= 0) {
+              body.vy = 0;
+              body.grounded = true;
+            } else if (mtv.y > 1e-3 && body.vy < 0) {
+              body.vy = 0;
+            }
+            adjusted = true;
+            break;
           }
-          adjusted = true;
-          break;
         }
       }
       if (adjusted) break;
@@ -2456,11 +2479,7 @@ export function stepSimulation(
         obj.transform.y += body.vy * dt;
         if (comp.config.destroyOnSolid) {
           const pCols = getWorldColliders(obj, objectMap);
-          if (
-            solids.some((sb) =>
-              pCols.some((pc) => pc.left < sb.right && pc.right > sb.left && pc.top < sb.bottom && pc.bottom > sb.top)
-            )
-          ) {
+          if (solids.some((sb) => pCols.some((pc) => worldCollidersOverlap(pc, sb)))) {
             obj.visible = false;
           }
         }
@@ -2482,11 +2501,7 @@ export function stepSimulation(
             );
             if (!canTakeDmg) continue;
             const tCols = getWorldColliders(target, objectMap);
-            if (
-              pCols.some((pc) =>
-                tCols.some((tc) => pc.left < tc.right && pc.right > tc.left && pc.top < tc.bottom && pc.bottom > tc.top)
-              )
-            ) {
+            if (pCols.some((pc) => tCols.some((tc) => worldCollidersOverlap(pc, tc)))) {
               applyDamageToObject(state, target, dmg, 0.12);
               obj.visible = false;
               const burstColor = String(
@@ -2833,25 +2848,55 @@ export function stepSimulation(
         }
       }
 
+      const dirList: AnimDirection8[] = ['e', 'se', 's', 'sw', 'w', 'nw', 'n', 'ne'];
+      const dirKey = `fsm_dir:${obj.id}`;
+      const savedDirIdx = state.runtimeTimers.get(dirKey);
+      const lastDir8 =
+        savedDirIdx !== undefined && savedDirIdx >= 0 && savedDirIdx < dirList.length
+          ? dirList[savedDirIdx]
+          : undefined;
+      const curFsmState = obj.sprite.animation?.fsmActiveState;
+      const activeVariantKey = curFsmState
+        ? `${curFsmState.stateName}:${curFsmState.startFrame}:${curFsmState.flipX ? 1 : 0}:${curFsmState.assetId ?? ''}`
+        : undefined;
+
       const res = stepAnimationFSM(fsm, curState, {
         speed: Math.hypot(body.vx, body.vy),
         vy: -body.vy,
         isGrounded: body.grounded,
         animFinished,
         animProgress,
+        moveX: body.vx,
+        moveY: body.vy,
+        lastDir8,
+        spriteFlipX: Boolean(obj.sprite.flipX),
         heldKeys: input.pressedKeys,
         justPressedKeys: justPressed2d,
         variables: state.variables,
       });
       if (res) {
-        if (res.changed || !obj.sprite.animation?.fsmActiveState) {
+        if (res.resolvedDir) {
+          const dIdx = dirList.indexOf(res.resolvedDir);
+          if (dIdx >= 0) state.runtimeTimers.set(dirKey, dIdx);
+        }
+        const nextCols = res.cols ?? res.node.cols ?? obj.sprite.animation?.cols ?? 4;
+        const nextRows = res.rows ?? res.node.rows ?? obj.sprite.animation?.rows ?? 1;
+        const nextStart = res.startFrame ?? res.node.startFrame ?? 0;
+        const nextCount = res.frameCount ?? res.node.frameCount ?? obj.sprite.animation?.frameCount ?? 4;
+        const nextAid = res.assetId ?? res.node.assetId ?? obj.sprite.assetId;
+        const nextKey = `${res.stateName}:${nextStart}:${res.flipX ? 1 : 0}:${nextAid ?? ''}`;
+        const variantSwitched = Boolean(
+          res.activeVariantId && activeVariantKey !== nextKey
+        );
+
+        if (res.changed || variantSwitched || !obj.sprite.animation?.fsmActiveState) {
           state.runtimeTimers.set(animTimerKey, 0);
           if (!obj.sprite.animation) {
             obj.sprite.animation = {
               enabled: true,
-              cols: res.node.cols ?? 4,
-              rows: res.node.rows ?? 1,
-              frameCount: res.node.frameCount ?? 4,
+              cols: nextCols,
+              rows: nextRows,
+              frameCount: nextCount,
               fps: 8,
               loop: true,
               playing: true,
@@ -2863,14 +2908,18 @@ export function stepSimulation(
           anim.activeClip = res.clipName;
           anim.fsmActiveState = {
             stateName: res.stateName,
-            assetId: res.node.assetId ?? obj.sprite.assetId,
-            cols: res.node.cols ?? anim.cols,
-            rows: res.node.rows ?? anim.rows,
-            startFrame: res.node.startFrame ?? 0,
-            frameCount: res.node.frameCount ?? anim.frameCount,
+            assetId: nextAid,
+            cols: nextCols,
+            rows: nextRows,
+            startFrame: nextStart,
+            frameCount: nextCount,
             fps: Math.max(1, (anim.fps || 8) * Math.max(0.1, res.timeScale)),
             loop: res.loopMode !== 'LoopOnce',
+            flipX: res.flipX,
           };
+          if (res.flipX !== undefined) {
+            obj.sprite.flipX = res.flipX;
+          }
           obj.stateMachine = {
             currentState: res.stateName,
             states: fsm.states.map((s) => s.name),

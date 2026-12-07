@@ -21,12 +21,24 @@ import {
   buildWaterTrailRibbonBuffers,
   createRippleRingPool,
   createWaterTrailState,
+  getProceduralWaterFoamTexture,
+  getProceduralWaterNormalTexture,
+  getProceduralWaterRippleTexture,
+  getProceduralWaterSplashTexture,
   sampleWaterWaveHeightAt,
   spawnRippleInPool,
   stepRippleRingPool,
   updateWaterTrailPoints,
   type WaterTrailState,
 } from '../../engine/three3d/waterEffects';
+import {
+  createFootprintTrailState,
+  getProceduralFootprintTexture,
+  sampleGroundNormal3D,
+  sampleGroundSurfaceKind3D,
+  stepFootprintTrail,
+  type FootprintTrailState,
+} from '../../engine/three3d/footprintTrail';
 import { sharedAudioEngine } from '../../engine/audio/audioEngine';
 import { fitCameraToViewport } from '../../engine/camera/camera2d';
 import { resolveZoom2D } from '../../engine/camera/smartCamera2d';
@@ -60,12 +72,20 @@ import { FIXED_DT, type InputState } from '../../engine/runtime/stepGameSimulati
 import { type WidgetBridgeCallbacks } from '../../engine/scripting/scriptRuntime';
 import { buildModularGeometry } from '../../engine/three3d/geometryBuilders';
 import {
+  buildClothVisualHandle,
+  syncClothVisualHandle,
+  type ClothVisualHandle,
+} from '../../engine/three3d/clothVisualBuilder';
+import {
   computeDayNightLighting,
   createSkyDomeMesh,
   createWaterSurfaceMesh,
-  createWindFoliageInstancedMesh,
   groundHeightAt,
 } from '../../engine/three3d/terrainSystem';
+import {
+  createUnifiedVegetationField,
+  type VegetationFieldHandle,
+} from '../../engine/vegetation';
 import {
   detectSoftwareWebGL,
   ResourceDisposer,
@@ -1425,13 +1445,10 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       uPlayerPos: { value: THREE.Vector3 };
       uSplashTime: { value: number };
     }> = [];
-    const activeFoliageUniforms: Array<{
-      uTime: { value: number };
-      uPlayerPos: { value: THREE.Vector3 };
-    }> = [];
+    const activeFoliageHandles: VegetationFieldHandle[] = [];
     const softBodyVisuals = new Map<
       string,
-      { nodes: THREE.Mesh[]; lines?: THREE.LineSegments }
+      { nodes: THREE.Mesh[]; lines?: THREE.LineSegments; cloth?: ClothVisualHandle }
     >();
     const vehicleWheelVisuals = new Map<string, THREE.Mesh[]>();
     const hlodProxyVisuals = new Map<string, BuiltHlodVisual>();
@@ -1550,15 +1567,35 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       });
     };
 
-    // Pool de anillos de ondas en agua (zero-GC) + estelas Ribbon Trail
+    const resolveLinearAssetTex = (assetId?: string | null, isColor = true): THREE.Texture | null => {
+      if (!assetId) return null;
+      if (isColor) return getParticleTexture(assetId, 1, 1, 0);
+      const linKey = `${assetId}:linear`;
+      const cachedLin = texCache.get(linKey);
+      if (cachedLin) return cachedLin;
+      const blob = assetBlobs.get(assetId);
+      if (!blob) return null;
+      const url = URL.createObjectURL(blob);
+      const t = textureLoader.load(url, () => URL.revokeObjectURL(url));
+      t.wrapS = THREE.RepeatWrapping;
+      t.wrapT = THREE.RepeatWrapping;
+      texCache.set(linKey, t);
+      disposer.trackTexture(t);
+      return t;
+    };
+
+    // Pool de ondas y salpicaduras texturizadas en agua (zero-GC) + estelas Ribbon Trail
+    const proceduralRippleTex = getProceduralWaterRippleTexture();
+    const proceduralSplashTex = getProceduralWaterSplashTexture();
     const ripplePool = createRippleRingPool(24);
     const rippleMeshes: THREE.Mesh[] = [];
-    const rippleGeo = disposer.trackGeometry(new THREE.RingGeometry(0.45, 0.72, 24));
+    const rippleGeo = disposer.trackGeometry(new THREE.PlaneGeometry(1.5, 1.5));
     rippleGeo.rotateX(-Math.PI / 2);
     for (let i = 0; i < ripplePool.length; i++) {
       const rMat = disposer.trackMaterial(
         new THREE.MeshBasicMaterial({
           color: '#e0f2fe',
+          map: proceduralRippleTex ?? null,
           transparent: true,
           opacity: 0,
           depthWrite: false,
@@ -1571,6 +1608,21 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       threeScene.add(rm);
       rippleMeshes.push(rm);
     }
+
+    const footprintSystems = new Map<
+      string,
+      {
+        state: FootprintTrailState;
+        meshes: THREE.Mesh[];
+      }
+    >();
+    const footprintUnitGeo = disposer.trackGeometry(new THREE.PlaneGeometry(1, 1));
+    footprintUnitGeo.rotateX(-Math.PI / 2);
+    const proceduralFootprintTex = getProceduralFootprintTexture();
+    const fpUpVec = new THREE.Vector3(0, 1, 0);
+    const fpNormVec = new THREE.Vector3();
+    const fpSlopeQ = new THREE.Quaternion();
+    const fpYawQ = new THREE.Quaternion();
 
     const wakeTrails = new Map<
       string,
@@ -1693,7 +1745,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       lastFadeOpacity.clear();
       mixerMap.clear();
       activeWaterUniforms.length = 0;
-      activeFoliageUniforms.length = 0;
+      activeFoliageHandles.length = 0;
       softBodyVisuals.clear();
       vehicleWheelVisuals.clear();
       for (const hv of hlodProxyVisuals.values()) {
@@ -1705,6 +1757,12 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       streamedTexTargets.clear();
       streamedGlbTargets.clear();
       wakeTrails.clear();
+      for (const fpSys of footprintSystems.values()) {
+        for (const m of fpSys.meshes) {
+          worldGroup.remove(m);
+        }
+      }
+      footprintSystems.clear();
       for (const rm of rippleMeshes) rm.visible = false;
       for (const r of ripplePool) r.active = false;
       activeSkyRef = null;
@@ -1974,7 +2032,12 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               deepColor: '#0c4a6e',
               foamIntensity: 0.85,
             };
-            const waterRes = createWaterSurfaceMesh(wCfg, obstaclePositions);
+            const waterFoamTex = resolveLinearAssetTex(wCfg.foamTextureAssetId, true) ?? getProceduralWaterFoamTexture();
+            const waterNormalTex = resolveLinearAssetTex(wCfg.normalTextureAssetId, false) ?? getProceduralWaterNormalTexture();
+            const waterRes = createWaterSurfaceMesh(wCfg, obstaclePositions, {
+              foamTexture: waterFoamTex,
+              normalTexture: waterNormalTex,
+            });
             waterRes.mesh.userData.objectId = obj.id;
             disposer.trackGeometry(waterRes.mesh.geometry);
             disposer.trackMaterial(waterRes.mesh.material);
@@ -2001,13 +2064,43 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             }
           } else if (m3.shape === 'grass_field') {
             const fCfg = m3.foliageConfig ?? {
-              kind: 'grass',
+              kind: 'tall_grass',
+              speciesId: 'tall_grass',
               instances: [],
-              windStrength: 0.38,
-              windSpeed: 2.4,
-              interactionRadius: 1.8,
+              windStrength: 0.42,
+              windSpeed: 2.5,
+              interactionRadius: 1.9,
               colorBase: '#15803d',
-              colorTip: '#4ade80',
+              colorTip: '#86efac',
+            };
+            const resolveVegTexture = (assetId?: string | null): THREE.Texture | null => {
+              if (!assetId) return null;
+              const blob = assetBlobs.get(assetId);
+              if (!blob) return null;
+              const url = URL.createObjectURL(blob);
+              const tex = textureLoader.load(url, () => URL.revokeObjectURL(url));
+              tex.colorSpace = THREE.SRGBColorSpace;
+              disposer.trackTexture(tex);
+              return tex;
+            };
+            const mountUnifiedVegetationPreview = () => {
+              const leafTex = resolveVegTexture(fCfg.leaves?.assetId ?? fCfg.assetId);
+              const barkTex = resolveVegTexture(fCfg.trunk?.assetId);
+              const vegHandle = createUnifiedVegetationField(fCfg, {
+                leafTexture: leafTex,
+                barkTexture: barkTex,
+                alignToNormalScene: targetScene,
+                castShadow: m3.castShadow,
+                receiveShadow: m3.receiveShadow,
+                isSoftwareGl: software,
+              });
+              vegHandle.mesh.userData.objectId = obj.id;
+              for (const g of vegHandle.disposableGeometries) disposer.trackGeometry(g);
+              for (const m of vegHandle.disposableMaterials) disposer.trackMaterial(m);
+              vegHandle.update(0, 0, camera.position, null);
+              activeFoliageHandles.push(vegHandle);
+              nodeMap3d.set(obj.id, vegHandle.mesh);
+              meshBindings.set(obj.id, vegHandle.mesh);
             };
             const modelBlob = fCfg.modelAssetId ? assetBlobs.get(fCfg.modelAssetId) : undefined;
             if (modelBlob && fCfg.instances.length > 0) {
@@ -2058,13 +2151,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               nodeMap3d.set(obj.id, scatterGroup);
               meshBindings.set(obj.id, scatterGroup);
             } else {
-              const grassRes = createWindFoliageInstancedMesh(fCfg);
-              grassRes.mesh.userData.objectId = obj.id;
-              disposer.trackGeometry(grassRes.mesh.geometry);
-              disposer.trackMaterial(grassRes.mesh.material);
-              activeFoliageUniforms.push(grassRes.uniforms);
-              nodeMap3d.set(obj.id, grassRes.mesh);
-              meshBindings.set(obj.id, grassRes.mesh);
+              mountUnifiedVegetationPreview();
             }
           } else if (m3.shape === 'glb' && m3.glbAssetId) {
             const glbHolder = new THREE.Group();
@@ -2652,8 +2739,26 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         }
       }
 
-      // Mallas visuales para cuerpos blandos (Verlet Soft-Body) y ruedas de Vehículo 4W
+      // Mallas visuales para cuerpos blandos (Verlet Soft-Body / Telas) y ruedas de Vehículo 4W
       for (const [sbId, sbSim] of sim3d.softBodySims.entries()) {
+        const sbSrc = targetScene.objects.find((o) => o.id === sbId);
+        if (sbSim.kind === 'cloth') {
+          const texAid = sbSrc?.softBody?.textureAssetId;
+          const clothTex = texAid ? getParticleTexture(texAid, 1, 1, 0) : null;
+          const clothHandle = buildClothVisualHandle(sbSim, {
+            texture: clothTex,
+            showSkeletonHelper: false,
+          });
+          const ownerNode = nodeMap3d.get(sbId);
+          if (ownerNode) {
+            clothHandle.targetModelRoot = ownerNode;
+          }
+          disposer.trackGeometry(clothHandle.geometry);
+          disposer.trackMaterial(clothHandle.material);
+          worldGroup.add(clothHandle.group);
+          softBodyVisuals.set(sbId, { nodes: [], cloth: clothHandle });
+          continue;
+        }
         const nGeo = disposer.trackGeometry(new THREE.SphereGeometry(sbSim.radius, 8, 6));
         const nMat = disposer.trackMaterial(
           new THREE.MeshStandardMaterial({ color: sbSim.color, roughness: 0.5 })
@@ -2676,6 +2781,37 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           worldGroup.add(lineSegs);
         }
         softBodyVisuals.set(sbId, { nodes: nodeMeshes, lines: lineSegs });
+      }
+
+      // Inicializar pools de Huellas 3D / Nieve / Arena por objeto configurado
+      for (const fpObj of targetScene.objects) {
+        const fpCfg = fpObj.footprintTrail;
+        if (!fpCfg?.enabled) continue;
+        const maxD = Math.max(4, Math.min(200, Math.round(fpCfg.maxDecals ?? 48)));
+        const fpState = createFootprintTrailState(maxD);
+        const fpTex = resolveLinearAssetTex(fpCfg.textureAssetId, true) ?? proceduralFootprintTex;
+        const fpMeshes: THREE.Mesh[] = [];
+        for (let di = 0; di < maxD; di++) {
+          const dMat = disposer.trackMaterial(
+            new THREE.MeshBasicMaterial({
+              color: fpCfg.color || '#334155',
+              map: fpTex ?? null,
+              transparent: true,
+              opacity: 0,
+              depthWrite: false,
+              polygonOffset: true,
+              polygonOffsetFactor: -2,
+              polygonOffsetUnits: -2,
+              side: THREE.DoubleSide,
+            })
+          );
+          const dm = new THREE.Mesh(footprintUnitGeo, dMat);
+          dm.visible = false;
+          dm.frustumCulled = false;
+          worldGroup.add(dm);
+          fpMeshes.push(dm);
+        }
+        footprintSystems.set(fpObj.id, { state: fpState, meshes: fpMeshes });
       }
 
       for (const [vehId] of sim3d.vehicleSims.entries()) {
@@ -3006,21 +3142,29 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           }
         }
 
-        for (const fu of activeFoliageUniforms) {
-          fu.uTime.value = simElapsed;
-          if (playerActor) {
-            fu.uPlayerPos.value.set(playerActor.t3.x, playerActor.t3.y, playerActor.t3.z);
-          }
+        const playerWorldVeg = playerActor ? playerActor.t3 : null;
+        for (const fh of activeFoliageHandles) {
+          fh.update(simElapsed, dt, camera.position, playerWorldVeg);
         }
 
         const simObjById = new Map(sim3d.objects.map((o) => [o.id, o]));
 
-        // Sincronizar Cuerpos Blandos (Verlet)
+        // Sincronizar Cuerpos Blandos (Verlet / Telas / Esqueleto dinámico)
         for (const [sbId, sbSim] of sim3d.softBodySims.entries()) {
           const vis = softBodyVisuals.get(sbId);
           if (!vis) continue;
           const sbOwner = simObjById.get(sbId);
           const sbVisible = sbOwner ? isObjectEffectivelyVisible(sbOwner, simObjById) : true;
+          if (vis.cloth) {
+            vis.cloth.group.visible = sbVisible;
+            if (!sbVisible) continue;
+            if (!vis.cloth.targetModelRoot) {
+              const ownerNode = meshBindings.get(sbId);
+              if (ownerNode) vis.cloth.targetModelRoot = ownerNode;
+            }
+            syncClothVisualHandle(vis.cloth, sbSim);
+            continue;
+          }
           for (let i = 0; i < vis.nodes.length; i++) {
             vis.nodes[i].visible = sbVisible;
           }
@@ -3049,10 +3193,34 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           }
         }
 
-        // Ondas circulares (Pooled RingGeometry) + Estelas Ribbon Trail detrás de barcos y entidades en el agua
+        // Ondas circulares texturizadas (Pooled Quads) + Salpicaduras + Estelas Ribbon Trail
         const waterEvents = sim3d.consumeWaterInteractionEvents();
         for (const ev of waterEvents) {
-          spawnRippleInPool(ripplePool, ev.x, ev.y, ev.z, ev.kind === 'splash' ? 1.4 : 1.25);
+          const wSrc = simObjById.get(ev.waterId)?.source.mesh3d?.waterConfig;
+          const slotIdxBefore = ripplePool.findIndex((r) => !r.active);
+          const targetIdx =
+            slotIdxBefore >= 0
+              ? slotIdxBefore
+              : ripplePool.reduce(
+                  (oldI, cur, idx, arr) => (cur.age > arr[oldI].age ? idx : oldI),
+                  0
+                );
+          spawnRippleInPool(ripplePool, ev.x, ev.y, ev.z, ev.kind === 'splash' ? 1.45 : 1.25);
+          if (targetIdx >= 0 && rippleMeshes[targetIdx]) {
+            const rmMat = rippleMeshes[targetIdx].material as THREE.MeshBasicMaterial;
+            const customRip =
+              ev.kind === 'splash' && wSrc?.splashTextureAssetId
+                ? resolveLinearAssetTex(wSrc.splashTextureAssetId, true)
+                : wSrc?.rippleTextureAssetId
+                  ? resolveLinearAssetTex(wSrc.rippleTextureAssetId, true)
+                  : ev.kind === 'splash'
+                    ? (proceduralSplashTex ?? proceduralRippleTex)
+                    : proceduralRippleTex;
+            if (rmMat.map !== (customRip ?? null)) {
+              rmMat.map = customRip ?? null;
+              rmMat.needsUpdate = true;
+            }
+          }
         }
         stepRippleRingPool(ripplePool, dt);
         for (let i = 0; i < ripplePool.length; i++) {
@@ -3063,6 +3231,83 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             rm.position.set(rp.x, rp.y, rp.z);
             rm.scale.set(rp.scale, 1, rp.scale);
             (rm.material as THREE.MeshBasicMaterial).opacity = rp.opacity;
+          }
+        }
+
+        // Actualizar Huellas 3D / Nieve / Arena por objeto configurado
+        if (footprintSystems.size > 0) {
+          const groundSceneProxy = { ...currentScene3d, objects: sim3d.objects.filter((o) => o.visible).map((o) => o.source) };
+          const groundFn = (wx: number, wz: number) => groundHeightAt(groundSceneProxy, wx, wz);
+          for (const [fpId, fpSys] of footprintSystems.entries()) {
+            const fpOwner = simObjById.get(fpId);
+            const fpCfg = fpOwner?.source.footprintTrail;
+            if (!fpOwner || !fpCfg?.enabled || !isObjectEffectivelyVisible(fpOwner, simObjById)) {
+              for (const m of fpSys.meshes) m.visible = false;
+              continue;
+            }
+            const gY = groundFn(fpOwner.t3.x, fpOwner.t3.z);
+            const gNorm = sampleGroundNormal3D(groundFn, fpOwner.t3.x, fpOwner.t3.z);
+            const surfKind = sampleGroundSurfaceKind3D(sim3d.objects, fpOwner.t3.x, fpOwner.t3.z);
+            const fpRes = stepFootprintTrail(
+              fpSys.state,
+              {
+                x: fpOwner.t3.x,
+                y: fpOwner.t3.y,
+                z: fpOwner.t3.z,
+                vx: fpOwner.vx,
+                vz: fpOwner.vz,
+                yawDeg: fpOwner.t3.ry,
+                isGrounded: fpOwner.isGrounded || Math.abs(fpOwner.t3.y - gY) <= Math.max(0.65, Math.abs(fpOwner.t3.sy) * 0.65),
+                surfaceKind: surfKind,
+                groundY: gY,
+                normal: gNorm,
+              },
+              fpCfg,
+              dt
+            );
+            if (fpRes.spawned && fpCfg.emitStepParticles !== false) {
+              const pCol = fpCfg.particleColor || (surfKind === 'snow' ? '#f8fafc' : '#cbd5e1');
+              for (let pi = 0; pi < 3; pi++) {
+                sim3d.particlePool.spawnOne(
+                  fpId,
+                  fpRes.spawnX + (Math.random() - 0.5) * 0.16,
+                  fpRes.spawnY + 0.08,
+                  fpRes.spawnZ + (Math.random() - 0.5) * 0.16,
+                  {
+                    enabled: true,
+                    preset: 'smoke',
+                    rate: 10,
+                    maxParticles: 60,
+                    speedMin: 12,
+                    speedMax: 32,
+                    angleDeg: -90,
+                    spreadDeg: 140,
+                    gravity: 95,
+                    sizeStart: 0.18,
+                    sizeEnd: 0.04,
+                    lifetime: 0.42,
+                    colorStart: pCol,
+                    colorEnd: pCol,
+                    blendAlpha: 0.65,
+                  },
+                  true
+                );
+              }
+            }
+            for (let di = 0; di < fpSys.state.decals.length && di < fpSys.meshes.length; di++) {
+              const dec = fpSys.state.decals[di];
+              const dm = fpSys.meshes[di];
+              dm.visible = dec.active;
+              if (!dec.active) continue;
+              dm.position.set(dec.x, dec.y, dec.z);
+              fpNormVec.set(dec.normalX, dec.normalY, dec.normalZ).normalize();
+              fpSlopeQ.setFromUnitVectors(fpUpVec, fpNormVec);
+              fpYawQ.setFromAxisAngle(fpUpVec, dec.yawRad);
+              dm.quaternion.copy(fpSlopeQ).multiply(fpYawQ);
+              dm.scale.set(dec.size * dec.side, 1, dec.size * 1.35);
+              const dMat = dm.material as THREE.MeshBasicMaterial;
+              dMat.opacity = dec.opacity;
+            }
           }
         }
 

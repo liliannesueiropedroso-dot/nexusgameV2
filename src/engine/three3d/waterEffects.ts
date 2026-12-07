@@ -1,4 +1,164 @@
+import * as THREE from 'three';
 import type { WaterConfig } from '../core/types';
+
+let cachedFoamTex: THREE.CanvasTexture | null = null;
+let cachedRippleTex: THREE.CanvasTexture | null = null;
+let cachedSplashTex: THREE.CanvasTexture | null = null;
+let cachedNormalTex: THREE.CanvasTexture | null = null;
+
+function createCanvas2D(size: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  return { canvas, ctx };
+}
+
+/**
+ * Genera y cachea una textura procedural tipo espuma celular marina repetible (tileable).
+ */
+export function getProceduralWaterFoamTexture(): THREE.CanvasTexture | null {
+  if (cachedFoamTex) return cachedFoamTex;
+  const pair = createCanvas2D(128);
+  if (!pair) return null;
+  const { canvas, ctx } = pair;
+  ctx.clearRect(0, 0, 128, 128);
+  // Fondo suave semitransparente
+  ctx.fillStyle = 'rgba(224, 242, 254, 0.08)';
+  ctx.fillRect(0, 0, 128, 128);
+  // Celdas / burbujas orgánicas con wrap en los bordes 128x128
+  let seed = 1337;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < 64; i++) {
+    const cx = rand() * 128;
+    const cy = rand() * 128;
+    const r = 4 + rand() * 11;
+    const alpha = 0.25 + rand() * 0.55;
+    for (let ox = -128; ox <= 128; ox += 128) {
+      for (let oy = -128; oy <= 128; oy += 128) {
+        const px = cx + ox;
+        const py = cy + oy;
+        const grad = ctx.createRadialGradient(px, py, r * 0.15, px, py, r);
+        grad.addColorStop(0, `rgba(255, 255, 255, ${alpha.toFixed(2)})`);
+        grad.addColorStop(0.6, `rgba(224, 242, 254, ${(alpha * 0.65).toFixed(2)})`);
+        grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedFoamTex = tex;
+  return tex;
+}
+
+/**
+ * Genera y cachea una textura procedural de anillos de onda concéntricos suaves.
+ */
+export function getProceduralWaterRippleTexture(): THREE.CanvasTexture | null {
+  if (cachedRippleTex) return cachedRippleTex;
+  const pair = createCanvas2D(128);
+  if (!pair) return null;
+  const { canvas, ctx } = pair;
+  ctx.clearRect(0, 0, 128, 128);
+  const grad = ctx.createRadialGradient(64, 64, 10, 64, 64, 62);
+  grad.addColorStop(0, 'rgba(255,255,255,0)');
+  grad.addColorStop(0.45, 'rgba(224,242,254,0.18)');
+  grad.addColorStop(0.62, 'rgba(255,255,255,0.88)');
+  grad.addColorStop(0.72, 'rgba(186,230,253,0.4)');
+  grad.addColorStop(0.84, 'rgba(255,255,255,0.72)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedRippleTex = tex;
+  return tex;
+}
+
+/**
+ * Genera y cachea una textura procedural de salpicadura radial de gotas.
+ */
+export function getProceduralWaterSplashTexture(): THREE.CanvasTexture | null {
+  if (cachedSplashTex) return cachedSplashTex;
+  const pair = createCanvas2D(128);
+  if (!pair) return null;
+  const { canvas, ctx } = pair;
+  ctx.clearRect(0, 0, 128, 128);
+  for (let i = 0; i < 24; i++) {
+    const ang = (i / 24) * Math.PI * 2 + (i % 2) * 0.11;
+    const dist = 18 + (i % 3) * 11;
+    const px = 64 + Math.cos(ang) * dist;
+    const py = 64 + Math.sin(ang) * dist;
+    const r = 4 + (i % 4) * 2.5;
+    const g = ctx.createRadialGradient(px, py, 1, px, py, r);
+    g.addColorStop(0, 'rgba(255,255,255,0.95)');
+    g.addColorStop(0.65, 'rgba(224,242,254,0.65)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(px, py, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedSplashTex = tex;
+  return tex;
+}
+
+/**
+ * Genera un Normal Map repetible (tangent-space) para micro-olas en agua.
+ */
+export function getProceduralWaterNormalTexture(): THREE.CanvasTexture | null {
+  if (cachedNormalTex) return cachedNormalTex;
+  const pair = createCanvas2D(128);
+  if (!pair) return null;
+  const { canvas, ctx } = pair;
+  const img = ctx.createImageData(128, 128);
+  const d = img.data;
+  const twoPi = Math.PI * 2;
+  for (let y = 0; y < 128; y++) {
+    const v = (y / 128) * twoPi;
+    for (let x = 0; x < 128; x++) {
+      const u = (x / 128) * twoPi;
+      const dx =
+        Math.cos(u * 2 + Math.sin(v * 3)) * 0.45 +
+        Math.cos(u * 5 - v * 4) * 0.25;
+      const dy =
+        Math.sin(v * 2 + Math.cos(u * 3)) * 0.45 +
+        Math.sin(v * 5 + u * 3) * 0.25;
+      const nx = -dx * 0.65;
+      const ny = -dy * 0.65;
+      const nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      const idx = (y * 128 + x) * 4;
+      d[idx] = Math.round(((nx / len) * 0.5 + 0.5) * 255);
+      d[idx + 1] = Math.round(((ny / len) * 0.5 + 0.5) * 255);
+      d[idx + 2] = Math.round(((nz / len) * 0.5 + 0.5) * 255);
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+  cachedNormalTex = tex;
+  return tex;
+}
 
 export interface WaterSampleTarget {
   id: string;

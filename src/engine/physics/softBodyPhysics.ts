@@ -29,6 +29,17 @@ export interface SoftBodySimulationState {
   damping: number;
   gravity: number;
   color: string;
+  cols: number;
+  rows: number;
+  windStrength: number;
+  windDirDeg: number;
+  useDynamicSkeleton: boolean;
+  time: number;
+  originX: number;
+  originY: number;
+  originZ: number;
+  clothIndices: number[];
+  restOffsets: Array<{ dx: number; dy: number; dz: number }>;
 }
 
 export function createSoftBodySimulation(
@@ -38,14 +49,78 @@ export function createSoftBodySimulation(
   originZ: number
 ): SoftBodySimulationState {
   const segs = Math.max(3, Math.min(28, Math.round(cfg.segments || 8)));
-  const totalLen = Math.max(1, cfg.length || 6);
+  const totalLen = Math.max(0.8, cfg.length || 6);
   const damping = Math.max(0.85, Math.min(0.999, cfg.damping || 0.97));
   const gravity = cfg.gravity ?? -18;
   const stiffness = Math.max(0.1, Math.min(1, cfg.stiffness || 0.9));
+  const cols = Math.max(4, Math.min(24, Math.round(cfg.cols ?? Math.max(6, segs))));
+  const rows = Math.max(3, Math.min(20, Math.round(cfg.rows ?? Math.max(5, Math.round(segs * 0.8)))));
+  const windStrength = Number(cfg.windStrength ?? 8);
+  const windDirDeg = Number(cfg.windDirDeg ?? 25);
+  const useDynamicSkeleton = Boolean(cfg.useDynamicSkeleton);
   const nodes: VerletNode[] = [];
   const constraints: VerletConstraint[] = [];
+  const clothIndices: number[] = [];
+  const restOffsets: Array<{ dx: number; dy: number; dz: number }> = [];
 
-  if (cfg.kind === 'gel') {
+  if (cfg.kind === 'cloth') {
+    const width = totalLen;
+    const height = Math.max(0.8, width * ((rows - 1) / Math.max(1, cols - 1)) * 0.88);
+    const stepX = width / Math.max(1, cols - 1);
+    const stepY = height / Math.max(1, rows - 1);
+    const pinTop = cfg.anchorStart !== false;
+    const pinEnd = Boolean(cfg.anchorEnd);
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const dx = -width * 0.5 + c * stepX;
+        const dy = -r * stepY;
+        const dz = 0;
+        const wx = originX + dx;
+        const wy = originY + dy;
+        const wz = originZ + dz;
+        let pinned = false;
+        if (pinTop && !pinEnd) {
+          pinned = r === 0;
+        } else if (!pinTop && pinEnd) {
+          pinned = c === 0;
+        } else if (pinTop && pinEnd) {
+          pinned = (r === 0 || r === rows - 1) && (c === 0 || c === cols - 1);
+        }
+        nodes.push({ x: wx, y: wy, z: wz, oldX: wx, oldY: wy, oldZ: wz, pinned });
+        restOffsets.push({ dx, dy, dz });
+      }
+    }
+
+    const idxAt = (r: number, c: number) => r * cols + c;
+    const addSpring = (a: number, b: number, stiff: number) => {
+      const na = nodes[a];
+      const nb = nodes[b];
+      const dist = Math.hypot(nb.x - na.x, nb.y - na.y, nb.z - na.z);
+      constraints.push({ a, b, restLen: Math.max(0.01, dist), stiffness: stiff });
+    };
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        // Estructurales
+        if (c + 1 < cols) addSpring(idxAt(r, c), idxAt(r, c + 1), stiffness);
+        if (r + 1 < rows) addSpring(idxAt(r, c), idxAt(r + 1, c), stiffness);
+        // Cizallamiento (shear diagonales)
+        if (r + 1 < rows && c + 1 < cols) {
+          addSpring(idxAt(r, c), idxAt(r + 1, c + 1), Math.max(0.2, stiffness * 0.85));
+          addSpring(idxAt(r, c + 1), idxAt(r + 1, c), Math.max(0.2, stiffness * 0.85));
+          const a = idxAt(r, c);
+          const b = idxAt(r, c + 1);
+          const cIdx = idxAt(r + 1, c);
+          const d = idxAt(r + 1, c + 1);
+          clothIndices.push(a, cIdx, b, b, cIdx, d);
+        }
+        // Flexión (bend 2-hop)
+        if (c + 2 < cols) addSpring(idxAt(r, c), idxAt(r, c + 2), Math.max(0.12, stiffness * 0.45));
+        if (r + 2 < rows) addSpring(idxAt(r, c), idxAt(r + 2, c), Math.max(0.12, stiffness * 0.45));
+      }
+    }
+  } else if (cfg.kind === 'gel') {
     // Malla blanda 2x2x2 o 3x3 con refuerzos cruzados que recuperan la forma
     const half = Math.max(0.35, totalLen * 0.25);
     const coords = [
@@ -58,6 +133,7 @@ export function createSoftBodySimulation(
       const wy = originY + cy;
       const wz = originZ + cz;
       nodes.push({ x: wx, y: wy, z: wz, oldX: wx, oldY: wy, oldZ: wz, pinned: false });
+      restOffsets.push({ dx: cx, dy: cy, dz: cz });
     }
     for (let i = 0; i < nodes.length; i++) {
       for (let j = i + 1; j < nodes.length; j++) {
@@ -79,19 +155,24 @@ export function createSoftBodySimulation(
       const wy = originY + ry;
       const wz = originZ + rz;
       nodes.push({ x: wx, y: wy, z: wz, oldX: wx, oldY: wy, oldZ: wz, pinned: false });
+      restOffsets.push({ dx: rx, dy: ry, dz: rz });
     }
   } else {
     // Cuerda, Cadena o Puente colgante
     const step = totalLen / segs;
     const isHorizontal = cfg.kind === 'bridge';
     for (let i = 0; i <= segs; i++) {
-      const wx = isHorizontal ? originX - totalLen * 0.5 + i * step : originX;
-      const wy = isHorizontal ? originY : originY - i * step;
-      const wz = originZ;
+      const dx = isHorizontal ? -totalLen * 0.5 + i * step : 0;
+      const dy = isHorizontal ? 0 : -i * step;
+      const dz = 0;
+      const wx = originX + dx;
+      const wy = originY + dy;
+      const wz = originZ + dz;
       const pinned =
         (i === 0 && cfg.anchorStart !== false) ||
         (i === segs && Boolean(cfg.anchorEnd || cfg.kind === 'bridge'));
       nodes.push({ x: wx, y: wy, z: wz, oldX: wx, oldY: wy, oldZ: wz, pinned });
+      restOffsets.push({ dx, dy, dz });
     }
     for (let i = 0; i < segs; i++) {
       constraints.push({ a: i, b: i + 1, restLen: step, stiffness });
@@ -102,11 +183,63 @@ export function createSoftBodySimulation(
     kind: cfg.kind,
     nodes,
     constraints,
-    radius: Math.max(0.08, cfg.radius ?? (cfg.kind === 'sand' ? 0.14 : 0.18)),
+    radius: Math.max(0.06, cfg.radius ?? (cfg.kind === 'sand' ? 0.14 : cfg.kind === 'cloth' ? 0.08 : 0.18)),
     damping,
     gravity,
-    color: cfg.color || (cfg.kind === 'sand' ? '#eab308' : cfg.kind === 'gel' ? '#4ade80' : '#d97706'),
+    color: cfg.color || (cfg.kind === 'sand' ? '#eab308' : cfg.kind === 'gel' ? '#4ade80' : cfg.kind === 'cloth' ? '#e11d48' : '#d97706'),
+    cols,
+    rows,
+    windStrength,
+    windDirDeg,
+    useDynamicSkeleton,
+    time: 0,
+    originX,
+    originY,
+    originZ,
+    clothIndices,
+    restOffsets,
   };
+}
+
+/**
+ * Sincroniza los nodos anclados cuando el dueño del soft-body (bandera, capa de personaje, barco)
+ * se desplaza o rota en el mundo.
+ */
+export function syncSoftBodyPinnedOrigin(
+  sim: SoftBodySimulationState,
+  ownerX: number,
+  ownerY: number,
+  ownerZ: number,
+  ownerYawDeg = 0
+): void {
+  if (
+    Math.abs(ownerX - sim.originX) < 1e-4 &&
+    Math.abs(ownerY - sim.originY) < 1e-4 &&
+    Math.abs(ownerZ - sim.originZ) < 1e-4
+  ) {
+    return;
+  }
+  sim.originX = ownerX;
+  sim.originY = ownerY;
+  sim.originZ = ownerZ;
+  const yawRad = (ownerYawDeg * Math.PI) / 180;
+  const cosY = Math.cos(yawRad);
+  const sinY = Math.sin(yawRad);
+  for (let i = 0; i < sim.nodes.length; i++) {
+    const n = sim.nodes[i];
+    if (!n.pinned) continue;
+    const ro = sim.restOffsets[i];
+    if (!ro) continue;
+    const wx = ownerX + ro.dx * cosY + ro.dz * sinY;
+    const wy = ownerY + ro.dy;
+    const wz = ownerZ - ro.dx * sinY + ro.dz * cosY;
+    n.x = wx;
+    n.y = wy;
+    n.z = wz;
+    n.oldX = wx;
+    n.oldY = wy;
+    n.oldZ = wz;
+  }
 }
 
 export function stepSoftBodySimulation(
@@ -117,9 +250,19 @@ export function stepSoftBodySimulation(
 ): void {
   const safeDt = Math.min(0.033, Math.max(0.001, dt));
   const dt2 = safeDt * safeDt;
+  sim.time += safeDt;
 
-  // 1. Integración de Verlet
-  for (const n of sim.nodes) {
+  const isCloth = sim.kind === 'cloth';
+  const windStr = isCloth ? Math.max(0, sim.windStrength || 0) : 0;
+  const windRad = ((sim.windDirDeg || 0) * Math.PI) / 180;
+  const windX = Math.cos(windRad);
+  const windZ = Math.sin(windRad);
+  const perpX = -windZ;
+  const perpZ = windX;
+
+  // 1. Integración de Verlet + fuerza aerodinámica de viento en telas
+  for (let idx = 0; idx < sim.nodes.length; idx++) {
+    const n = sim.nodes[idx];
     if (n.pinned) continue;
     const vx = (n.x - n.oldX) * sim.damping;
     const vy = (n.y - n.oldY) * sim.damping;
@@ -127,13 +270,50 @@ export function stepSoftBodySimulation(
     n.oldX = n.x;
     n.oldY = n.y;
     n.oldZ = n.z;
-    n.x += vx;
-    n.y += vy + sim.gravity * dt2;
-    n.z += vz;
+
+    let axWind = 0;
+    let ayWind = 0;
+    let azWind = 0;
+    if (isCloth && windStr > 0.005) {
+      const r = Math.floor(idx / Math.max(1, sim.cols));
+      const c = idx % Math.max(1, sim.cols);
+      const nL = sim.nodes[r * sim.cols + Math.max(0, c - 1)];
+      const nR = sim.nodes[r * sim.cols + Math.min(sim.cols - 1, c + 1)];
+      const nU = sim.nodes[Math.max(0, r - 1) * sim.cols + c];
+      const nD = sim.nodes[Math.min(sim.rows - 1, r + 1) * sim.cols + c];
+      const tx = nR.x - nL.x;
+      const ty = nR.y - nL.y;
+      const tz = nR.z - nL.z;
+      const bx = nD.x - nU.x;
+      const by = nD.y - nU.y;
+      const bz = nD.z - nU.z;
+      let nx = ty * bz - tz * by;
+      let ny = tz * bx - tx * bz;
+      let nz = tx * by - ty * bx;
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      nx /= nLen;
+      ny /= nLen;
+      nz /= nLen;
+
+      const aeroDot = Math.abs(nx * windX + nz * windZ);
+      const gust =
+        1 +
+        0.52 * Math.sin(sim.time * 4.2 + n.x * 0.85 + n.z * 0.65) +
+        0.24 * Math.cos(sim.time * 8.1 + n.y * 1.4);
+      const flutter = Math.sin(sim.time * 9.5 + c * 0.9 + r * 0.6) * 0.28;
+      const mag = windStr * (0.42 + aeroDot * 0.85) * gust;
+      axWind = windX * mag + perpX * windStr * flutter;
+      ayWind = Math.max(0, ny * windStr * 0.3) + 0.14 * mag;
+      azWind = windZ * mag + perpZ * windStr * flutter;
+    }
+
+    n.x += vx + axWind * dt2;
+    n.y += vy + (sim.gravity + ayWind) * dt2;
+    n.z += vz + azWind * dt2;
   }
 
-  // 2. Restricciones de distancia (5 iteraciones para estabilidad en cadenas/puentes/gel)
-  const iterations = sim.kind === 'sand' ? 2 : 5;
+  // 2. Restricciones de distancia (6 iteraciones en telas para firmeza sin estiramiento elástico)
+  const iterations = sim.kind === 'sand' ? 2 : isCloth ? 6 : 5;
   for (let it = 0; it < iterations; it++) {
     for (const c of sim.constraints) {
       const a = sim.nodes[c.a];

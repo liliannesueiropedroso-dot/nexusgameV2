@@ -1,4 +1,10 @@
-import type { AnimationStateMachineConfig, AnimStateNode, ProjectVariableValue } from '../core/types';
+import type {
+  AnimationStateMachineConfig,
+  AnimDirection8,
+  AnimDirectionalVariant,
+  AnimStateNode,
+  ProjectVariableValue,
+} from '../core/types';
 import { compareValues } from './expressionEvaluator';
 
 export interface AnimFsmRuntimeContext {
@@ -7,6 +13,11 @@ export interface AnimFsmRuntimeContext {
   isGrounded: boolean;
   animFinished?: boolean;
   animProgress?: number;
+  moveX?: number;
+  moveY?: number;
+  lastDir8?: AnimDirection8;
+  activeVariantId?: string;
+  spriteFlipX?: boolean;
   heldKeys?: Set<string> | string[];
   justPressedKeys?: Set<string> | string[];
   variables?: Map<string, ProjectVariableValue>;
@@ -14,19 +25,193 @@ export interface AnimFsmRuntimeContext {
 
 export interface AnimFsmEvalResult {
   changed: boolean;
+  variantChanged?: boolean;
   stateName: string;
   clipName: string;
   assetId?: string | null;
+  cols?: number;
+  rows?: number;
+  startFrame?: number;
+  frameCount?: number;
+  flipX?: boolean;
+  resolvedDir?: AnimDirection8;
+  activeVariantId?: string;
   timeScale: number;
   loopMode: 'LoopRepeat' | 'LoopOnce' | 'LoopPingPong';
   blendDuration: number;
   node: AnimStateNode;
 }
 
+export const DIR8_VECTORS: Record<AnimDirection8, { x: number; y: number; label: string; arrow: string }> = {
+  s: { x: 0, y: 1, label: 'Abajo', arrow: '↓' },
+  se: { x: 1, y: 1, label: 'Abajo-Der', arrow: '↘' },
+  e: { x: 1, y: 0, label: 'Derecha', arrow: '→' },
+  ne: { x: 1, y: -1, label: 'Arriba-Der', arrow: '↗' },
+  n: { x: 0, y: -1, label: 'Arriba', arrow: '↑' },
+  nw: { x: -1, y: -1, label: 'Arriba-Izq', arrow: '↖' },
+  w: { x: -1, y: 0, label: 'Izquierda', arrow: '←' },
+  sw: { x: -1, y: 1, label: 'Abajo-Izq', arrow: '↙' },
+};
+
 function hasKey(keys: Set<string> | string[] | undefined, code: string): boolean {
   if (!keys || !code) return false;
   if (keys instanceof Set) return keys.has(code);
   return keys.includes(code);
+}
+
+export function inferDirection8FromContext(ctx: AnimFsmRuntimeContext): AnimDirection8 | null {
+  let dx = ctx.moveX ?? 0;
+  let dy = ctx.moveY ?? 0;
+
+  if (Math.hypot(dx, dy) < 0.05) {
+    const left = hasKey(ctx.heldKeys, 'ArrowLeft') || hasKey(ctx.heldKeys, 'KeyA');
+    const right = hasKey(ctx.heldKeys, 'ArrowRight') || hasKey(ctx.heldKeys, 'KeyD');
+    const up = hasKey(ctx.heldKeys, 'ArrowUp') || hasKey(ctx.heldKeys, 'KeyW');
+    const down = hasKey(ctx.heldKeys, 'ArrowDown') || hasKey(ctx.heldKeys, 'KeyS');
+    dx = (right ? 1 : 0) - (left ? 1 : 0);
+    dy = (down ? 1 : 0) - (up ? 1 : 0);
+  }
+
+  if (Math.hypot(dx, dy) < 0.05) {
+    return ctx.lastDir8 ?? (ctx.spriteFlipX ? 'w' : null);
+  }
+
+  const deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+  if (deg >= -22.5 && deg < 22.5) return 'e';
+  if (deg >= 22.5 && deg < 67.5) return 'se';
+  if (deg >= 67.5 && deg < 112.5) return 's';
+  if (deg >= 112.5 && deg < 157.5) return 'sw';
+  if (deg >= 157.5 || deg < -157.5) return 'w';
+  if (deg >= -157.5 && deg < -112.5) return 'nw';
+  if (deg >= -112.5 && deg < -67.5) return 'n';
+  return 'ne';
+}
+
+export function resolveDirectionalVariantForNode(
+  node: AnimStateNode,
+  ctx: AnimFsmRuntimeContext
+): {
+  variant: AnimDirectionalVariant | null;
+  dir8: AnimDirection8 | null;
+  cols?: number;
+  rows?: number;
+  startFrame?: number;
+  frameCount?: number;
+  assetId?: string | null;
+  flipX?: boolean;
+  variantId?: string;
+} {
+  const dir8 = inferDirection8FromContext(ctx);
+  const variants = node.directionalVariants ?? [];
+  if (variants.length === 0) {
+    return {
+      variant: null,
+      dir8,
+      cols: node.cols,
+      rows: node.rows,
+      startFrame: node.startFrame,
+      frameCount: node.frameCount,
+      assetId: node.assetId ?? null,
+    };
+  }
+
+  // 1) Coincidencia directa por tecla asignada (held o justPressed)
+  for (const v of variants) {
+    if (v.key && (hasKey(ctx.heldKeys, v.key) || hasKey(ctx.justPressedKeys, v.key))) {
+      return {
+        variant: v,
+        dir8: v.direction,
+        cols: v.cols ?? node.cols,
+        rows: v.rows ?? node.rows,
+        startFrame: v.startFrame,
+        frameCount: v.frameCount,
+        assetId: v.assetId ?? node.assetId ?? null,
+        flipX: Boolean(v.flipX),
+        variantId: v.id,
+      };
+    }
+  }
+
+  // 2) Coincidencia por vector de dirección
+  if (dir8) {
+    const mode = node.directionalMode ?? 'single';
+    let targetDir: AnimDirection8 = dir8;
+    if (mode === 'side_2') {
+      targetDir = dir8 === 'w' || dir8 === 'nw' || dir8 === 'sw' ? 'w' : 'e';
+    } else if (mode === 'topdown_4') {
+      if (dir8 === 'ne' || dir8 === 'se') targetDir = 'e';
+      else if (dir8 === 'nw' || dir8 === 'sw') targetDir = 'w';
+    }
+
+    const exact = variants.find((v) => v.direction === targetDir);
+    if (exact) {
+      return {
+        variant: exact,
+        dir8: targetDir,
+        cols: exact.cols ?? node.cols,
+        rows: exact.rows ?? node.rows,
+        startFrame: exact.startFrame,
+        frameCount: exact.frameCount,
+        assetId: exact.assetId ?? node.assetId ?? null,
+        flipX: Boolean(exact.flipX),
+        variantId: exact.id,
+      };
+    }
+
+    // Fallback en modo lateral 2D: si sólo está configurada la dirección opuesta, espejear con flipX
+    if (mode === 'side_2' && targetDir === 'w') {
+      const rightVar = variants.find((v) => v.direction === 'e');
+      if (rightVar) {
+        return {
+          variant: rightVar,
+          dir8: 'w',
+          cols: rightVar.cols ?? node.cols,
+          rows: rightVar.rows ?? node.rows,
+          startFrame: rightVar.startFrame,
+          frameCount: rightVar.frameCount,
+          assetId: rightVar.assetId ?? node.assetId ?? null,
+          flipX: true,
+          variantId: `${rightVar.id}:flipW`,
+        };
+      }
+    }
+
+    // Fallback por menor distancia angular entre direcciones configuradas
+    const tVec = DIR8_VECTORS[targetDir];
+    let bestVar: AnimDirectionalVariant | null = null;
+    let bestDot = -Infinity;
+    for (const v of variants) {
+      const vec = DIR8_VECTORS[v.direction];
+      const dot = (vec.x * tVec.x + vec.y * tVec.y) / (Math.hypot(vec.x, vec.y) * Math.hypot(tVec.x, tVec.y));
+      if (dot > bestDot) {
+        bestDot = dot;
+        bestVar = v;
+      }
+    }
+    if (bestVar) {
+      return {
+        variant: bestVar,
+        dir8: targetDir,
+        cols: bestVar.cols ?? node.cols,
+        rows: bestVar.rows ?? node.rows,
+        startFrame: bestVar.startFrame,
+        frameCount: bestVar.frameCount,
+        assetId: bestVar.assetId ?? node.assetId ?? null,
+        flipX: Boolean(bestVar.flipX),
+        variantId: bestVar.id,
+      };
+    }
+  }
+
+  return {
+    variant: null,
+    dir8,
+    cols: node.cols,
+    rows: node.rows,
+    startFrame: node.startFrame,
+    frameCount: node.frameCount,
+    assetId: node.assetId ?? null,
+  };
 }
 
 function evalAtomicCondition(raw: string, ctx: AnimFsmRuntimeContext): boolean {
@@ -261,33 +446,43 @@ export function stepAnimationFSM(
   const findTarget = (id: string) => fsm.states.find((s) => s.id === id);
   const safeClip = (node: AnimStateNode) => (node.clipName || node.name || 'idle').trim();
 
+  const buildResult = (
+    node: AnimStateNode,
+    changed: boolean,
+    blendDuration: number
+  ): AnimFsmEvalResult => {
+    const dir = resolveDirectionalVariantForNode(node, ctx);
+    const variantChanged = Boolean(dir.variantId && dir.variantId !== ctx.activeVariantId);
+    return {
+      changed,
+      variantChanged,
+      stateName: node.name,
+      clipName: safeClip(node),
+      assetId: dir.assetId ?? node.assetId ?? null,
+      cols: dir.cols,
+      rows: dir.rows,
+      startFrame: dir.startFrame,
+      frameCount: dir.frameCount,
+      flipX: dir.flipX,
+      resolvedDir: dir.dir8 ?? undefined,
+      activeVariantId: dir.variantId,
+      timeScale: Math.max(0.1, node.timeScale || 1),
+      loopMode: node.loopMode ?? 'LoopRepeat',
+      blendDuration: Math.max(0.05, blendDuration),
+      node,
+    };
+  };
+
   let curNode = fsm.states.find(
     (s) => s.name === currentAnimState || s.id === currentAnimState
   );
   if (!curNode) {
     curNode = fsm.states.find((s) => s.id === fsm.initialStateId) ?? fsm.states[0];
-    return {
-      changed: true,
-      stateName: curNode.name,
-      clipName: safeClip(curNode),
-      assetId: curNode.assetId ?? null,
-      timeScale: Math.max(0.1, curNode.timeScale || 1),
-      loopMode: curNode.loopMode ?? 'LoopRepeat',
-      blendDuration: 0.15,
-      node: curNode,
-    };
+    return buildResult(curNode, true, 0.15);
   }
 
-  const makeTransitionResult = (nextNode: AnimStateNode, blendDuration = 0.18): AnimFsmEvalResult => ({
-    changed: true,
-    stateName: nextNode.name,
-    clipName: safeClip(nextNode),
-    assetId: nextNode.assetId ?? null,
-    timeScale: Math.max(0.1, nextNode.timeScale || 1),
-    loopMode: nextNode.loopMode ?? 'LoopRepeat',
-    blendDuration: Math.max(0.05, blendDuration),
-    node: nextNode,
-  });
+  const makeTransitionResult = (nextNode: AnimStateNode, blendDuration = 0.18): AnimFsmEvalResult =>
+    buildResult(nextNode, true, blendDuration);
 
   const transitions = Array.isArray(fsm.transitions) ? fsm.transitions : [];
   const currentlyTerminal = isTerminalStateNode(curNode);
@@ -379,14 +574,5 @@ export function stepAnimationFSM(
     }
   }
 
-  return {
-    changed: false,
-    stateName: curNode.name,
-    clipName: safeClip(curNode),
-    assetId: curNode.assetId ?? null,
-    timeScale: Math.max(0.1, curNode.timeScale || 1),
-    loopMode: curNode.loopMode ?? 'LoopRepeat',
-    blendDuration: 0.25,
-    node: curNode,
-  };
+  return buildResult(curNode, false, 0.25);
 }

@@ -89,6 +89,7 @@ import { PersistenceStore } from '../wiring/persistenceStore';
 import { EngineWiringSystem } from '../wiring/wiringEngine';
 import { groundHeightAt, sampleTerrainHeightAt } from '../three3d/terrainSystem';
 import { sampleSpline3D } from '../three3d/splineTerrain';
+import { extractTreeTrunkColliders } from '../vegetation/treeGenerator';
 import {
   evaluateWaterEntityInteractions,
   sampleWaterWaveHeightAt,
@@ -108,6 +109,7 @@ import {
   stepSoftBodySimulation,
   stepSpaceshipVehicle,
   stepVehicle4W,
+  syncSoftBodyPinnedOrigin,
   type SoftBodySimulationState,
   type Vehicle4WRuntimeState,
 } from '../physics/softBodyPhysics';
@@ -3916,6 +3918,36 @@ export function createSimulation3DState(
         (o.source.physics3d?.bodyType ?? 'static') !== 'dynamic'
     );
 
+    const treeTrunkColliders: Array<{
+      ownerId: string;
+      cx: number;
+      cy: number;
+      cz: number;
+      radius: number;
+      halfHeight: number;
+    }> = [];
+    for (const fObj of objects) {
+      if (
+        !isVis3D(fObj) ||
+        fObj.type !== 'mesh_3d' ||
+        fObj.source.mesh3d?.shape !== 'grass_field' ||
+        !fObj.source.mesh3d.foliageConfig
+      ) {
+        continue;
+      }
+      const trunks = extractTreeTrunkColliders(fObj.source.mesh3d.foliageConfig, getWorldT3(fObj));
+      for (const t of trunks) {
+        treeTrunkColliders.push({
+          ownerId: fObj.id,
+          cx: t.cx,
+          cy: t.cy,
+          cz: t.cz,
+          radius: t.radius,
+          halfHeight: t.halfHeight,
+        });
+      }
+    }
+
     const GRAVITY_Y = -20;
     const currentCollisions = new Set<string>();
 
@@ -4061,6 +4093,28 @@ export function createSimulation3DState(
               if (vn < 0) {
                 vState.vx -= vn * oRes.wallNx * 1.15;
                 vState.vz -= vn * oRes.wallNz * 1.15;
+                const fwdX = Math.sin(vState.yawRad);
+                const fwdZ = Math.cos(vState.yawRad);
+                vState.speedForward = vState.vx * fwdX + vState.vz * fwdZ;
+              }
+            }
+          }
+          for (const tc of treeTrunkColliders) {
+            if (vState.y + colHy <= tc.cy - tc.halfHeight || vState.y - colHy >= tc.cy + tc.halfHeight) continue;
+            const dxT = vState.x - tc.cx;
+            const dzT = vState.z - tc.cz;
+            const dXZ = Math.hypot(dxT, dzT);
+            const minR = tc.radius + colRx;
+            if (dXZ < minR) {
+              const nx = dXZ > 1e-4 ? dxT / dXZ : 1;
+              const nz = dXZ > 1e-4 ? dzT / dXZ : 0;
+              const push = minR - dXZ;
+              vState.x += nx * push;
+              vState.z += nz * push;
+              const vn = vState.vx * nx + vState.vz * nz;
+              if (vn < 0) {
+                vState.vx -= vn * nx * 1.15;
+                vState.vz -= vn * nz * 1.15;
                 const fwdX = Math.sin(vState.yawRad);
                 const fwdZ = Math.cos(vState.yawRad);
                 vState.speedForward = vState.vx * fwdX + vState.vz * fwdZ;
@@ -4412,6 +4466,38 @@ export function createSimulation3DState(
             currentCollisions.add([body.id, sol.id].sort().join('|'));
           }
         }
+
+        // Colisión solo contra troncos de árboles procedurales (nunca contra hojas o hierba)
+        for (const tc of treeTrunkColliders) {
+          const bCx = body.t3.x + bodyOff.x;
+          const bCy = body.t3.y + bodyOff.y;
+          const bCz = body.t3.z + bodyOff.z;
+          if (bCy + heA.y <= tc.cy - tc.halfHeight || bCy - heA.y >= tc.cy + tc.halfHeight) continue;
+          const dxT = bCx - tc.cx;
+          const dzT = bCz - tc.cz;
+          const dXZ = Math.hypot(dxT, dzT);
+          const minR = tc.radius + Math.max(heA.x, heA.z) * 0.78;
+          if (dXZ < minR) {
+            const topY = tc.cy + tc.halfHeight;
+            if (bCy - heA.y >= topY - 0.28 && body.vy <= 0) {
+              body.t3.y = topY + heA.y - bodyOff.y;
+              body.vy = 0;
+              body.isGrounded = true;
+            } else {
+              const nx = dXZ > 1e-4 ? dxT / dXZ : 1;
+              const nz = dXZ > 1e-4 ? dzT / dXZ : 0;
+              const push = minR - dXZ;
+              body.t3.x += nx * push;
+              body.t3.z += nz * push;
+              const vn = body.vx * nx + body.vz * nz;
+              if (vn < 0) {
+                body.vx -= vn * nx;
+                body.vz -= vn * nz;
+              }
+            }
+            currentCollisions.add([body.id, tc.ownerId].sort().join('|'));
+          }
+        }
       }
 
       // Colisiones entre cuerpos dinámicos
@@ -4631,6 +4717,7 @@ export function createSimulation3DState(
     for (const [sbId, sb] of softBodySims.entries()) {
       const sbOwner = objById.get(sbId);
       if (!sbOwner || !isVis3D(sbOwner)) continue;
+      syncSoftBodyPinnedOrigin(sb, sbOwner.t3.x, sbOwner.t3.y, sbOwner.t3.z, sbOwner.t3.ry);
       stepSoftBodySimulation(sb, dt, (wx, wz) => groundHeightAt(scene, wx, wz), actorPush);
     }
 
@@ -4694,6 +4781,7 @@ export function createSimulation3DState(
               colorStart: '#e0f2fe',
               colorEnd: '#38bdf8',
               blendAlpha: 0.9,
+              textureAssetId: wc.splashTextureAssetId ?? undefined,
             }, true);
           }
         }

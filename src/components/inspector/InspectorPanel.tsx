@@ -49,6 +49,12 @@ import { extractModelBoneNames } from '../../engine/three3d/modelLoader';
 import { buildEquipmentTemplateSceneObjects } from '../../engine/three3d/equipmentTemplates';
 import { syncPhysicsColliderWithScale } from '../../engine/three3d/multiTransform';
 import {
+  getSpeciesPreset,
+  resolveWindFoliageConfig,
+  scatterVegetationInstances,
+  VEGETATION_SPECIES_LIST,
+} from '../../engine/vegetation';
+import {
   COLLISION_LAYERS,
   OBJECT_TYPE_LABELS,
   SCENE_CONTEXT_LABELS,
@@ -56,11 +62,13 @@ import {
   type ArchetypeId,
   type Collider2D,
   type CollisionLayer,
+  type FootprintTrailConfig,
   type GameObjectData,
   type Mesh3DShape,
   type NavMeshObjectRole,
   type ObjectOptimizationConfig,
   type ObjectScriptBinding,
+  type ParallaxLayer2D,
   type Physics3DProperties,
   type ProjectVariable,
   type SceneContextType,
@@ -96,7 +104,10 @@ import {
   resolveTopDownConfig,
   type MovementProfileId,
 } from '../../engine/physics/characterController2d';
-import { createDefaultColliderForObject } from '../../engine/physics/collision2d';
+import {
+  createDefaultColliderForObject,
+  createDefaultPolygonColliderForObject,
+} from '../../engine/physics/collision2d';
 import { getDescendantIds, reparentObject } from '../../engine/core/sceneGraph';
 import { computeSmartColliderRectsFromBlob } from '../../engine/physics/smartAlphaCollider';
 import {
@@ -275,11 +286,25 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [pbrGenMetalBase, setPbrGenMetalBase] = useState(0.35);
   const [pbrGenAoStrength, setPbrGenAoStrength] = useState(1.2);
   const [waterObjToAdd, setWaterObjToAdd] = useState<string>('');
+  const [polyDrawStatus, setPolyDrawStatus] = useState<{
+    active: boolean;
+    objectId: string;
+    colliderId: string;
+  }>({ active: false, objectId: '', colliderId: '' });
   const [multiDelta3d, setMultiDelta3d] = useState<{ dx: number; dy: number; dz: number }>({
     dx: 0,
     dy: 0,
     dz: 0,
   });
+
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const d = (ev as CustomEvent<{ active: boolean; objectId: string; colliderId: string }>).detail;
+      if (d) setPolyDrawStatus(d);
+    };
+    window.addEventListener('nexus:poly-draw-status', handler);
+    return () => window.removeEventListener('nexus:poly-draw-status', handler);
+  }, []);
 
   const singleObj = selectedObjects.length === 1 ? selectedObjects[0] : null;
   const parentObjForBones = singleObj?.parentId
@@ -501,6 +526,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <option value="high_quality">Alta Calidad (DPR 2x / Sombras HD)</option>
             </select>
           </div>
+
+          {projectMode !== '3d' && (
+            <label
+              className="flex items-center gap-2 pt-1 text-xs text-zinc-300 cursor-pointer"
+              title="Ordena automáticamente sprites y objetos por su posición Y inferior (pies) para dar profundidad real Top-Down o Isométrica."
+            >
+              <input
+                type="checkbox"
+                checked={Boolean(scene.ySortEnabled)}
+                onChange={(e) =>
+                  onUpdateScene((s) => ({ ...s, ySortEnabled: e.target.checked }))
+                }
+                className="rounded border-zinc-600 bg-[#141416] accent-cyan-500"
+              />
+              <span>Orden Y automático (Y-Sort profundidad 2D)</span>
+            </label>
+          )}
         </InspectorSection>
 
         {projectMode !== '3d' && (() => {
@@ -823,6 +865,272 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </InspectorSection>
           );
         })()}
+
+        {projectMode !== '3d' && (
+          <InspectorSection title="Capas Parallax 2D (Fondo Multicapa)" defaultOpen={false}>
+            <p className="text-[10px] text-zinc-400 leading-relaxed">
+              Añade cielos, nubes o montañas repetidas que se desplazan a distinta velocidad respecto a la cámara y auto-desplazamiento continuo.
+            </p>
+            <div className="space-y-2">
+              {(scene.parallaxLayers ?? []).map((layer, idx) => (
+                <div
+                  key={layer.id}
+                  className="space-y-1.5 rounded border border-[#2d2d38] bg-[#141418] p-2"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <input
+                      type="text"
+                      value={layer.name}
+                      onChange={(e) =>
+                        onUpdateScene((s) => ({
+                          ...s,
+                          parallaxLayers: (s.parallaxLayers ?? []).map((l) =>
+                            l.id === layer.id ? { ...l, name: e.target.value } : l
+                          ),
+                        }))
+                      }
+                      className="min-w-0 flex-1 rounded border border-[#32323c] bg-[#101014] px-1.5 py-0.5 text-[11px] font-medium text-zinc-100 focus:border-cyan-500 focus:outline-none"
+                    />
+                    <label className="flex items-center gap-1 text-[10px] text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={layer.visible !== false}
+                        onChange={(e) =>
+                          onUpdateScene((s) => ({
+                            ...s,
+                            parallaxLayers: (s.parallaxLayers ?? []).map((l) =>
+                              l.id === layer.id ? { ...l, visible: e.target.checked } : l
+                            ),
+                          }))
+                        }
+                        className="accent-cyan-500"
+                      />
+                      Ver
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateScene((s) => ({
+                          ...s,
+                          parallaxLayers: (s.parallaxLayers ?? []).filter((l) => l.id !== layer.id),
+                        }))
+                      }
+                      className="rounded p-1 text-red-400 hover:bg-red-500/15"
+                      title="Eliminar capa parallax"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <select
+                    value={layer.assetId ?? ''}
+                    onChange={(e) =>
+                      onUpdateScene((s) => ({
+                        ...s,
+                        parallaxLayers: (s.parallaxLayers ?? []).map((l) =>
+                          l.id === layer.id ? { ...l, assetId: e.target.value || null } : l
+                        ),
+                      }))
+                    }
+                    className="w-full rounded border border-[#32323c] bg-[#101014] px-2 py-1 text-[11px] text-zinc-100 focus:border-cyan-500 focus:outline-none"
+                  >
+                    <option value="">Selecciona imagen de fondo...</option>
+                    {imageAssets.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} ({a.width}×{a.height})
+                      </option>
+                    ))}
+                  </select>
+
+                  <div className="grid grid-cols-3 gap-1">
+                    <NumberField
+                      id={`px-fx-${idx}`}
+                      label="Factor X"
+                      value={layer.factorX}
+                      min={0}
+                      max={2}
+                      step={0.05}
+                      onChange={(factorX) =>
+                        onUpdateScene((s) => ({
+                          ...s,
+                          parallaxLayers: (s.parallaxLayers ?? []).map((l) =>
+                            l.id === layer.id ? { ...l, factorX } : l
+                          ),
+                        }))
+                      }
+                    />
+                    <NumberField
+                      id={`px-fy-${idx}`}
+                      label="Factor Y"
+                      value={layer.factorY}
+                      min={0}
+                      max={2}
+                      step={0.05}
+                      onChange={(factorY) =>
+                        onUpdateScene((s) => ({
+                          ...s,
+                          parallaxLayers: (s.parallaxLayers ?? []).map((l) =>
+                            l.id === layer.id ? { ...l, factorY } : l
+                          ),
+                        }))
+                      }
+                    />
+                    <NumberField
+                      id={`px-sc-${idx}`}
+                      label="Escala"
+                      value={layer.scale}
+                      min={0.1}
+                      max={10}
+                      step={0.1}
+                      onChange={(scale) =>
+                        onUpdateScene((s) => ({
+                          ...s,
+                          parallaxLayers: (s.parallaxLayers ?? []).map((l) =>
+                            l.id === layer.id ? { ...l, scale: Math.max(0.1, scale) } : l
+                          ),
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1">
+                    <NumberField
+                      id={`px-asx-${idx}`}
+                      label="Auto X px/s"
+                      value={layer.autoScrollX ?? 0}
+                      min={-500}
+                      max={500}
+                      step={5}
+                      onChange={(autoScrollX) =>
+                        onUpdateScene((s) => ({
+                          ...s,
+                          parallaxLayers: (s.parallaxLayers ?? []).map((l) =>
+                            l.id === layer.id ? { ...l, autoScrollX } : l
+                          ),
+                        }))
+                      }
+                    />
+                    <NumberField
+                      id={`px-oy-${idx}`}
+                      label="Desfase Y"
+                      value={layer.offsetY ?? 0}
+                      min={-4000}
+                      max={4000}
+                      step={10}
+                      onChange={(offsetY) =>
+                        onUpdateScene((s) => ({
+                          ...s,
+                          parallaxLayers: (s.parallaxLayers ?? []).map((l) =>
+                            l.id === layer.id ? { ...l, offsetY } : l
+                          ),
+                        }))
+                      }
+                    />
+                    <NumberField
+                      id={`px-op-${idx}`}
+                      label="Opacidad"
+                      value={layer.opacity ?? 1}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      onChange={(opacity) =>
+                        onUpdateScene((s) => ({
+                          ...s,
+                          parallaxLayers: (s.parallaxLayers ?? []).map((l) =>
+                            l.id === layer.id ? { ...l, opacity: clamp(opacity, 0, 1) } : l
+                          ),
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5 text-[10px] text-zinc-300">
+                    <label className="flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={layer.repeatX !== false}
+                        onChange={(e) =>
+                          onUpdateScene((s) => ({
+                            ...s,
+                            parallaxLayers: (s.parallaxLayers ?? []).map((l) =>
+                              l.id === layer.id ? { ...l, repeatX: e.target.checked } : l
+                            ),
+                          }))
+                        }
+                        className="accent-cyan-500"
+                      />
+                      <span>Repetir X</span>
+                    </label>
+                    <label className="flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={layer.repeatY !== false}
+                        onChange={(e) =>
+                          onUpdateScene((s) => ({
+                            ...s,
+                            parallaxLayers: (s.parallaxLayers ?? []).map((l) =>
+                              l.id === layer.id ? { ...l, repeatY: e.target.checked } : l
+                            ),
+                          }))
+                        }
+                        className="accent-cyan-500"
+                      />
+                      <span>Repetir Y</span>
+                    </label>
+                    <div className="flex items-center gap-1">
+                      <span>Z:</span>
+                      <NumericInput
+                        value={layer.zIndex ?? idx}
+                        step={1}
+                        onChange={(zIndex) =>
+                          onUpdateScene((s) => ({
+                            ...s,
+                            parallaxLayers: (s.parallaxLayers ?? []).map((l) =>
+                              l.id === layer.id ? { ...l, zIndex: Math.round(zIndex) } : l
+                            ),
+                          }))
+                        }
+                        className="w-12 rounded border border-[#32323c] bg-[#101014] px-1 py-0.5 text-right font-mono text-[10px] text-zinc-100"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const nextIndex = (scene.parallaxLayers ?? []).length;
+                  const newLayer: ParallaxLayer2D = {
+                    id: `plx_${Date.now().toString(36)}_${nextIndex}`,
+                    name: `Capa Parallax ${nextIndex + 1}`,
+                    assetId: imageAssets[0]?.id ?? null,
+                    factorX: Math.max(0.05, Number((0.15 + nextIndex * 0.2).toFixed(2))),
+                    factorY: 0.05,
+                    autoScrollX: 0,
+                    autoScrollY: 0,
+                    offsetX: 0,
+                    offsetY: 0,
+                    scale: 1,
+                    opacity: 1,
+                    repeatX: true,
+                    repeatY: true,
+                    zIndex: nextIndex,
+                    visible: true,
+                  };
+                  onUpdateScene((s) => ({
+                    ...s,
+                    parallaxLayers: [...(s.parallaxLayers ?? []), newLayer],
+                  }));
+                }}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-cyan-500/40 bg-cyan-600/15 px-2.5 py-1.5 text-[11px] font-medium text-cyan-200 hover:bg-cyan-600/25"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Añadir Capa Parallax
+              </button>
+            </div>
+          </InspectorSection>
+        )}
 
         <InspectorSection title="Contexto de Escena y Multijugador" defaultOpen={false}>
           {(() => {
@@ -1882,6 +2190,36 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               onChange={(height) => updateTransform({ height: Math.max(1, height) })}
             />
           </div>
+        </div>
+
+        <div className="space-y-1.5 rounded border border-[#2d2d37] bg-[#141418] p-2">
+          <label
+            className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer"
+            title="Ordena este objeto dinámicamente delante/detrás de otros según la posición Y de sus pies."
+          >
+            <input
+              type="checkbox"
+              checked={obj.ySort ?? Boolean(scene.ySortEnabled && obj.type !== 'tilemap' && obj.type !== 'light_2d')}
+              onChange={(e) =>
+                onUpdateObject(obj.id, (prev) => ({ ...prev, ySort: e.target.checked }))
+              }
+              className="rounded border-zinc-600 bg-[#141416] accent-cyan-500"
+            />
+            <span>Orden Y por profundidad (Y-Sort)</span>
+          </label>
+          {(obj.ySort || scene.ySortEnabled) && (
+            <NumberField
+              id="insp-ysort-offset"
+              label="Desfase Y (pies)"
+              value={obj.ySortOffset ?? 0}
+              min={-500}
+              max={500}
+              step={2}
+              onChange={(ySortOffset) =>
+                onUpdateObject(obj.id, (prev) => ({ ...prev, ySortOffset }))
+              }
+            />
+          )}
         </div>
 
         <button
@@ -3871,12 +4209,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       };
                     } else if (nextShape === 'grass_field' && !m3.foliageConfig) {
                       patch.foliageConfig = {
-                        kind: 'grass',
+                        kind: 'tall_grass',
+                        speciesId: 'tall_grass',
+                        seed: 4219,
                         colorBase: '#15803d',
-                        colorTip: '#4ade80',
-                        windStrength: 0.38,
-                        windSpeed: 2.4,
-                        interactionRadius: 1.8,
+                        colorTip: '#86efac',
+                        windStrength: 0.42,
+                        windSpeed: 2.5,
+                        windDirDeg: 35,
+                        gustStrength: 0.34,
+                        gustFreq: 1.35,
+                        stiffness: 0.85,
+                        gustResponse: 1.25,
+                        shakeVsBend: 0.25,
+                        interactionRadius: 1.9,
+                        trampleRecoverySec: 2.6,
+                        avoidRoads: true,
+                        avoidWater: true,
+                        maxSlopeDeg: 40,
                         instances: [],
                       };
                     }
@@ -4101,50 +4451,328 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         </div>
                       )}
                     </div>
+                    <div className="space-y-1.5 border-t border-cyan-500/20 pt-1.5">
+                      <div className="text-[10px] font-medium text-cyan-200">
+                        Texturas de Agua (Espuma, Ondas, Salpicadura y Normals)
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <div>
+                          <label htmlFor="wat-foam-tex" className="block text-[9px] text-zinc-400">Textura Espuma</label>
+                          <select
+                            id="wat-foam-tex"
+                            value={wc.foamTextureAssetId ?? ''}
+                            onChange={(e) => patchWater({ foamTextureAssetId: e.target.value || null })}
+                            className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[10px] text-zinc-100"
+                          >
+                            <option value="">Procedural (espuma)</option>
+                            {imageAssets.map((a) => (
+                              <option key={a.id} value={a.id}>{a.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label htmlFor="wat-rip-tex" className="block text-[9px] text-zinc-400">Textura Ondas/Ripples</label>
+                          <select
+                            id="wat-rip-tex"
+                            value={wc.rippleTextureAssetId ?? ''}
+                            onChange={(e) => patchWater({ rippleTextureAssetId: e.target.value || null })}
+                            className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[10px] text-zinc-100"
+                          >
+                            <option value="">Procedural (anillos)</option>
+                            {imageAssets.map((a) => (
+                              <option key={a.id} value={a.id}>{a.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label htmlFor="wat-spl-tex" className="block text-[9px] text-zinc-400">Textura Salpicadura</label>
+                          <select
+                            id="wat-spl-tex"
+                            value={wc.splashTextureAssetId ?? ''}
+                            onChange={(e) => patchWater({ splashTextureAssetId: e.target.value || null })}
+                            className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[10px] text-zinc-100"
+                          >
+                            <option value="">Procedural (gotas)</option>
+                            {imageAssets.map((a) => (
+                              <option key={a.id} value={a.id}>{a.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label htmlFor="wat-nrm-tex" className="block text-[9px] text-zinc-400">Normal Map Agua</label>
+                          <select
+                            id="wat-nrm-tex"
+                            value={wc.normalTextureAssetId ?? ''}
+                            onChange={(e) => patchWater({ normalTextureAssetId: e.target.value || null })}
+                            className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[10px] text-zinc-100"
+                          >
+                            <option value="">Procedural (micro-olas)</option>
+                            {imageAssets.map((a) => (
+                              <option key={a.id} value={a.id}>{a.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 );
               })()}
 
               {m3.shape === 'grass_field' && (() => {
                 const fc = m3.foliageConfig ?? {
-                  kind: 'grass' as const,
+                  kind: 'tall_grass' as const,
+                  speciesId: 'tall_grass',
+                  seed: 4219,
                   colorBase: '#15803d',
-                  colorTip: '#4ade80',
-                  windStrength: 0.38,
-                  windSpeed: 2.4,
-                  interactionRadius: 1.8,
+                  colorTip: '#86efac',
+                  windStrength: 0.42,
+                  windSpeed: 2.5,
+                  interactionRadius: 1.9,
                   instances: [],
                 };
+                const rFc = resolveWindFoliageConfig(fc);
                 const patchFol = (p: Partial<typeof fc>) => patchM3({ foliageConfig: { ...fc, ...p } });
+                const applyPreset = (speciesId: string) => {
+                  const pr = getSpeciesPreset(speciesId);
+                  const nextFoliageConfig = {
+                    ...fc,
+                    speciesId: pr.id,
+                    kind: pr.kind,
+                    colorBase: pr.colorBase,
+                    colorTip: pr.colorTip,
+                    interactionRadius: pr.interactionRadius,
+                    alignToNormal: pr.alignToNormal,
+                    windStrength: pr.wind.strength,
+                    windSpeed: pr.wind.speed,
+                    windDirDeg: pr.wind.dirDeg,
+                    gustStrength: pr.wind.gustStrength,
+                    gustFreq: pr.wind.gustFreq,
+                    stiffness: pr.wind.stiffness,
+                    gustResponse: pr.wind.gustResponse,
+                    shakeVsBend: pr.wind.shakeVsBend,
+                    trampleRecoverySec: pr.wind.trampleRecoverySec,
+                    avoidRoads: pr.placement.avoidRoads,
+                    avoidWater: pr.placement.avoidWater,
+                    maxSlopeDeg: pr.placement.maxSlopeDeg,
+                    lodNear: pr.lodNear,
+                    lodMid: pr.lodMid,
+                    lodFar: pr.lodFar,
+                    trunkCollider: pr.trunkCollider,
+                    trunkColliderRadius: pr.trunkColliderRadius,
+                    trunk: pr.trunk ? { ...pr.trunk } : undefined,
+                    branches: pr.branches ? { ...pr.branches } : undefined,
+                    leaves: pr.leaves ? { ...pr.leaves, assetId: fc.leaves?.assetId ?? fc.assetId ?? null } : undefined,
+                  };
+                  const shouldRescatter =
+                    (rFc.kind !== pr.kind && (pr.kind === 'tree' || rFc.kind === 'tree')) ||
+                    (pr.kind === 'tree' && fc.instances.length > 36);
+                  if (shouldRescatter) {
+                    const resolvedNext = resolveWindFoliageConfig(nextFoliageConfig);
+                    nextFoliageConfig.instances = scatterVegetationInstances(
+                      scene,
+                      [],
+                      obj.transform3d?.x ?? 0,
+                      obj.transform3d?.z ?? 0,
+                      pr.kind === 'tree' ? 22 : 14,
+                      pr.kind === 'tree' ? 14 : 120,
+                      resolvedNext,
+                      resolvedNext.seed
+                    );
+                  }
+                  patchM3({
+                    foliageConfig: nextFoliageConfig,
+                  });
+                };
+                const handleRegenerateSeed = (nextSeed: number) => {
+                  const nextCfg = resolveWindFoliageConfig({ ...fc, seed: nextSeed });
+                  const count =
+                    rFc.kind === 'tree'
+                      ? fc.instances.length > 36 || fc.instances.length === 0
+                        ? 14
+                        : Math.max(10, Math.min(32, fc.instances.length))
+                      : Math.max(60, fc.instances.length > 0 ? fc.instances.length : 120);
+                  const fresh = scatterVegetationInstances(
+                    scene,
+                    [],
+                    obj.transform3d?.x ?? 0,
+                    obj.transform3d?.z ?? 0,
+                    rFc.kind === 'tree' ? 22 : 14,
+                    count,
+                    nextCfg,
+                    nextSeed
+                  );
+                  patchFol({ seed: nextSeed, instances: fresh });
+                };
+
                 return (
-                  <div className="space-y-1.5 rounded border border-lime-500/30 bg-lime-500/5 p-2">
+                  <div className="space-y-2 rounded border border-lime-500/30 bg-lime-500/5 p-2">
                     <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-lime-300">
-                      <span>Vegetación con Viento</span>
-                      <span className="font-mono">{fc.instances.length} brotes</span>
+                      <span>Nexus Vegetation</span>
+                      <span className="font-mono">{fc.instances.length} instancias</span>
                     </div>
-                    <select
-                      aria-label="Tipo de vegetación"
-                      value={fc.kind}
-                      onChange={(e) => patchFol({ kind: e.target.value as 'grass' | 'bush' | 'flower' })}
-                      className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-xs text-zinc-100"
-                    >
-                      <option value="grass">Hierba alta</option>
-                      <option value="bush">Arbustos</option>
-                      <option value="flower">Flores / Plantas</option>
-                    </select>
+
+                    <div className="space-y-1">
+                      <label className="text-[10px] text-zinc-400">Especie / Preset Bioma</label>
+                      <select
+                        aria-label="Especie de vegetación"
+                        value={rFc.speciesId}
+                        onChange={(e) => applyPreset(e.target.value)}
+                        className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-xs text-zinc-100"
+                      >
+                        {VEGETATION_SPECIES_LIST.map((sp) => (
+                          <option key={sp.id} value={sp.id}>
+                            {sp.kind === 'tree' ? '🌳' : sp.kind === 'reed' ? '🌾' : sp.kind === 'flower' ? '🌸' : '🌿'} {sp.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-[1fr_auto_auto] items-end gap-1">
+                      <NumberField
+                        id="fol-seed"
+                        label="Semilla (Seed)"
+                        value={rFc.seed}
+                        min={1}
+                        max={999999}
+                        step={1}
+                        onChange={(seed) => patchFol({ seed: Math.max(1, Math.round(seed)) })}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleRegenerateSeed(rFc.seed + 7)}
+                        className="h-7 rounded border border-lime-500/40 bg-lime-500/15 px-2 text-[10px] font-semibold text-lime-200 hover:bg-lime-500/25"
+                        title="Sembrar nuevamente respetando carreteras, agua y pendiente"
+                      >
+                        Regenerar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => patchFol({ instances: [] })}
+                        className="h-7 rounded border border-rose-500/40 bg-rose-500/15 px-2 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/25"
+                        title="Vaciar todas las instancias"
+                      >
+                        Limpiar
+                      </button>
+                    </div>
+
                     <div className="grid grid-cols-2 gap-1.5">
-                      <NumberField id="fol-ws" label="Viento" value={fc.windStrength} min={0} max={2} step={0.05} onChange={(windStrength) => patchFol({ windStrength })} />
-                      <NumberField id="fol-ir" label="Radio emp." value={fc.interactionRadius} min={0} max={6} step={0.1} onChange={(interactionRadius) => patchFol({ interactionRadius })} />
-                      <input type="color" aria-label="Color base vegetación" value={fc.colorBase} onChange={(e) => patchFol({ colorBase: e.target.value })} className="h-7 w-full rounded border border-[#32323c] bg-[#141416] p-0.5" />
-                      <input type="color" aria-label="Color punta vegetación" value={fc.colorTip} onChange={(e) => patchFol({ colorTip: e.target.value })} className="h-7 w-full rounded border border-[#32323c] bg-[#141416] p-0.5" />
+                      <label className="flex flex-col gap-0.5 text-[10px] text-zinc-400">
+                        <span>Color base</span>
+                        <input type="color" aria-label="Color base vegetación" value={rFc.colorBase} onChange={(e) => patchFol({ colorBase: e.target.value })} className="h-7 w-full rounded border border-[#32323c] bg-[#141416] p-0.5" />
+                      </label>
+                      <label className="flex flex-col gap-0.5 text-[10px] text-zinc-400">
+                        <span>Color punta / copa</span>
+                        <input type="color" aria-label="Color punta vegetación" value={rFc.colorTip} onChange={(e) => patchFol({ colorTip: e.target.value })} className="h-7 w-full rounded border border-[#32323c] bg-[#141416] p-0.5" />
+                      </label>
                     </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[10px] text-zinc-400">Tarjeta PNG de Hoja / Planta (Alpha)</label>
+                      <select
+                        aria-label="Textura PNG de hoja o planta"
+                        value={fc.leaves?.assetId ?? fc.assetId ?? ''}
+                        onChange={(e) => {
+                          const aid = e.target.value || null;
+                          patchFol({
+                            assetId: aid,
+                            leaves: { ...rFc.leaves, assetId: aid },
+                          });
+                        }}
+                        className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-[11px] text-zinc-100"
+                      >
+                        <option value="">(Textura botánica procedural con alpha)</option>
+                        {imageAssets.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            🍃 {a.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {rFc.kind === 'tree' && (
+                      <div className="space-y-1.5 rounded border border-emerald-500/25 bg-[#121614] p-2">
+                        <div className="text-[10px] font-semibold text-emerald-300">
+                          Árbol Procedural (Tronco + Ramas + 3 LOD)
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <NumberField id="tree-th" label="Altura tronco" value={rFc.trunk.height} min={1} max={14} step={0.2} onChange={(h) => patchFol({ trunk: { ...rFc.trunk, height: h } })} />
+                          <NumberField id="tree-tr" label="Radio base" value={rFc.trunk.baseRadius} min={0.1} max={1.5} step={0.04} onChange={(r) => patchFol({ trunk: { ...rFc.trunk, baseRadius: r } })} />
+                          <NumberField id="tree-tc" label="Curvatura" value={rFc.trunk.curve} min={0} max={2.5} step={0.05} onChange={(c) => patchFol({ trunk: { ...rFc.trunk, curve: c } })} />
+                          <NumberField id="tree-bc" label="Ramas" value={rFc.branches.count} min={2} max={12} step={1} onChange={(cnt) => patchFol({ branches: { ...rFc.branches, count: Math.round(cnt) } })} />
+                          <NumberField id="tree-bl" label="Niveles ramas" value={rFc.branches.levels} min={1} max={2} step={1} onChange={(lv) => patchFol({ branches: { ...rFc.branches, levels: Math.round(lv) } })} />
+                          <NumberField id="tree-hang" label="Colgantes" value={rFc.branches.hangingFoliage ?? 0} min={0} max={1} step={0.1} onChange={(hf) => patchFol({ branches: { ...rFc.branches, hangingFoliage: hf } })} />
+                          <NumberField id="tree-ls" label="Tamaño hojas" value={rFc.leaves.cardSize} min={0.5} max={4.5} step={0.1} onChange={(cs) => patchFol({ leaves: { ...rFc.leaves, cardSize: cs } })} />
+                          <label className="flex flex-col gap-0.5 text-[10px] text-zinc-400">
+                            <span>Color corteza</span>
+                            <input type="color" aria-label="Color corteza tronco" value={rFc.trunk.color} onChange={(e) => patchFol({ trunk: { ...rFc.trunk, color: e.target.value } })} className="h-7 w-full rounded border border-[#32323c] bg-[#141416] p-0.5" />
+                          </label>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          <NumberField id="tree-ln" label="LOD Cerca" value={rFc.lodNear} min={6} max={80} step={2} onChange={(lodNear) => patchFol({ lodNear })} />
+                          <NumberField id="tree-lm" label="LOD Media" value={rFc.lodMid} min={14} max={150} step={2} onChange={(lodMid) => patchFol({ lodMid })} />
+                          <NumberField id="tree-lf" label="LOD Lejos" value={rFc.lodFar} min={30} max={350} step={5} onChange={(lodFar) => patchFol({ lodFar })} />
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <label className="flex items-center gap-1.5 text-[10.5px] text-zinc-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={rFc.trunkCollider}
+                              onChange={(e) => patchFol({ trunkCollider: e.target.checked })}
+                              className="accent-emerald-500"
+                            />
+                            <span>Colisión en tronco</span>
+                          </label>
+                          <div className="w-24">
+                            <NumberField id="tree-colr" label="Radio col." value={rFc.trunkColliderRadius} min={0.1} max={1.5} step={0.04} onChange={(trunkColliderRadius) => patchFol({ trunkColliderRadius })} />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5 rounded border border-sky-500/20 bg-[#12141a] p-2">
+                      <div className="text-[10px] font-semibold text-sky-300">
+                        Viento Direccional v2 y Pisoteo
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <NumberField id="fol-ws" label="Viento" value={rFc.windStrength} min={0} max={2} step={0.05} onChange={(windStrength) => patchFol({ windStrength })} />
+                        <NumberField id="fol-wsp" label="Velocidad" value={rFc.windSpeed} min={0.2} max={8} step={0.1} onChange={(windSpeed) => patchFol({ windSpeed })} />
+                        <NumberField id="fol-wdir" label="Dirección °" value={rFc.windDirDeg} min={0} max={360} step={5} onChange={(windDirDeg) => patchFol({ windDirDeg })} />
+                        <NumberField id="fol-gust" label="Ráfagas" value={rFc.gustStrength} min={0} max={2} step={0.05} onChange={(gustStrength) => patchFol({ gustStrength })} />
+                        <NumberField id="fol-stiff" label="Rigidez" value={rFc.stiffness} min={0.3} max={4} step={0.1} onChange={(stiffness) => patchFol({ stiffness })} />
+                        <NumberField id="fol-svb" label="Temblor" value={rFc.shakeVsBend} min={0} max={1} step={0.05} onChange={(shakeVsBend) => patchFol({ shakeVsBend })} />
+                        <NumberField id="fol-ir" label="Radio emp." value={rFc.interactionRadius} min={0} max={6} step={0.1} onChange={(interactionRadius) => patchFol({ interactionRadius })} />
+                        <NumberField id="fol-tr" label="Recup. s" value={rFc.trampleRecoverySec} min={0} max={12} step={0.2} onChange={(trampleRecoverySec) => patchFol({ trampleRecoverySec })} />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1 rounded border border-amber-500/20 bg-[#161511] p-2">
+                      <div className="text-[10px] font-semibold text-amber-300">
+                        Máscara de Terreno (Splat / Agua / Pendiente)
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10.5px] text-zinc-300">
+                        <label className="flex items-center gap-1 cursor-pointer">
+                          <input type="checkbox" checked={rFc.avoidRoads} onChange={(e) => patchFol({ avoidRoads: e.target.checked })} className="accent-amber-500" />
+                          <span>Evitar caminos/roca</span>
+                        </label>
+                        {rFc.kind === 'reed' ? (
+                          <span className="text-[10px] text-lime-300/90">Orilla de agua activa</span>
+                        ) : (
+                          <label className="flex items-center gap-1 cursor-pointer">
+                            <input type="checkbox" checked={rFc.avoidWater} onChange={(e) => patchFol({ avoidWater: e.target.checked })} className="accent-amber-500" />
+                            <span>Evitar agua</span>
+                          </label>
+                        )}
+                      </div>
+                      <NumberField id="fol-slope" label="Pendiente máx (°)" value={rFc.maxSlopeDeg} min={5} max={85} step={1} onChange={(maxSlopeDeg) => patchFol({ maxSlopeDeg })} />
+                    </div>
+
                     <select
                       aria-label="Modelo 3D para Scatter InstancedMesh"
                       value={fc.modelAssetId ?? ''}
                       onChange={(e) => patchFol({ modelAssetId: e.target.value || null })}
                       className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-[11px] text-zinc-100"
                     >
-                      <option value="">(Briznas/Arbustos procedurales con viento)</option>
+                      <option value="">(Vegetación procedural Nexus Vegetation)</option>
                       {model3dAssets.map((a) => (
                         <option key={a.id} value={a.id}>
                           🌲 {a.name} ({a.format.toUpperCase()})
@@ -5147,7 +5775,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </div>
             </InspectorSection>
 
-            <InspectorSection title="Soft-Body (Cuerdas / Gel / Arena)" defaultOpen={Boolean(obj.softBody?.enabled)}>
+            <InspectorSection title="Soft-Body (Tela / Cuerdas / Gel / Arena)" defaultOpen={Boolean(obj.softBody?.enabled)}>
               {(() => {
                 const sb: SoftBodyConfig = obj.softBody ?? {
                   enabled: false,
@@ -5162,6 +5790,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   particleCount: 18,
                   radius: 0.18,
                   color: '#d97706',
+                  cols: 10,
+                  rows: 8,
+                  windStrength: 8,
+                  windDirDeg: 25,
+                  useDynamicSkeleton: false,
+                  textureAssetId: null,
+                  modelAssetId: null,
                 };
                 const patchSb = (p: Partial<SoftBodyConfig>) =>
                   onUpdateObject(obj.id, (prev) => ({ ...prev, softBody: { ...sb, ...p } }));
@@ -5188,6 +5823,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             <option value="rope">Cuerda</option>
                             <option value="chain">Cadena</option>
                             <option value="bridge">Puente colgante</option>
+                            <option value="cloth">Tela / Bandera (Cloth)</option>
                             <option value="gel">Gel elástico</option>
                             <option value="sand">Arena granular</option>
                           </select>
@@ -5201,21 +5837,162 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         </div>
                         <div className="grid grid-cols-2 gap-1.5">
                           <NumberField id="sb-segs" label="Segmentos" value={sb.segments} min={3} max={24} onChange={(segments) => patchSb({ segments })} />
-                          <NumberField id="sb-len" label="Longitud" value={sb.length} min={1} max={30} step={0.5} onChange={(length) => patchSb({ length })} />
+                          <NumberField id="sb-len" label={sb.kind === 'cloth' ? 'Ancho tela' : 'Longitud'} value={sb.length} min={1} max={30} step={0.5} onChange={(length) => patchSb({ length })} />
                           <NumberField id="sb-stiff" label="Rigidez" value={sb.stiffness} min={0.1} max={1} step={0.05} onChange={(stiffness) => patchSb({ stiffness })} />
                           <NumberField id="sb-grav" label="Gravedad" value={sb.gravity} min={-40} max={10} step={1} onChange={(gravity) => patchSb({ gravity })} />
                         </div>
+                        {sb.kind === 'cloth' && (
+                          <div className="space-y-1.5 rounded border border-rose-500/25 bg-rose-950/15 p-2">
+                            <div className="text-[10px] font-semibold text-rose-300">
+                              Simulación de Tela + Viento + Esqueleto Dinámico
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <NumberField id="sb-cloth-cols" label="Columnas" value={sb.cols ?? 10} min={4} max={24} onChange={(cols) => patchSb({ cols: Math.round(cols) })} />
+                              <NumberField id="sb-cloth-rows" label="Filas" value={sb.rows ?? 8} min={3} max={20} onChange={(rows) => patchSb({ rows: Math.round(rows) })} />
+                              <NumberField id="sb-cloth-wind" label="Fuerza viento" value={sb.windStrength ?? 8} min={0} max={40} step={0.5} onChange={(windStrength) => patchSb({ windStrength })} />
+                              <NumberField id="sb-cloth-dir" label="Dirección °" value={sb.windDirDeg ?? 25} min={0} max={360} step={5} onChange={(windDirDeg) => patchSb({ windDirDeg })} />
+                            </div>
+                            <div className="space-y-1">
+                              <label htmlFor="sb-cloth-tex" className="block text-[10px] text-zinc-400">
+                                Textura de Tela / Estandarte (opcional)
+                              </label>
+                              <select
+                                id="sb-cloth-tex"
+                                value={sb.textureAssetId ?? ''}
+                                onChange={(e) => patchSb({ textureAssetId: e.target.value || null })}
+                                className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-[11px] text-zinc-100"
+                              >
+                                <option value="">Color sólido</option>
+                                {imageAssets.map((a) => (
+                                  <option key={a.id} value={a.id}>
+                                    {a.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <label className="flex items-center gap-1.5 text-[11px] text-zinc-200 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(sb.useDynamicSkeleton)}
+                                onChange={(e) => patchSb({ useDynamicSkeleton: e.target.checked })}
+                                className="accent-rose-500"
+                              />
+                              <span>Esqueleto dinámico (Bones siguen la tela/GLB)</span>
+                            </label>
+                          </div>
+                        )}
                         <div className="grid grid-cols-2 gap-1.5 text-xs text-zinc-300">
                           <label className="flex items-center gap-1.5 cursor-pointer">
                             <input type="checkbox" checked={sb.anchorStart} onChange={(e) => patchSb({ anchorStart: e.target.checked })} className="accent-amber-500" />
-                            <span>Anclar inicio</span>
+                            <span>{sb.kind === 'cloth' ? 'Fijar borde sup.' : 'Anclar inicio'}</span>
                           </label>
                           <label className="flex items-center gap-1.5 cursor-pointer">
                             <input type="checkbox" checked={sb.anchorEnd} onChange={(e) => patchSb({ anchorEnd: e.target.checked })} className="accent-amber-500" />
-                            <span>Anclar fin</span>
+                            <span>{sb.kind === 'cloth' ? 'Fijar mástil/esquina' : 'Anclar fin'}</span>
                           </label>
                         </div>
                       </>
+                    )}
+                  </div>
+                );
+              })()}
+            </InspectorSection>
+
+            <InspectorSection title="Huellas en Suelo / Nieve 3D (Footprints)" defaultOpen={Boolean(obj.footprintTrail?.enabled)}>
+              {(() => {
+                const fp: FootprintTrailConfig = obj.footprintTrail ?? {
+                  enabled: false,
+                  textureAssetId: null,
+                  color: '#334155',
+                  size: 0.42,
+                  strideDistance: 0.9,
+                  lifetimeSec: 6,
+                  maxDecals: 48,
+                  surfaceFilter: 'all',
+                  emitStepParticles: true,
+                  particleColor: '#e2e8f0',
+                };
+                const patchFp = (p: Partial<FootprintTrailConfig>) =>
+                  onUpdateObject(obj.id, (prev) => ({ ...prev, footprintTrail: { ...fp, ...p } }));
+                return (
+                  <div className="space-y-1.5">
+                    <label className="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={fp.enabled}
+                        onChange={(e) => patchFp({ enabled: e.target.checked })}
+                        className="accent-sky-400"
+                      />
+                      <span>Dejar rastro de pisadas en el suelo / nieve</span>
+                    </label>
+                    {fp.enabled && (
+                      <div className="space-y-1.5 rounded border border-sky-500/25 bg-sky-950/15 p-2">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <NumberField id="fp-stride" label="Paso (m)" value={fp.strideDistance ?? 0.9} min={0.25} max={4} step={0.05} onChange={(strideDistance) => patchFp({ strideDistance })} />
+                          <NumberField id="fp-size" label="Tamaño (m)" value={fp.size ?? 0.42} min={0.14} max={2.5} step={0.04} onChange={(size) => patchFp({ size })} />
+                          <NumberField id="fp-life" label="Duración (s)" value={fp.lifetimeSec ?? 6} min={0.5} max={30} step={0.5} onChange={(lifetimeSec) => patchFp({ lifetimeSec })} />
+                          <NumberField id="fp-max" label="Máx. huellas" value={fp.maxDecals ?? 48} min={8} max={160} step={4} onChange={(maxDecals) => patchFp({ maxDecals: Math.round(maxDecals) })} />
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5 items-end">
+                          <div>
+                            <label htmlFor="fp-surf" className="block text-[10px] text-zinc-400">Superficie</label>
+                            <select
+                              id="fp-surf"
+                              value={fp.surfaceFilter ?? 'all'}
+                              onChange={(e) => patchFp({ surfaceFilter: e.target.value as FootprintTrailConfig['surfaceFilter'] })}
+                              className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
+                            >
+                              <option value="all">Todo suelo</option>
+                              <option value="snow">Solo Nieve / Hielo</option>
+                              <option value="sand_dirt">Solo Arena / Tierra</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label htmlFor="fp-col" className="block text-[10px] text-zinc-400">Tinte huella</label>
+                            <input
+                              id="fp-col"
+                              type="color"
+                              value={fp.color ?? '#334155'}
+                              onChange={(e) => patchFp({ color: e.target.value })}
+                              className="h-7 w-full rounded border border-[#32323c] bg-[#141416] p-0.5"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label htmlFor="fp-tex" className="block text-[10px] text-zinc-400">Textura huella (PNG opcional)</label>
+                          <select
+                            id="fp-tex"
+                            value={fp.textureAssetId ?? ''}
+                            onChange={(e) => patchFp({ textureAssetId: e.target.value || null })}
+                            className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
+                          >
+                            <option value="">Procedural (suela/bota)</option>
+                            {imageAssets.map((a) => (
+                              <option key={a.id} value={a.id}>{a.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <label className="flex items-center gap-1.5 text-[11px] text-zinc-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={fp.emitStepParticles !== false}
+                              onChange={(e) => patchFp({ emitStepParticles: e.target.checked })}
+                              className="accent-sky-400"
+                            />
+                            <span>Polvo / nieve al pisar</span>
+                          </label>
+                          {fp.emitStepParticles !== false && (
+                            <input
+                              type="color"
+                              aria-label="Color polvo al pisar"
+                              value={fp.particleColor ?? '#e2e8f0'}
+                              onChange={(e) => patchFp({ particleColor: e.target.value })}
+                              className="h-6 w-12 rounded border border-[#32323c] bg-[#141416] p-0.5"
+                            />
+                          )}
+                        </div>
+                      </div>
                     )}
                   </div>
                 );
@@ -6227,6 +7004,27 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </button>
         </div>
 
+        <button
+          type="button"
+          onClick={() => {
+            const polyCol = createDefaultPolygonColliderForObject(obj, false);
+            onUpdateObject(obj.id, (prev) => ({
+              ...prev,
+              colliders: [...(prev.colliders ?? []), polyCol],
+            }));
+            window.setTimeout(() => {
+              window.dispatchEvent(
+                new CustomEvent('nexus:poly-draw-mode', {
+                  detail: { action: 'start', objectId: obj.id, colliderId: polyCol.id },
+                })
+              );
+            }, 30);
+          }}
+          className="w-full rounded border border-cyan-500/45 bg-cyan-500/10 px-2 py-1 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/20"
+        >
+          + Dibujar Polígono por Puntos en lienzo
+        </button>
+
         {obj.type === 'sprite' && (
           <button
             type="button"
@@ -6341,6 +7139,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             alphaThreshold: col.alphaThreshold ?? 32,
                             smartRects,
                           });
+                        } else if (nextShape === 'polygon') {
+                          const starter =
+                            col.points && col.points.length >= 3
+                              ? col.points
+                              : createDefaultPolygonColliderForObject(obj, col.isSensor).points;
+                          updateCol({ shape: nextShape, points: starter });
                         } else {
                           updateCol({ shape: nextShape });
                         }
@@ -6350,6 +7154,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       <option value="box">Caja (Box)</option>
                       <option value="circle">Círculo</option>
                       <option value="capsule">Cápsula</option>
+                      <option value="polygon">Polígono por Puntos</option>
                       <option value="smart_alpha">Silueta PNG Inteligente</option>
                     </select>
                     <label className="flex items-center gap-1.5 rounded border border-[#2c2c34] bg-[#141416] px-2 py-1 text-[11px] text-zinc-300 cursor-pointer">
@@ -6363,48 +7168,103 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     </label>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <NumberField
-                      id={`col-ox-${col.id}`}
-                      label="Off X"
-                      value={col.offsetX}
-                      onChange={(offsetX) => updateCol({ offsetX })}
-                    />
-                    <NumberField
-                      id={`col-oy-${col.id}`}
-                      label="Off Y"
-                      value={col.offsetY}
-                      onChange={(offsetY) => updateCol({ offsetY })}
-                    />
-                    {col.shape === 'circle' ? (
-                      <div className="col-span-2">
-                        <NumberField
-                          id={`col-rad-${col.id}`}
-                          label="Radio"
-                          value={col.radius}
-                          min={2}
-                          onChange={(radius) => updateCol({ radius })}
-                        />
+                  {col.shape === 'polygon' ? (
+                    <div className="space-y-1.5 rounded border border-cyan-500/30 bg-cyan-500/5 p-1.5">
+                      <div className="flex items-center justify-between text-[10px] text-cyan-200">
+                        <span>Vértices cerrados (espacio local)</span>
+                        <span className="font-mono font-semibold">{col.points?.length ?? 0} pts</span>
                       </div>
-                    ) : (
-                      <>
-                        <NumberField
-                          id={`col-w-${col.id}`}
-                          label="Ancho"
-                          value={col.width}
-                          min={2}
-                          onChange={(width) => updateCol({ width })}
-                        />
-                        <NumberField
-                          id={`col-h-${col.id}`}
-                          label="Alto"
-                          value={col.height}
-                          min={2}
-                          onChange={(height) => updateCol({ height })}
-                        />
-                      </>
-                    )}
-                  </div>
+                      <div className="flex items-center gap-1.5">
+                        {polyDrawStatus.active &&
+                        polyDrawStatus.objectId === obj.id &&
+                        polyDrawStatus.colliderId === col.id ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              window.dispatchEvent(
+                                new CustomEvent('nexus:poly-draw-mode', {
+                                  detail: { action: 'finish', objectId: obj.id, colliderId: col.id },
+                                })
+                              )
+                            }
+                            className="flex-1 rounded bg-cyan-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-cyan-500"
+                          >
+                            Terminar dibujo
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              window.dispatchEvent(
+                                new CustomEvent('nexus:poly-draw-mode', {
+                                  detail: { action: 'start', objectId: obj.id, colliderId: col.id },
+                                })
+                              )
+                            }
+                            className="flex-1 rounded border border-cyan-500/45 bg-cyan-600/20 px-2 py-1 text-[10px] font-medium text-cyan-200 hover:bg-cyan-600/30"
+                          >
+                            Redibujar puntos en lienzo
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const reset = createDefaultPolygonColliderForObject(obj, col.isSensor);
+                            updateCol({ points: reset.points, offsetX: 0, offsetY: 0 });
+                          }}
+                          className="rounded border border-[#32323c] bg-[#202027] px-2 py-1 text-[10px] text-zinc-300 hover:bg-[#2a2a33]"
+                        >
+                          Reset 4 pts
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-zinc-400 leading-snug">
+                        Activa <strong>Colisiones</strong> abajo en el lienzo para arrastrar cualquier vértice del polígono.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <NumberField
+                        id={`col-ox-${col.id}`}
+                        label="Off X"
+                        value={col.offsetX}
+                        onChange={(offsetX) => updateCol({ offsetX })}
+                      />
+                      <NumberField
+                        id={`col-oy-${col.id}`}
+                        label="Off Y"
+                        value={col.offsetY}
+                        onChange={(offsetY) => updateCol({ offsetY })}
+                      />
+                      {col.shape === 'circle' ? (
+                        <div className="col-span-2">
+                          <NumberField
+                            id={`col-rad-${col.id}`}
+                            label="Radio"
+                            value={col.radius}
+                            min={2}
+                            onChange={(radius) => updateCol({ radius })}
+                          />
+                        </div>
+                      ) : (
+                        <>
+                          <NumberField
+                            id={`col-w-${col.id}`}
+                            label="Ancho"
+                            value={col.width}
+                            min={2}
+                            onChange={(width) => updateCol({ width })}
+                          />
+                          <NumberField
+                            id={`col-h-${col.id}`}
+                            label="Alto"
+                            value={col.height}
+                            min={2}
+                            onChange={(height) => updateCol({ height })}
+                          />
+                        </>
+                      )}
+                    </div>
+                  )}
 
                   {col.shape === 'smart_alpha' && (
                     <div className="space-y-1.5 rounded border border-cyan-500/25 bg-cyan-500/5 p-1.5">

@@ -19,10 +19,14 @@ import {
 import type {
   AnimationFrameEvent,
   AnimationStateMachineConfig,
+  AnimDirection8,
+  AnimDirectionalMode,
+  AnimDirectionalVariant,
   AnimStateNode,
   AnimStateTransition,
 } from '../../engine/core/types';
 import {
+  DIR8_VECTORS,
   stepAnimationFSM,
   suggestInverseCondition,
 } from '../../engine/runtime/animFsmEvaluator';
@@ -249,10 +253,13 @@ export const AnimationStateMachineModal: React.FC<AnimationStateMachineModalProp
   );
 
   const [sheetPreviewUrl, setSheetPreviewUrl] = useState<string | null>(null);
+  const [editingVariantId, setEditingVariantId] = useState<string | null>(null);
   const selectedStateForSheet =
     draft.states.find((s) => s.id === selectedStateId) ?? draft.states[0] ?? null;
+  const activeEditingVariant =
+    selectedStateForSheet?.directionalVariants?.find((v) => v.id === editingVariantId) ?? null;
   const activeSheetAssetId =
-    selectedStateForSheet?.assetId || imageAssets[0]?.id || null;
+    activeEditingVariant?.assetId || selectedStateForSheet?.assetId || imageAssets[0]?.id || null;
 
   useEffect(() => {
     if (!open || mode !== '2d' || !activeSheetAssetId || !assetBlobs) {
@@ -1550,18 +1557,348 @@ export const AnimationStateMachineModal: React.FC<AnimationStateMachineModalProp
                       </div>
                     </div>
 
+                    {/* Variantes multi-fila / multi-dirección / multi-tecla dentro del mismo estado */}
+                    {(() => {
+                      const colsVal = Math.max(1, selectedState.cols ?? 4);
+                      const rowsVal = Math.max(1, selectedState.rows ?? 1);
+                      const dirMode = selectedState.directionalMode ?? 'single';
+                      const variants = selectedState.directionalVariants ?? [];
+                      const activeVar = variants.find((v) => v.id === editingVariantId) ?? null;
+
+                      const patchState = (updater: (s: AnimStateNode) => AnimStateNode) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          states: prev.states.map((s) => (s.id === selectedState.id ? updater(s) : s)),
+                        }));
+
+                      const addOrFocusDirectionVariant = (dir: AnimDirection8, defaultRow = 0, flipX = false, defaultKey = '') => {
+                        const existing = variants.find((v) => v.direction === dir);
+                        if (existing) {
+                          setEditingVariantId(existing.id);
+                          return;
+                        }
+                        const safeRow = Math.max(0, Math.min(rowsVal - 1, defaultRow));
+                        const v: AnimDirectionalVariant = {
+                          id: createId('dir'),
+                          direction: dir,
+                          label: DIR8_VECTORS[dir].label,
+                          key: defaultKey || undefined,
+                          startFrame: safeRow * colsVal,
+                          frameCount: colsVal,
+                          cols: colsVal,
+                          rows: rowsVal,
+                          flipX,
+                        };
+                        patchState((s) => ({
+                          ...s,
+                          directionalMode: s.directionalMode && s.directionalMode !== 'single' ? s.directionalMode : 'topdown_4',
+                          directionalVariants: [...(s.directionalVariants ?? []), v],
+                        }));
+                        setEditingVariantId(v.id);
+                      };
+
+                      const applyDirectionalPreset = (preset: AnimDirectionalMode) => {
+                        let nextRows = rowsVal;
+                        let nextVars: AnimDirectionalVariant[] = [];
+                        if (preset === 'single') {
+                          patchState((s) => ({ ...s, directionalMode: 'single', directionalVariants: [] }));
+                          setEditingVariantId(null);
+                          return;
+                        }
+                        if (preset === 'side_2') {
+                          nextVars = [
+                            { id: createId('dir'), direction: 'e', label: 'Derecha', key: 'ArrowRight', startFrame: 0, frameCount: colsVal, cols: colsVal, rows: rowsVal, flipX: false },
+                            { id: createId('dir'), direction: 'w', label: 'Izquierda', key: 'ArrowLeft', startFrame: 0, frameCount: colsVal, cols: colsVal, rows: rowsVal, flipX: true },
+                          ];
+                        } else if (preset === 'topdown_4') {
+                          nextRows = Math.max(4, rowsVal);
+                          const order: Array<{ dir: AnimDirection8; key: string; row: number }> = [
+                            { dir: 's', key: 'ArrowDown', row: 0 },
+                            { dir: 'w', key: 'ArrowLeft', row: 1 },
+                            { dir: 'e', key: 'ArrowRight', row: 2 },
+                            { dir: 'n', key: 'ArrowUp', row: 3 },
+                          ];
+                          nextVars = order.map((item) => ({
+                            id: createId('dir'),
+                            direction: item.dir,
+                            label: DIR8_VECTORS[item.dir].label,
+                            key: item.key,
+                            startFrame: Math.min(nextRows - 1, item.row) * colsVal,
+                            frameCount: colsVal,
+                            cols: colsVal,
+                            rows: nextRows,
+                            flipX: false,
+                          }));
+                        } else if (preset === 'iso_8') {
+                          nextRows = Math.max(8, rowsVal);
+                          const isoOrder: AnimDirection8[] = ['s', 'sw', 'w', 'nw', 'n', 'ne', 'e', 'se'];
+                          nextVars = isoOrder.map((d, rIdx) => ({
+                            id: createId('dir'),
+                            direction: d,
+                            label: DIR8_VECTORS[d].label,
+                            startFrame: Math.min(nextRows - 1, rIdx) * colsVal,
+                            frameCount: colsVal,
+                            cols: colsVal,
+                            rows: nextRows,
+                            flipX: false,
+                          }));
+                        }
+                        patchState((s) => ({
+                          ...s,
+                          rows: nextRows,
+                          directionalMode: preset,
+                          directionalVariants: nextVars,
+                        }));
+                        setEditingVariantId(nextVars[0]?.id ?? null);
+                      };
+
+                      const compassOrder: Array<AnimDirection8 | 'center'> = [
+                        'nw', 'n', 'ne',
+                        'w', 'center', 'e',
+                        'sw', 's', 'se',
+                      ];
+
+                      return (
+                        <div className="space-y-2 rounded border border-violet-500/30 bg-[#12121a] p-2">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[10px] font-semibold uppercase tracking-wide text-violet-300">
+                              Direcciones / Teclas en esta Hoja
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const order: AnimDirection8[] = ['e', 'w', 's', 'n', 'ne', 'se', 'sw', 'nw'];
+                                const nextDir = order.find((d) => !variants.some((v) => v.direction === d)) ?? 'e';
+                                const newV: AnimDirectionalVariant = {
+                                  id: createId('dir'),
+                                  direction: nextDir,
+                                  label: DIR8_VECTORS[nextDir].label,
+                                  startFrame: Math.min(Math.max(0, rowsVal - 1), variants.length) * colsVal,
+                                  frameCount: colsVal,
+                                  cols: colsVal,
+                                  rows: rowsVal,
+                                  flipX: false,
+                                };
+                                patchState((s) => ({
+                                  ...s,
+                                  directionalMode: s.directionalMode && s.directionalMode !== 'single' ? s.directionalMode : 'topdown_4',
+                                  directionalVariants: [...(s.directionalVariants ?? []), newV],
+                                }));
+                                setEditingVariantId(newV.id);
+                              }}
+                              className="inline-flex items-center gap-0.5 rounded bg-violet-600/80 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-violet-500"
+                            >
+                              <Plus className="h-2.5 w-2.5" />
+                              <span>Añadir Dirección / Tecla</span>
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1">
+                            {(
+                              [
+                                { id: 'single', label: '1 Fila fija' },
+                                { id: 'side_2', label: 'Vista Lateral (2 dir)' },
+                                { id: 'topdown_4', label: 'Top-Down (4 dir)' },
+                                { id: 'iso_8', label: 'Isométrico (8 vistas)' },
+                              ] as Array<{ id: AnimDirectionalMode; label: string }>
+                            ).map((preset) => (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => applyDirectionalPreset(preset.id)}
+                                className={`rounded border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                                  dirMode === preset.id
+                                    ? 'border-violet-400 bg-violet-600/25 text-violet-100'
+                                    : 'border-[#2c2c38] bg-[#171720] text-zinc-400 hover:text-zinc-200'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          {(dirMode !== 'single' || variants.length > 0) && (
+                            <div className="flex items-center justify-between gap-2 rounded border border-[#262632] bg-[#0e0e14] p-1.5">
+                              <div className="grid grid-cols-3 gap-0.5 shrink-0">
+                                {compassOrder.map((cell) => {
+                                  if (cell === 'center') {
+                                    return (
+                                      <div
+                                        key="center"
+                                        className="flex h-6 w-6 items-center justify-center rounded bg-[#181822] text-[9px] text-zinc-500"
+                                      >
+                                        •
+                                      </div>
+                                    );
+                                  }
+                                  const configured = variants.find((v) => v.direction === cell);
+                                  const isEditing = configured && activeVar?.id === configured.id;
+                                  const disabledInMode =
+                                    (dirMode === 'side_2' && cell !== 'e' && cell !== 'w') ||
+                                    (dirMode === 'topdown_4' && !['n', 's', 'e', 'w'].includes(cell));
+                                  return (
+                                    <button
+                                      key={cell}
+                                      type="button"
+                                      disabled={disabledInMode}
+                                      title={`${DIR8_VECTORS[cell].label}${configured ? ` · Fila ${Math.floor(configured.startFrame / colsVal) + 1}` : ' (clic para configurar)'}`}
+                                      onClick={() => addOrFocusDirectionVariant(cell, variants.length, dirMode === 'side_2' && cell === 'w')}
+                                      className={`flex h-6 w-6 items-center justify-center rounded border text-[11px] font-bold transition-colors ${
+                                        disabledInMode
+                                          ? 'border-transparent bg-[#121218] text-zinc-700 opacity-35'
+                                          : isEditing
+                                            ? 'border-cyan-400 bg-cyan-500/30 text-white'
+                                            : configured
+                                              ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200'
+                                              : 'border-[#2c2c38] bg-[#181822] text-zinc-400 hover:border-violet-400 hover:text-white'
+                                      }`}
+                                    >
+                                      {DIR8_VECTORS[cell].arrow}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <p className="text-[10px] leading-snug text-zinc-400">
+                                Haz clic en una flecha o añade una tecla y luego elige su fila abajo en la hoja de sprites.
+                              </p>
+                            </div>
+                          )}
+
+                          {variants.length > 0 && (
+                            <div className="space-y-1.5 max-h-52 overflow-y-auto pr-0.5">
+                              {variants.map((v) => {
+                                const isFocused = activeVar?.id === v.id;
+                                const curRow = Math.floor((v.startFrame ?? 0) / colsVal);
+                                const patchVariant = (vp: Partial<AnimDirectionalVariant>) =>
+                                  patchState((s) => ({
+                                    ...s,
+                                    directionalVariants: (s.directionalVariants ?? []).map((item) =>
+                                      item.id === v.id ? { ...item, ...vp } : item
+                                    ),
+                                  }));
+
+                                return (
+                                  <div
+                                    key={v.id}
+                                    onClick={() => setEditingVariantId(v.id)}
+                                    className={`cursor-pointer rounded border p-1.5 space-y-1 ${
+                                      isFocused
+                                        ? 'border-cyan-400/70 bg-cyan-500/10'
+                                        : 'border-[#2c2c38] bg-[#16161f] hover:border-zinc-600'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-1">
+                                      <select
+                                        aria-label="Dirección de variante"
+                                        value={v.direction}
+                                        onChange={(e) => {
+                                          const d = e.target.value as AnimDirection8;
+                                          patchVariant({ direction: d, label: DIR8_VECTORS[d].label });
+                                        }}
+                                        className="rounded border border-[#32323c] bg-[#101016] px-1 py-0.5 text-[10px] font-semibold text-white"
+                                      >
+                                        {(Object.keys(DIR8_VECTORS) as AnimDirection8[]).map((d) => (
+                                          <option key={d} value={d}>
+                                            {DIR8_VECTORS[d].arrow} {DIR8_VECTORS[d].label}
+                                          </option>
+                                        ))}
+                                      </select>
+
+                                      <select
+                                        aria-label="Fila de spritesheet para dirección"
+                                        value={Math.min(rowsVal - 1, Math.max(0, curRow))}
+                                        onChange={(e) => {
+                                          const r = Number(e.target.value);
+                                          patchVariant({
+                                            startFrame: r * colsVal,
+                                            frameCount: v.frameCount || colsVal,
+                                            cols: colsVal,
+                                            rows: rowsVal,
+                                          });
+                                        }}
+                                        className="rounded border border-[#32323c] bg-[#101016] px-1 py-0.5 font-mono text-[10px] text-emerald-300"
+                                      >
+                                        {Array.from({ length: rowsVal }, (_, rIdx) => (
+                                          <option key={rIdx} value={rIdx}>
+                                            Fila {rIdx + 1} (F{rIdx * colsVal}..{rIdx * colsVal + colsVal - 1})
+                                          </option>
+                                        ))}
+                                      </select>
+
+                                      <button
+                                        type="button"
+                                        onClick={(ev) => {
+                                          ev.stopPropagation();
+                                          patchState((s) => ({
+                                            ...s,
+                                            directionalVariants: (s.directionalVariants ?? []).filter(
+                                              (item) => item.id !== v.id
+                                            ),
+                                          }));
+                                          if (editingVariantId === v.id) setEditingVariantId(null);
+                                        }}
+                                        className="rounded p-0.5 text-zinc-500 hover:text-red-400"
+                                        title="Quitar dirección"
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                      </button>
+                                    </div>
+
+                                    <div className="grid grid-cols-[1fr_auto] items-center gap-1.5">
+                                      <KeyCaptureField
+                                        ariaLabel="Tecla para esta dirección"
+                                        value={v.key ?? ''}
+                                        onChange={(key) => patchVariant({ key: key || undefined })}
+                                      />
+                                      <label className="flex items-center gap-1 text-[10px] text-zinc-300 cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={Boolean(v.flipX)}
+                                          onChange={(e) => patchVariant({ flipX: e.target.checked })}
+                                          className="accent-cyan-500"
+                                        />
+                                        <span>Flip X</span>
+                                      </label>
+                                    </div>
+                                    <div className="text-[9.5px] font-mono text-zinc-400">
+                                      Inicio: F{v.startFrame} · {v.frameCount} frames {isFocused ? '· Editando en rejilla ↓' : ''}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     {/* Selector visual de fotogramas de spritesheet */}
                     {sheetPreviewUrl && (() => {
                       const cols = Math.max(1, Math.min(16, selectedState.cols ?? 4));
                       const rows = Math.max(1, Math.min(16, selectedState.rows ?? 1));
-                      const startF = selectedState.startFrame ?? 0;
-                      const countF = Math.max(1, selectedState.frameCount ?? 1);
+                      const activeVar =
+                        selectedState.directionalVariants?.find((v) => v.id === editingVariantId) ?? null;
+                      const startF = activeVar ? activeVar.startFrame : selectedState.startFrame ?? 0;
+                      const countF = Math.max(1, activeVar ? activeVar.frameCount : selectedState.frameCount ?? 1);
                       const endF = startF + countF - 1;
                       const totalCells = cols * rows;
                       return (
                         <div className="space-y-1 pt-1">
-                          <div className="text-[10px] text-zinc-400">
-                            Clic = inicio · Shift+clic = rango ({startF}..{endF})
+                          <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                            <span>
+                              {activeVar
+                                ? `Editando ${DIR8_VECTORS[activeVar.direction].arrow} ${DIR8_VECTORS[activeVar.direction].label} (${startF}..${endF})`
+                                : `Clic = inicio · Shift+clic = rango (${startF}..${endF})`}
+                            </span>
+                            {activeVar && (
+                              <button
+                                type="button"
+                                onClick={() => setEditingVariantId(null)}
+                                className="text-[9.5px] text-cyan-300 hover:underline"
+                              >
+                                Base estado
+                              </button>
+                            )}
                           </div>
                           <div className="relative overflow-hidden rounded border border-[#2f2f3d] bg-[#0b0b0f]">
                             <img
@@ -1588,6 +1925,21 @@ export const AnimationStateMachineModal: React.FC<AnimationStateMachineModalProp
                                         ...prev,
                                         states: prev.states.map((s) => {
                                           if (s.id !== selectedState.id) return s;
+                                          if (activeVar) {
+                                            return {
+                                              ...s,
+                                              directionalVariants: (s.directionalVariants ?? []).map((item) => {
+                                                if (item.id !== activeVar.id) return item;
+                                                if (ev.shiftKey) {
+                                                  const lo = Math.min(item.startFrame, idx);
+                                                  const hi = Math.max(item.startFrame, idx);
+                                                  return { ...item, startFrame: lo, frameCount: hi - lo + 1 };
+                                                }
+                                                const clickedRow = Math.floor(idx / cols);
+                                                return { ...item, startFrame: idx, frameCount: Math.max(1, cols - (idx - clickedRow * cols)) };
+                                              }),
+                                            };
+                                          }
                                           if (ev.shiftKey) {
                                             const curStart = s.startFrame ?? 0;
                                             const lo = Math.min(curStart, idx);
@@ -1600,7 +1952,9 @@ export const AnimationStateMachineModal: React.FC<AnimationStateMachineModalProp
                                     }}
                                     className={`flex items-start justify-start border p-0.5 text-[8px] font-mono ${
                                       inRange
-                                        ? 'border-emerald-400 bg-emerald-500/25 text-emerald-100 font-bold'
+                                        ? activeVar
+                                          ? 'border-cyan-400 bg-cyan-500/30 text-cyan-50 font-bold'
+                                          : 'border-emerald-400 bg-emerald-500/25 text-emerald-100 font-bold'
                                         : 'border-white/15 bg-black/20 text-white/60 hover:bg-violet-500/25'
                                     }`}
                                   >

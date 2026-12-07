@@ -1,6 +1,7 @@
 import { degToRad, getObjectWorldCorners, getWorldTransform } from '../core/math';
 import { buildObjectMap } from '../core/sceneGraph';
 import type { EditorTool, GameObjectData, Vector2 } from '../core/types';
+import { localToWorldPolygonPoints2D } from '../physics/collision2d';
 
 export type GizmoHandleType =
   | 'move-free'
@@ -201,13 +202,21 @@ export function hitTestGizmoHandle(
   return closest;
 }
 
-export type ColliderHandleType = 'col-move' | 'col-n' | 'col-s' | 'col-e' | 'col-w' | 'col-r';
+export type ColliderHandleType =
+  | 'col-move'
+  | 'col-n'
+  | 'col-s'
+  | 'col-e'
+  | 'col-w'
+  | 'col-r'
+  | 'col-poly-pt';
 
 export interface ColliderHandlePoint {
   type: ColliderHandleType;
   colliderId: string;
   stageX: number;
   stageY: number;
+  pointIndex?: number;
 }
 
 export function computeColliderHandles(
@@ -235,6 +244,17 @@ export function computeColliderHandles(
   }
 
   const col = cols[0];
+  if (col.shape === 'polygon') {
+    const pts = localToWorldPolygonPoints2D(obj, col, objectMap);
+    return pts.map((p, idx) => ({
+      type: 'col-poly-pt' as const,
+      colliderId: col.id,
+      stageX: p.x,
+      stageY: p.y,
+      pointIndex: idx,
+    }));
+  }
+
   const cx = world.x + (col.offsetX ?? 0) * sx;
   const cy = world.y + (col.offsetY ?? 0) * sy;
   if (col.shape === 'circle') {

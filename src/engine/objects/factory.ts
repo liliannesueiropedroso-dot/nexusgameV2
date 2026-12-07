@@ -379,12 +379,24 @@ export function createGameObject(
             : undefined,
           foliageConfig: isGrass
             ? {
-                kind: 'grass',
+                kind: 'tall_grass',
+                speciesId: 'tall_grass',
+                seed: 4219,
                 colorBase: '#15803d',
                 colorTip: '#86efac',
-                windStrength: 0.38,
-                windSpeed: 2.4,
-                interactionRadius: 1.8,
+                windStrength: 0.42,
+                windSpeed: 2.5,
+                windDirDeg: 35,
+                gustStrength: 0.34,
+                gustFreq: 1.35,
+                stiffness: 0.85,
+                gustResponse: 1.25,
+                shakeVsBend: 0.25,
+                interactionRadius: 1.9,
+                trampleRecoverySec: 2.6,
+                avoidRoads: true,
+                avoidWater: true,
+                maxSlopeDeg: 40,
                 instances: Array.from({ length: 120 }, (_, i) => {
                   const angle = i * 2.39996;
                   const rad = Math.sqrt((i + 1) / 120) * 11;
@@ -394,7 +406,9 @@ export function createGameObject(
                     z: Number((Math.sin(angle) * rad).toFixed(2)),
                     scale: 0.85 + (i % 5) * 0.12,
                     rotY: Number((angle % (Math.PI * 2)).toFixed(2)),
-                    variant: i % 3,
+                    variant: Number(((i % 5) / 4).toFixed(2)),
+                    seed: 4219 + i * 17,
+                    speciesId: 'tall_grass',
                   };
                 }),
               }

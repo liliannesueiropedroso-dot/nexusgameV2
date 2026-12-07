@@ -22,7 +22,11 @@ import type {
 } from '../../engine/core/types';
 import type { NexusScriptAsset } from '../../project/models/project';
 import { fitCameraToViewport, zoomCameraAtPoint } from '../../engine/camera/camera2d';
-import { createDefaultColliderForObject } from '../../engine/physics/collision2d';
+import {
+  createDefaultColliderForObject,
+  localToWorldPolygonPoints2D,
+  worldToLocalPolygonPoint2D,
+} from '../../engine/physics/collision2d';
 import {
   applyAutotile4Bit,
   floodFillTilemap,
@@ -118,6 +122,8 @@ type DragSession =
       kind: 'collider';
       handleType: ColliderHandleType;
       targetId: string;
+      colliderId: string;
+      pointIndex?: number;
       startStageX: number;
       startStageY: number;
       initialObjects: GameObjectData[];
@@ -160,6 +166,12 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   } | null>(null);
   const [isDragAssetOver, setIsDragAssetOver] = useState(false);
   const [showDebugColliders, setShowDebugColliders] = useState(false);
+  const [polyDraw, setPolyDraw] = useState<{
+    objectId: string;
+    colliderId: string;
+    hoverStagePt: { x: number; y: number } | null;
+    previousPoints?: { x: number; y: number }[];
+  } | null>(null);
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
 
   const initialVarsMap = useMemo(() => {
@@ -258,9 +270,16 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       selectedIds,
       tool: activeTool,
       assetBlobs,
-      showDebugColliders,
+      showDebugColliders: showDebugColliders || Boolean(polyDraw),
+      polygonDrawState: polyDraw
+        ? {
+            objectId: polyDraw.objectId,
+            colliderId: polyDraw.colliderId,
+            hoverStagePt: polyDraw.hoverStagePt,
+          }
+        : null,
     });
-  }, [scene, stage, backgroundColor, camera, selectedIds, activeTool, assetBlobs, showDebugColliders]);
+  }, [scene, stage, backgroundColor, camera, selectedIds, activeTool, assetBlobs, showDebugColliders, polyDraw]);
 
   // Ajustar cámara al escenario cuando el usuario pulsa "Ajustar"
   useEffect(() => {
@@ -271,7 +290,74 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     onCameraChange(fitCameraToViewport(rect.width, rect.height, stage));
   }, [fitRequestTick, stage, onCameraChange]);
 
-  // Barra espaciadora para paneo temporal
+  // Escuchar comandos externos para iniciar/terminar/cancelar el dibujo de polígonos por puntos
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        action: 'start' | 'finish' | 'cancel';
+        objectId: string;
+        colliderId: string;
+      }>).detail;
+      if (!detail) return;
+      if (detail.action === 'start') {
+        const curObj = latestRef.current.scene.objects.find((o) => o.id === detail.objectId);
+        const curCol = curObj?.colliders?.find((c) => c.id === detail.colliderId);
+        const prevPts = curCol?.points ? structuredClone(curCol.points) : [];
+        // Limpiar puntos iniciales para que el usuario trace los suyos desde el primer clic
+        if (curObj && curCol) {
+          const nextObjs = updateObjectById(latestRef.current.scene.objects, curObj.id, (prev) => ({
+            ...prev,
+            colliders: (prev.colliders ?? []).map((c) =>
+              c.id === curCol.id ? { ...c, shape: 'polygon', points: [] } : c
+            ),
+          }));
+          latestRef.current.onPreviewObjectsChange(nextObjs);
+        }
+        setShowDebugColliders(true);
+        setPolyDraw({
+          objectId: detail.objectId,
+          colliderId: detail.colliderId,
+          hoverStagePt: null,
+          previousPoints: prevPts,
+        });
+      } else if (detail.action === 'finish') {
+        setPolyDraw((cur) => {
+          if (cur) {
+            latestRef.current.onCommitObjectsChange(latestRef.current.scene.objects);
+          }
+          return null;
+        });
+      } else if (detail.action === 'cancel') {
+        setPolyDraw((cur) => {
+          if (cur && cur.previousPoints) {
+            const nextObjs = updateObjectById(latestRef.current.scene.objects, cur.objectId, (prev) => ({
+              ...prev,
+              colliders: (prev.colliders ?? []).map((c) =>
+                c.id === cur.colliderId ? { ...c, points: cur.previousPoints } : c
+              ),
+            }));
+            latestRef.current.onPreviewObjectsChange(nextObjs);
+          }
+          return null;
+        });
+      }
+    };
+    window.addEventListener('nexus:poly-draw-mode', handler);
+    return () => window.removeEventListener('nexus:poly-draw-mode', handler);
+  }, []);
+
+  // Notificar al Inspector si hay dibujo poligonal activo
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent('nexus:poly-draw-status', {
+        detail: polyDraw
+          ? { active: true, objectId: polyDraw.objectId, colliderId: polyDraw.colliderId }
+          : { active: false, objectId: '', colliderId: '' },
+      })
+    );
+  }, [polyDraw]);
+
+  // Barra espaciadora para paneo temporal y atajos Enter/Escape/Backspace durante dibujo de polígono
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -283,6 +369,40 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           target.isContentEditable)
       ) {
         return;
+      }
+      if (polyDraw) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const curObj = latestRef.current.scene.objects.find((o) => o.id === polyDraw.objectId);
+          const curCol = curObj?.colliders?.find((c) => c.id === polyDraw.colliderId);
+          if (curCol && (curCol.points?.length ?? 0) >= 3) {
+            latestRef.current.onCommitObjectsChange(latestRef.current.scene.objects);
+            setPolyDraw(null);
+          }
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          window.dispatchEvent(
+            new CustomEvent('nexus:poly-draw-mode', {
+              detail: { action: 'cancel', objectId: polyDraw.objectId, colliderId: polyDraw.colliderId },
+            })
+          );
+          return;
+        }
+        if (e.key === 'Backspace') {
+          e.preventDefault();
+          const nextObjs = updateObjectById(latestRef.current.scene.objects, polyDraw.objectId, (prev) => ({
+            ...prev,
+            colliders: (prev.colliders ?? []).map((c) =>
+              c.id === polyDraw.colliderId && c.points && c.points.length > 0
+                ? { ...c, points: c.points.slice(0, -1) }
+                : c
+            ),
+          }));
+          latestRef.current.onPreviewObjectsChange(nextObjs);
+          return;
+        }
       }
       if (e.code === 'Space' && !spaceHeldRef.current) {
         spaceHeldRef.current = true;
@@ -301,7 +421,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, []);
+  }, [polyDraw]);
 
   const getLocalScreenCoords = (clientX: number, clientY: number) => {
     const rect = hostRef.current?.getBoundingClientRect();
@@ -510,6 +630,65 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       return;
     }
 
+    // 0. Modo dibujo interactivo de polígono cerrado por puntos
+    if (polyDraw) {
+      if (e.button === 2) {
+        // Clic derecho termina el polígono si tiene >= 3 puntos, o cancela
+        const targetObj = objectMap.get(polyDraw.objectId);
+        const targetCol = targetObj?.colliders?.find((c) => c.id === polyDraw.colliderId);
+        if (targetCol && (targetCol.points?.length ?? 0) >= 3) {
+          onCommitObjectsChange(scene.objects);
+          setPolyDraw(null);
+        } else {
+          window.dispatchEvent(
+            new CustomEvent('nexus:poly-draw-mode', {
+              detail: { action: 'cancel', objectId: polyDraw.objectId, colliderId: polyDraw.colliderId },
+            })
+          );
+        }
+        return;
+      }
+      if (e.button === 0) {
+        const targetObj = objectMap.get(polyDraw.objectId);
+        const targetCol = targetObj?.colliders?.find((c) => c.id === polyDraw.colliderId);
+        if (!targetObj || !targetCol) {
+          setPolyDraw(null);
+          return;
+        }
+        const snappedPt = {
+          x: roundTo(snapValue(stagePt.x, scene.gridSize, scene.snapToGrid), 1),
+          y: roundTo(snapValue(stagePt.y, scene.gridSize, scene.snapToGrid), 1),
+        };
+        const worldPts = localToWorldPolygonPoints2D(targetObj, targetCol, objectMap);
+        if (worldPts.length >= 3) {
+          const distFirstPx = Math.hypot(snappedPt.x - worldPts[0].x, snappedPt.y - worldPts[0].y) * camera.zoom;
+          if (distFirstPx <= 14 || e.detail >= 2) {
+            onCommitObjectsChange(scene.objects);
+            setPolyDraw(null);
+            return;
+          }
+        }
+        const localPt = worldToLocalPolygonPoint2D(targetObj, targetCol, snappedPt.x, snappedPt.y, objectMap);
+        const nextObjs = updateObjectById(scene.objects, targetObj.id, (prev) => ({
+          ...prev,
+          colliders: (prev.colliders ?? []).map((c) =>
+            c.id === targetCol.id
+              ? {
+                  ...c,
+                  shape: 'polygon',
+                  points: [
+                    ...(c.points ?? []),
+                    { x: roundTo(localPt.x, 1), y: roundTo(localPt.y, 1) },
+                  ],
+                }
+              : c
+          ),
+        }));
+        onPreviewObjectsChange(nextObjs);
+        return;
+      }
+    }
+
     if (e.button !== 0) return;
 
     // 1. Verificar primero handles de zona de colisión si "Colisiones" está visible
@@ -523,6 +702,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             kind: 'collider',
             handleType: hitCol.type,
             targetId: primary.id,
+            colliderId: hitCol.colliderId,
+            pointIndex: hitCol.pointIndex,
             startStageX: stagePt.x,
             startStageY: stagePt.y,
             initialObjects: structuredClone(scene.objects),
@@ -634,6 +815,20 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     const screenPt = getLocalScreenCoords(e.clientX, e.clientY);
     const stagePt = screenToStage(screenPt.x, screenPt.y, camera);
     onPointerCoordsChange({ x: stagePt.x, y: stagePt.y });
+
+    if (polyDraw && !dragRef.current) {
+      setPolyDraw((cur) =>
+        cur
+          ? {
+              ...cur,
+              hoverStagePt: {
+                x: roundTo(snapValue(stagePt.x, scene.gridSize, scene.snapToGrid), 1),
+                y: roundTo(snapValue(stagePt.y, scene.gridSize, scene.snapToGrid), 1),
+              },
+            }
+          : null
+      );
+    }
 
     const drag = dragRef.current;
     if (!drag) return;
@@ -829,7 +1024,18 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           ? structuredClone(drag.initialObj.colliders[0])
           : createDefaultColliderForObject(drag.initialObj, false);
 
-      if (drag.handleType === 'col-move') {
+      if (drag.handleType === 'col-poly-pt' && drag.pointIndex !== undefined && baseCol.points) {
+        const localPt = worldToLocalPolygonPoint2D(
+          drag.initialObj,
+          baseCol,
+          snapValue(stagePt.x, scene.gridSize, scene.snapToGrid),
+          snapValue(stagePt.y, scene.gridSize, scene.snapToGrid),
+          initialMap
+        );
+        const nextPts = baseCol.points.slice();
+        nextPts[drag.pointIndex] = { x: roundTo(localPt.x, 1), y: roundTo(localPt.y, 1) };
+        baseCol.points = nextPts;
+      } else if (drag.handleType === 'col-move') {
         baseCol.offsetX = roundTo((baseCol.offsetX ?? 0) + ldx, 1);
         baseCol.offsetY = roundTo((baseCol.offsetY ?? 0) + ldy, 1);
       } else if (drag.handleType === 'col-r') {
@@ -1021,6 +1227,47 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           }}
         />
       )}
+
+      {polyDraw && (() => {
+        const targetObj = scene.objects.find((o) => o.id === polyDraw.objectId);
+        const targetCol = targetObj?.colliders?.find((c) => c.id === polyDraw.colliderId);
+        const ptCount = targetCol?.points?.length ?? 0;
+        return (
+          <div className="absolute top-7 left-1/2 -translate-x-1/2 flex items-center gap-2 rounded-md border border-cyan-500/60 bg-[#141820]/95 px-3 py-1.5 text-[11px] text-zinc-100 shadow-xl whitespace-nowrap z-20">
+            <span className="font-semibold text-cyan-300">
+              Dibujando Colisionador Poligonal ({ptCount} pts)
+            </span>
+            <span className="text-zinc-400">
+              · Clic añade vértice · Clic en punto 1 / Doble clic / Enter cierra
+            </span>
+            {ptCount >= 3 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onCommitObjectsChange(scene.objects);
+                  setPolyDraw(null);
+                }}
+                className="rounded bg-cyan-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-cyan-500"
+              >
+                Cerrar polígono
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent('nexus:poly-draw-mode', {
+                    detail: { action: 'cancel', objectId: polyDraw.objectId, colliderId: polyDraw.colliderId },
+                  })
+                )
+              }
+              className="rounded border border-zinc-600 bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-700"
+            >
+              Cancelar (Esc)
+            </button>
+          </div>
+        );
+      })()}
 
       {activeTool === 'tilebrush' && (
         <div className="pointer-events-none absolute top-7 left-1/2 -translate-x-1/2 rounded border border-blue-500/50 bg-[#18181d]/95 px-3 py-1 text-[11px] text-zinc-200 shadow-lg whitespace-nowrap">
