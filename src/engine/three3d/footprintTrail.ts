@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import type { FootprintTrailConfig, GameObjectData } from '../core/types';
+import type { FootprintMode3D, FootprintTrailConfig, GameObjectData } from '../core/types';
+
+export type FootprintSlotKey = 'L' | 'R' | 'FL' | 'FR' | 'RL' | 'RR';
 
 export interface FootprintDecal {
   active: boolean;
@@ -11,6 +13,8 @@ export interface FootprintDecal {
   normalY: number;
   normalZ: number;
   side: -1 | 1;
+  slotKey: FootprintSlotKey;
+  lengthScale: number;
   age: number;
   maxAge: number;
   size: number;
@@ -25,17 +29,19 @@ export interface FootprintTrailState {
   initialized: boolean;
   distAcc: number;
   nextSide: -1 | 1;
+  gaitIndex: number;
 }
 
 export type GroundSurfaceKind3D = 'snow' | 'sand_dirt' | 'rock' | 'grass' | 'other';
 
-let cachedBootFootprintTex: THREE.CanvasTexture | null = null;
+const cachedFootprintTextures: Record<string, THREE.CanvasTexture | undefined> = {};
 
 /**
- * Genera y cachea una textura procedural de suela/bota para pisadas en nieve, arena o tierra.
+ * Genera y cachea una textura procedural de suela/bota (izquierda, derecha o simétrica).
  */
-export function getProceduralFootprintTexture(): THREE.CanvasTexture | null {
-  if (cachedBootFootprintTex) return cachedBootFootprintTex;
+export function getProceduralFootprintTexture(side: 'L' | 'R' | 'center' = 'center'): THREE.CanvasTexture | null {
+  const key = `boot_${side}`;
+  if (cachedFootprintTextures[key]) return cachedFootprintTextures[key]!;
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
   canvas.width = 128;
@@ -44,35 +50,165 @@ export function getProceduralFootprintTexture(): THREE.CanvasTexture | null {
   if (!ctx) return null;
   ctx.clearRect(0, 0, 128, 128);
 
-  // Suela superior (puntera + metatarsiano)
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+  if (side === 'R') {
+    ctx.translate(128, 0);
+    ctx.scale(-1, 1);
+  }
+
+  // Suela superior anatómica con ligera curvatura de arco si es pie I/D
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
   ctx.beginPath();
-  ctx.ellipse(64, 42, 22, 30, 0, 0, Math.PI * 2);
+  if (side === 'center') {
+    ctx.ellipse(64, 42, 22, 30, 0, 0, Math.PI * 2);
+  } else {
+    ctx.ellipse(61, 42, 21, 30, -0.08, 0, Math.PI * 2);
+  }
   ctx.fill();
 
   // Tacón
   ctx.beginPath();
-  ctx.ellipse(64, 92, 16, 17, 0, 0, Math.PI * 2);
+  ctx.ellipse(side === 'center' ? 64 : 66, 92, 16, 17, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Surcos de agarre de la bota para dar relieve en nieve/lodo
+  // Surcos de agarre de la bota
   ctx.globalCompositeOperation = 'destination-out';
   ctx.fillStyle = 'rgba(0,0,0,0.45)';
   for (let y = 26; y <= 58; y += 10) {
-    ctx.fillRect(42, y, 44, 3);
+    ctx.fillRect(38, y, 48, 3);
   }
-  ctx.fillRect(46, 90, 36, 3);
+  ctx.fillRect(46, 90, 38, 3);
   ctx.globalCompositeOperation = 'source-over';
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
-  cachedBootFootprintTex = tex;
+  cachedFootprintTextures[key] = tex;
   return tex;
 }
 
+/**
+ * Genera textura procedural de pata de animal / cuadrúpedo (almohadilla + 4 dedos).
+ */
+export function getProceduralPawFootprintTexture(): THREE.CanvasTexture | null {
+  if (cachedFootprintTextures.paw) return cachedFootprintTextures.paw;
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.clearRect(0, 0, 128, 128);
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+  // Almohadilla plantar central
+  ctx.beginPath();
+  ctx.ellipse(64, 78, 22, 18, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(52, 84, 11, 0, Math.PI * 2);
+  ctx.arc(76, 84, 11, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 4 dedos delanteros
+  const toes: Array<[number, number, number]> = [
+    [34, 48, -0.28],
+    [53, 30, -0.08],
+    [75, 30, 0.08],
+    [94, 48, 0.28],
+  ];
+  for (const [tx, ty, rot] of toes) {
+    ctx.beginPath();
+    ctx.ellipse(tx, ty, 9, 13, rot, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedFootprintTextures.paw = tex;
+  return tex;
+}
+
+/**
+ * Genera textura procedural de banda de rodadura / neumático para vehículos.
+ */
+export function getProceduralTireTrackTexture(): THREE.CanvasTexture | null {
+  if (cachedFootprintTextures.tire) return cachedFootprintTextures.tire;
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.clearRect(0, 0, 128, 128);
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+  // Bloques laterales tipo chevron
+  for (let y = 10; y < 118; y += 22) {
+    ctx.beginPath();
+    ctx.moveTo(26, y + 6);
+    ctx.lineTo(58, y);
+    ctx.lineTo(58, y + 12);
+    ctx.lineTo(26, y + 18);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(102, y + 6);
+    ctx.lineTo(70, y);
+    ctx.lineTo(70, y + 12);
+    ctx.lineTo(102, y + 18);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedFootprintTextures.tire = tex;
+  return tex;
+}
+
+/**
+ * Textura de bocanada suave de polvo / nieve levantada al pisar.
+ */
+export function getProceduralStepDustTexture(): THREE.CanvasTexture | null {
+  if (cachedFootprintTextures.dust) return cachedFootprintTextures.dust;
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  grad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+  grad.addColorStop(0.45, 'rgba(255, 255, 255, 0.55)');
+  grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 64);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedFootprintTextures.dust = tex;
+  return tex;
+}
+
+export function resolveFootprintTextureAssetId(
+  cfg: FootprintTrailConfig,
+  slotKey: FootprintSlotKey
+): string | null {
+  if (slotKey === 'L') return cfg.leftTextureAssetId || cfg.textureAssetId || null;
+  if (slotKey === 'R') return cfg.rightTextureAssetId || cfg.textureAssetId || null;
+  if (slotKey === 'FL') return cfg.leftTextureAssetId || cfg.textureAssetId || null;
+  if (slotKey === 'FR') return cfg.rightTextureAssetId || cfg.textureAssetId || null;
+  if (slotKey === 'RL') return cfg.rearLeftTextureAssetId || cfg.leftTextureAssetId || cfg.textureAssetId || null;
+  if (slotKey === 'RR') return cfg.rearRightTextureAssetId || cfg.rightTextureAssetId || cfg.textureAssetId || null;
+  return cfg.textureAssetId || null;
+}
+
 export function createFootprintTrailState(maxDecals = 48): FootprintTrailState {
-  const safeMax = Math.max(4, Math.min(200, Math.round(maxDecals)));
+  const safeMax = Math.max(4, Math.min(240, Math.round(maxDecals)));
   const decals: FootprintDecal[] = [];
   for (let i = 0; i < safeMax; i++) {
     decals.push({
@@ -85,6 +221,8 @@ export function createFootprintTrailState(maxDecals = 48): FootprintTrailState {
       normalY: 1,
       normalZ: 0,
       side: 1,
+      slotKey: 'L',
+      lengthScale: 1.35,
       age: 0,
       maxAge: 6,
       size: 0.42,
@@ -99,6 +237,7 @@ export function createFootprintTrailState(maxDecals = 48): FootprintTrailState {
     initialized: false,
     distAcc: 0,
     nextSide: -1,
+    gaitIndex: 0,
   };
 }
 
@@ -185,8 +324,8 @@ export function sampleGroundSurfaceKind3D(
     }
 
     if (m3.shape === 'plane' || m3.shape === 'box') {
-      const hw = Math.max(0.5, Math.abs(t.sx || 1) * (m3.shape === 'plane' ? 0.5 : 0.5));
-      const hd = Math.max(0.5, Math.abs(t.sz || 1) * (m3.shape === 'plane' ? 0.5 : 0.5));
+      const hw = Math.max(0.5, Math.abs(t.sx || 1) * 0.5);
+      const hd = Math.max(0.5, Math.abs(t.sz || 1) * 0.5);
       if (Math.abs(worldX - t.x) <= hw && Math.abs(worldZ - t.z) <= hd) {
         if (
           isBrightSnowHex(m3.color) ||
@@ -223,6 +362,31 @@ export interface FootprintStepResult {
   spawnY: number;
   spawnZ: number;
   side: -1 | 1;
+  slotKey: FootprintSlotKey;
+  spawnedDecals: Array<{
+    slotIndex: number;
+    slotKey: FootprintSlotKey;
+    x: number;
+    y: number;
+    z: number;
+  }>;
+}
+
+const QUADRUPED_GAIT: ReadonlyArray<{ slotKey: FootprintSlotKey; sideSign: -1 | 1; fwdSign: -1 | 1 }> = [
+  { slotKey: 'FL', sideSign: -1, fwdSign: 1 },
+  { slotKey: 'RR', sideSign: 1, fwdSign: -1 },
+  { slotKey: 'FR', sideSign: 1, fwdSign: 1 },
+  { slotKey: 'RL', sideSign: -1, fwdSign: -1 },
+];
+
+function allocateDecalSlotIndex(decals: FootprintDecal[]): number {
+  const emptyIdx = decals.findIndex((d) => !d.active);
+  if (emptyIdx >= 0) return emptyIdx;
+  let oldIdx = 0;
+  for (let i = 1; i < decals.length; i++) {
+    if (decals[i].age > decals[oldIdx].age) oldIdx = i;
+  }
+  return oldIdx;
 }
 
 export function stepFootprintTrail(
@@ -251,6 +415,8 @@ export function stepFootprintTrail(
     spawnY: input.groundY,
     spawnZ: input.z,
     side: state.nextSide,
+    slotKey: state.nextSide === -1 ? 'L' : 'R',
+    spawnedDecals: [],
   };
 
   if (!cfg.enabled) return noSpawn;
@@ -278,60 +444,111 @@ export function stepFootprintTrail(
     return noSpawn;
   }
 
+  const mode: FootprintMode3D = cfg.mode ?? 'biped';
+  const baseStride = Math.max(0.2, cfg.strideDistance ?? (mode === 'vehicle' ? 0.52 : 0.9));
+  const stepDist = mode === 'quadruped' ? Math.max(0.16, baseStride * 0.55) : baseStride;
+
   state.distAcc += moved;
-  const stride = Math.max(0.22, cfg.strideDistance ?? 0.9);
-  if (state.distAcc < stride) {
+  if (state.distAcc < stepDist) {
     return noSpawn;
   }
-  state.distAcc -= stride;
-
-  let slot = state.decals.find((d) => !d.active);
-  if (!slot) {
-    slot = state.decals.reduce(
-      (oldest, cur) => (cur.age > oldest.age ? cur : oldest),
-      state.decals[0]
-    );
-  }
-  if (!slot) return noSpawn;
+  state.distAcc -= stepDist;
 
   const moveLen = Math.hypot(input.vx, input.vz);
-  const headingRad =
+  const actorYawRad = (input.yawDeg * Math.PI) / 180;
+  const moveRad =
     moveLen > 0.05
       ? Math.atan2(input.vx, input.vz)
-      : (dx * dx + dz * dz > 1e-6 ? Math.atan2(dx, dz) : (input.yawDeg * Math.PI) / 180);
-
-  const side = state.nextSide;
-  state.nextSide = side === -1 ? 1 : -1;
+      : dx * dx + dz * dz > 1e-6
+        ? Math.atan2(dx, dz)
+        : actorYawRad;
+  const baseHeadingRad = cfg.alignToMovement === false ? actorYawRad : moveRad;
+  const decalYawRad = baseHeadingRad + ((cfg.yawOffsetDeg ?? 0) * Math.PI) / 180;
 
   const size = Math.max(0.14, cfg.size ?? 0.42);
-  const lateralOffset = side * size * 0.42;
-  const perpX = Math.cos(headingRad);
-  const perpZ = -Math.sin(headingRad);
+  const stanceW = Math.max(0.05, cfg.stanceWidth ?? (mode === 'vehicle' ? 1.55 : mode === 'quadruped' ? 0.56 : size * 0.85));
+  const wheelB = Math.max(0.2, cfg.wheelBase ?? (mode === 'vehicle' ? 2.3 : 1.25));
+  const halfW = stanceW * 0.5;
+  const halfB = wheelB * 0.5;
 
-  const px = input.x + perpX * lateralOffset;
-  const pz = input.z + perpZ * lateralOffset;
-  const py = input.groundY + 0.025;
+  // Vector derecha (perp) y adelante (fwd) en XZ según heading
+  const fwdX = Math.sin(baseHeadingRad);
+  const fwdZ = Math.cos(baseHeadingRad);
+  const rightX = Math.cos(baseHeadingRad);
+  const rightZ = -Math.sin(baseHeadingRad);
 
-  slot.active = true;
-  slot.x = px;
-  slot.y = py;
-  slot.z = pz;
-  slot.yawRad = headingRad;
-  slot.normalX = input.normal[0];
-  slot.normalY = input.normal[1];
-  slot.normalZ = input.normal[2];
-  slot.side = side;
-  slot.age = 0;
-  slot.maxAge = Math.max(0.5, cfg.lifetimeSec ?? 6);
-  slot.size = size;
-  slot.opacity = 0.85;
-  slot.color = cfg.color || '#334155';
+  const spawnedDecals: FootprintStepResult['spawnedDecals'] = [];
+  const writeSlot = (
+    slotKey: FootprintSlotKey,
+    sideSign: -1 | 1,
+    latDist: number,
+    fwdDist: number,
+    lenScale: number
+  ) => {
+    const idx = allocateDecalSlotIndex(state.decals);
+    const slot = state.decals[idx];
+    if (!slot) return;
+    const px = input.x + rightX * latDist + fwdX * fwdDist;
+    const pz = input.z + rightZ * latDist + fwdZ * fwdDist;
+    const py = input.groundY + 0.025;
+    slot.active = true;
+    slot.x = px;
+    slot.y = py;
+    slot.z = pz;
+    slot.yawRad = decalYawRad;
+    slot.normalX = input.normal[0];
+    slot.normalY = input.normal[1];
+    slot.normalZ = input.normal[2];
+    slot.side = sideSign;
+    slot.slotKey = slotKey;
+    slot.lengthScale = lenScale;
+    slot.age = 0;
+    slot.maxAge = Math.max(0.5, cfg.lifetimeSec ?? 6);
+    slot.size = size;
+    slot.opacity = 0.88;
+    slot.color = cfg.color || '#334155';
+    spawnedDecals.push({ slotIndex: idx, slotKey, x: px, y: py, z: pz });
+  };
 
+  let primarySide: -1 | 1 = state.nextSide;
+  let primarySlotKey: FootprintSlotKey = 'L';
+
+  if (mode === 'vehicle') {
+    const narrowMoto = stanceW <= 0.16;
+    if (narrowMoto) {
+      writeSlot('FL', 1, 0, halfB, 1.48);
+      writeSlot('RL', 1, 0, -halfB, 1.48);
+    } else {
+      writeSlot('FL', -1, -halfW, halfB, 1.48);
+      writeSlot('FR', 1, halfW, halfB, 1.48);
+      writeSlot('RL', -1, -halfW, -halfB, 1.48);
+      writeSlot('RR', 1, halfW, -halfB, 1.48);
+    }
+    primarySlotKey = 'RL';
+    primarySide = 1;
+  } else if (mode === 'quadruped') {
+    const gait = QUADRUPED_GAIT[state.gaitIndex % QUADRUPED_GAIT.length];
+    state.gaitIndex = (state.gaitIndex + 1) % QUADRUPED_GAIT.length;
+    writeSlot(gait.slotKey, gait.sideSign, gait.sideSign * halfW, gait.fwdSign * halfB, 1.18);
+    primarySlotKey = gait.slotKey;
+    primarySide = gait.sideSign;
+  } else {
+    const side = state.nextSide;
+    state.nextSide = side === -1 ? 1 : -1;
+    const sk: FootprintSlotKey = side === -1 ? 'L' : 'R';
+    writeSlot(sk, side, side * halfW, 0, 1.35);
+    primarySlotKey = sk;
+    primarySide = side;
+  }
+
+  const first = spawnedDecals[0];
   return {
-    spawned: true,
-    spawnX: px,
-    spawnY: py,
-    spawnZ: pz,
-    side,
+    spawned: spawnedDecals.length > 0,
+    spawnX: first ? first.x : input.x,
+    spawnY: first ? first.y : input.groundY,
+    spawnZ: first ? first.z : input.z,
+    side: primarySide,
+    slotKey: primarySlotKey,
+    spawnedDecals,
   };
 }

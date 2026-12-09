@@ -365,6 +365,19 @@ export function buildHtml5VegetationRuntimeScript(): string {
     return nxMakeGeom(pos, nrm, uv, idx, msk);
   }
 
+  var _nxVegProj = null, _nxVegFrustum = null, _nxVegSphere = null, _nxVegVec = null, _nxVegFwd = null, _nxVegScale = null, _nxVegQuat = null;
+  function nxEnsureFrustumScratch() {
+    if (!_nxVegProj) {
+      _nxVegProj = new THREE.Matrix4();
+      _nxVegFrustum = new THREE.Frustum();
+      _nxVegSphere = new THREE.Sphere();
+      _nxVegVec = new THREE.Vector3();
+      _nxVegFwd = new THREE.Vector3();
+      _nxVegScale = new THREE.Vector3();
+      _nxVegQuat = new THREE.Quaternion();
+    }
+  }
+
   function createWindFoliageInstancedMesh(cfgInput, extraOpts) {
     var cfg = nxResolveFoliageConfig(cfgInput);
     var opts = extraOpts || {};
@@ -379,6 +392,7 @@ export function buildHtml5VegetationRuntimeScript(): string {
     var variants = new Float32Array(Math.max(1, count));
     var colors = new Float32Array(Math.max(1, count) * 3);
     var posXZ = new Float32Array(Math.max(1, count) * 3);
+    var scalesArr = new Float32Array(Math.max(1, count));
     var baseCol = new THREE.Color(cfg.colorBase), tipCol = new THREE.Color(cfg.colorTip), tmpCol = new THREE.Color();
     var dummy = new THREE.Object3D();
 
@@ -386,6 +400,7 @@ export function buildHtml5VegetationRuntimeScript(): string {
     var qTilt = new THREE.Quaternion(), qSpin = new THREE.Quaternion();
     for (var i = 0; i < count; i++) {
       var it = instances[i];
+      var sc = Math.max(0.2, it.scale || 1);
       dummy.position.set(it.x, it.y, it.z);
       qSpin.setFromAxisAngle(upVec, it.rotY || 0);
       if (cfg.alignToNormal && typeof opts.groundHeightFn === 'function') {
@@ -397,9 +412,10 @@ export function buildHtml5VegetationRuntimeScript(): string {
       } else {
         dummy.quaternion.copy(qSpin);
       }
-      dummy.scale.setScalar(Math.max(0.2, it.scale || 1));
+      dummy.scale.setScalar(sc);
       dummy.updateMatrix();
       matrices.set(dummy.matrix.elements, i * 16);
+      scalesArr[i] = sc;
       var rawV = it.variant !== undefined ? Number(it.variant) : ((i * 0.6180339) % 1);
       var normV = rawV > 1 ? (rawV % 5) / 4 : Math.max(0, Math.min(1, rawV));
       variants[i] = normV;
@@ -408,7 +424,7 @@ export function buildHtml5VegetationRuntimeScript(): string {
       colors[i * 3] = tmpCol.r; colors[i * 3 + 1] = tmpCol.g; colors[i * 3 + 2] = tmpCol.b;
     }
 
-    var updateLodFn = null;
+    var updateCullFn = null;
     if (cfg.kind === 'tree') {
       var leafTex = opts.leafTexture || nxGetBotanicalTexture(cfg.leaves.pattern);
       var barkTex = opts.barkTexture || null;
@@ -441,11 +457,28 @@ export function buildHtml5VegetationRuntimeScript(): string {
       var nearB = mkLodBatch(nxBuildTreeLod(cfg, cfg.seed, 'near'));
       var midB = mkLodBatch(nxBuildTreeLod(cfg, cfg.seed, 'mid'));
       var farB = mkLodBatch(nxBuildTreeLod(cfg, cfg.seed, 'far'));
-      var lastCx = NaN, lastCz = NaN;
-      updateLodFn = function (camPos) {
+      var lastCx = NaN, lastCz = NaN, lastFx = NaN, lastFy = NaN, lastFz = NaN;
+      var treeHalfH = Math.max(1.2, cfg.trunk.height * 0.55);
+      var baseTreeRad = Math.max(2.6, cfg.trunk.height * 0.95);
+      updateCullFn = function (camPos, camera) {
+        nxEnsureFrustumScratch();
         var cx = camPos ? camPos.x : 0, cz = camPos ? camPos.z : 0;
-        if (isFinite(lastCx) && Math.hypot(cx - lastCx, cz - lastCz) < 2.5) return;
+        var moved = !isFinite(lastCx) || Math.hypot(cx - lastCx, cz - lastCz) >= 1.5;
+        var hasFr = false;
+        if (camera) {
+          camera.updateMatrixWorld();
+          _nxVegProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+          _nxVegFrustum.setFromProjectionMatrix(_nxVegProj);
+          hasFr = true;
+          camera.getWorldDirection(_nxVegFwd);
+          if (!isFinite(lastFx) || (lastFx * _nxVegFwd.x + lastFy * _nxVegFwd.y + lastFz * _nxVegFwd.z) < 0.996) moved = true;
+          lastFx = _nxVegFwd.x; lastFy = _nxVegFwd.y; lastFz = _nxVegFwd.z;
+        }
+        if (!moved) return;
         lastCx = cx; lastCz = cz;
+        group.updateMatrixWorld(true);
+        group.matrixWorld.decompose(_nxVegVec, _nxVegQuat, _nxVegScale);
+        var gScaleMax = Math.max(0.2, Math.abs(_nxVegScale.x), Math.abs(_nxVegScale.y), Math.abs(_nxVegScale.z));
         var nN = 0, nM = 0, nF = 0, nearSq = cfg.lodNear * cfg.lodNear, midSq = cfg.lodMid * cfg.lodMid, farSq = cfg.lodFar * cfg.lodFar;
         function putBatch(bt, slot, si) {
           bt.bInst.instanceMatrix.array.set(matrices.subarray(si * 16, si * 16 + 16), slot * 16);
@@ -458,54 +491,123 @@ export function buildHtml5VegetationRuntimeScript(): string {
           }
         }
         for (var idx = 0; idx < count; idx++) {
-          var dx = posXZ[idx * 3] - cx, dz = posXZ[idx * 3 + 2] - cz, dSq = dx * dx + dz * dz;
+          var tsc = scalesArr[idx];
+          _nxVegVec.set(posXZ[idx * 3], posXZ[idx * 3 + 1] + treeHalfH * tsc, posXZ[idx * 3 + 2]).applyMatrix4(group.matrixWorld);
+          var dx = _nxVegVec.x - cx, dz = _nxVegVec.z - cz, dSq = dx * dx + dz * dz;
+          if (dSq > farSq) continue;
+          if (hasFr) {
+            _nxVegSphere.center.copy(_nxVegVec);
+            _nxVegSphere.radius = baseTreeRad * tsc * gScaleMax;
+            if (!_nxVegFrustum.intersectsSphere(_nxVegSphere)) continue;
+          }
           if (dSq <= nearSq) putBatch(nearB, nN++, idx);
           else if (dSq <= midSq) putBatch(midB, nM++, idx);
-          else if (dSq <= farSq) putBatch(farB, nF++, idx);
+          else putBatch(farB, nF++, idx);
         }
         [[nearB, nN], [midB, nM], [farB, nF]].forEach(function (pair) {
           var bt = pair[0], cnt = pair[1];
           bt.bInst.count = cnt; bt.lInst.count = cnt;
+          bt.bInst.visible = cnt > 0; bt.lInst.visible = cnt > 0;
           bt.bInst.instanceMatrix.needsUpdate = true; bt.lInst.instanceMatrix.needsUpdate = true;
           bt.bvAttr.needsUpdate = true; bt.lvAttr.needsUpdate = true;
           if (bt.lInst.instanceColor) bt.lInst.instanceColor.needsUpdate = true;
         });
       };
-      updateLodFn(null);
+      updateCullFn(null, null);
     } else {
-      var geom, useAlpha = false;
-      if (cfg.kind === 'short_lawn') geom = nxBuildGrassTuftGeom(0.46, 0.56, 4);
-      else if (cfg.kind === 'tall_grass') geom = nxBuildGrassTuftGeom(0.98, 0.65, 3);
-      else if (cfg.kind === 'reed') { geom = nxBuildCrossCardGeom(0.95, 1.55, 2, 0.05); useAlpha = true; }
-      else if (cfg.kind === 'flower') { geom = nxBuildCrossCardGeom(0.68, 0.78, 2, 0.08); useAlpha = true; }
-      else { geom = nxBuildCrossCardGeom(1.15, 1.05, 3, 0.14); useAlpha = true; }
+      var geom, useAlpha = false, clumpH = 1.1;
+      if (cfg.kind === 'short_lawn') { geom = nxBuildGrassTuftGeom(0.46, 0.56, 4); clumpH = 0.6; }
+      else if (cfg.kind === 'tall_grass') { geom = nxBuildGrassTuftGeom(0.98, 0.65, 3); clumpH = 1.15; }
+      else if (cfg.kind === 'reed') { geom = nxBuildCrossCardGeom(0.95, 1.55, 2, 0.05); useAlpha = true; clumpH = 1.65; }
+      else if (cfg.kind === 'flower') { geom = nxBuildCrossCardGeom(0.68, 0.78, 2, 0.08); useAlpha = true; clumpH = 0.88; }
+      else { geom = nxBuildCrossCardGeom(1.15, 1.05, 3, 0.14); useAlpha = true; clumpH = 1.35; }
       var aTex = (useAlpha || opts.leafTexture) ? (opts.leafTexture || nxGetBotanicalTexture(cfg.leaves.pattern)) : null;
-      geom.setAttribute('aVariant', new THREE.InstancedBufferAttribute(variants.length > 0 ? variants : new Float32Array([0.5]), 1));
       var mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(aTex ? '#ffffff' : cfg.colorTip), map: aTex || null, alphaTest: aTex ? (cfg.leaves.alphaCutoff || 0.38) : 0, side: THREE.DoubleSide, roughness: 0.8, metalness: 0.03 });
       nxApplyVegShader(mat, primaryUniforms, 'fol_' + cfg.kind);
-      var instMesh = new THREE.InstancedMesh(geom, mat, Math.max(1, count));
-      instMesh.frustumCulled = false;
-      instMesh.castShadow = Boolean(opts.castShadow) && cfg.kind === 'bush';
-      instMesh.receiveShadow = opts.receiveShadow !== false;
-      instMesh.count = count;
-      if (count > 0) {
-        instMesh.instanceMatrix.array.set(matrices.subarray(0, count * 16));
-        for (var j = 0; j < count; j++) {
-          if (aTex) tmpCol.setRGB(0.75 + colors[j * 3] * 0.4, 0.75 + colors[j * 3 + 1] * 0.4, 0.75 + colors[j * 3 + 2] * 0.4);
-          else tmpCol.setRGB(colors[j * 3], colors[j * 3 + 1], colors[j * 3 + 2]);
-          instMesh.setColorAt(j, tmpCol);
+
+      var CHUNK_SZ = 18;
+      var buckets = new Map();
+      for (var bi = 0; bi < count; bi++) {
+        var bKey = Math.floor(posXZ[bi * 3] / CHUNK_SZ) + '_' + Math.floor(posXZ[bi * 3 + 2] / CHUNK_SZ);
+        var bList = buckets.get(bKey);
+        if (bList) bList.push(bi); else buckets.set(bKey, [bi]);
+      }
+      var chunkBatches = [];
+      buckets.forEach(function (indices) {
+        var cc = indices.length;
+        var cVar = new Float32Array(cc);
+        var minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        for (var k = 0; k < cc; k++) {
+          var si = indices[k], scK = scalesArr[si];
+          cVar[k] = variants[si];
+          var px = posXZ[si * 3], py = posXZ[si * 3 + 1], pz = posXZ[si * 3 + 2];
+          var hP = clumpH * scK, wP = 0.8 * scK;
+          if (px - wP < minX) minX = px - wP; if (py < minY) minY = py; if (pz - wP < minZ) minZ = pz - wP;
+          if (px + wP > maxX) maxX = px + wP; if (py + hP > maxY) maxY = py + hP; if (pz + wP > maxZ) maxZ = pz + hP;
+        }
+        var cGeom = new THREE.BufferGeometry();
+        cGeom.index = geom.index;
+        cGeom.attributes = Object.assign({}, geom.attributes);
+        cGeom.setAttribute('aVariant', new THREE.InstancedBufferAttribute(cVar, 1));
+        var lCtr = new THREE.Vector3((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
+        var lRad = Math.max(1.2, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) * 0.5 + 0.5);
+        cGeom.boundingBox = new THREE.Box3(new THREE.Vector3(minX, minY, minZ), new THREE.Vector3(maxX, maxY, maxZ));
+        cGeom.boundingSphere = new THREE.Sphere(lCtr.clone(), lRad);
+        var instMesh = new THREE.InstancedMesh(cGeom, mat, cc);
+        instMesh.frustumCulled = true;
+        instMesh.castShadow = Boolean(opts.castShadow) && cfg.kind === 'bush';
+        instMesh.receiveShadow = opts.receiveShadow !== false;
+        instMesh.count = cc;
+        instMesh.boundingBox = cGeom.boundingBox.clone();
+        instMesh.boundingSphere = cGeom.boundingSphere.clone();
+        for (var k2 = 0; k2 < cc; k2++) {
+          var si2 = indices[k2];
+          instMesh.instanceMatrix.array.set(matrices.subarray(si2 * 16, si2 * 16 + 16), k2 * 16);
+          if (aTex) tmpCol.setRGB(0.75 + colors[si2 * 3] * 0.4, 0.75 + colors[si2 * 3 + 1] * 0.4, 0.75 + colors[si2 * 3 + 2] * 0.4);
+          else tmpCol.setRGB(colors[si2 * 3], colors[si2 * 3 + 1], colors[si2 * 3 + 2]);
+          instMesh.setColorAt(k2, tmpCol);
         }
         instMesh.instanceMatrix.needsUpdate = true;
         if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
-      }
-      group.add(instMesh);
+        group.add(instMesh);
+        chunkBatches.push({ inst: instMesh, center: lCtr, radius: lRad });
+      });
+      var farDist = Math.max(14, cfg.lodFar);
+      updateCullFn = function (camPos, camera) {
+        if (chunkBatches.length === 0) return;
+        nxEnsureFrustumScratch();
+        group.updateMatrixWorld(true);
+        group.matrixWorld.decompose(_nxVegVec, _nxVegQuat, _nxVegScale);
+        var gScaleMax = Math.max(0.2, Math.abs(_nxVegScale.x), Math.abs(_nxVegScale.y), Math.abs(_nxVegScale.z));
+        var hasFr = false;
+        if (camera) {
+          camera.updateMatrixWorld();
+          _nxVegProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+          _nxVegFrustum.setFromProjectionMatrix(_nxVegProj);
+          hasFr = true;
+        }
+        var hasCp = Boolean(camPos && isFinite(camPos.x) && isFinite(camPos.z));
+        var cx = camPos ? camPos.x : 0, cy = camPos ? camPos.y : 0, cz = camPos ? camPos.z : 0;
+        for (var chi = 0; chi < chunkBatches.length; chi++) {
+          var ch = chunkBatches[chi];
+          _nxVegVec.copy(ch.center).applyMatrix4(group.matrixWorld);
+          var wR = ch.radius * gScaleMax, show = true;
+          if (hasCp && Math.hypot(_nxVegVec.x - cx, _nxVegVec.y - cy, _nxVegVec.z - cz) > farDist + wR) show = false;
+          if (show && hasFr) {
+            _nxVegSphere.center.copy(_nxVegVec);
+            _nxVegSphere.radius = wR;
+            if (!_nxVegFrustum.intersectsSphere(_nxVegSphere)) show = false;
+          }
+          ch.inst.visible = show;
+        }
+      };
     }
 
     return {
       mesh: group,
       uniforms: primaryUniforms,
       uniformsList: uniformsList,
-      update: function (elapsedTime, dt, camPos, playerPos) {
+      update: function (elapsedTime, dt, camPos, playerPos, camera) {
         if (playerPos && cfg.trampleRecoverySec > 0) {
           trampleTracker.recordActorPosition(playerPos.x, playerPos.z, cfg.interactionRadius * 0.72, 1.0);
           trampleTracker.step(dt, cfg.trampleRecoverySec);
@@ -515,7 +617,7 @@ export function buildHtml5VegetationRuntimeScript(): string {
           if (playerPos) uniformsList[ui].uPlayerPos.value.set(playerPos.x, playerPos.y, playerPos.z);
           trampleTracker.writeUniforms(uniformsList[ui].uTramplePoints.value);
         }
-        if (updateLodFn) updateLodFn(camPos);
+        if (updateCullFn) updateCullFn(camPos, camera);
       }
     };
   }

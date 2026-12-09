@@ -323,3 +323,60 @@ export const ExportPackageDiagram: React.FC = () => (
     <text x="418" y="106" fill="#34d399" fontSize="9.5">Guardado seguro en IndexedDB</text>
   </svg>
 );
+
+export const Pro3dSystemsDiagram: React.FC = () => (
+  <svg
+    viewBox="0 0 640 164"
+    className="w-full rounded-lg border border-[#2d3240] bg-[#101218]"
+    role="img"
+    aria-label="Diagrama visual de Huellas 2.0, Soft-Body en malla real y Optimización Mundo Abierto"
+  >
+    {/* Tarjeta 1: Huellas 2.0 */}
+    <rect x="10" y="12" width="198" height="140" rx="8" fill="#151923" stroke="#10b981" strokeWidth="1.3" />
+    <text x="20" y="31" fill="#6ee7b7" fontSize="10.5" fontWeight="700">
+      1. Huellas 2.0 + Brújula + Polvo
+    </text>
+    <circle cx="52" cy="76" r="24" fill="#0f172a" stroke="#34d399" strokeWidth="1.2" />
+    <line x1="52" y1="76" x2="66" y2="58" stroke="#fbbf24" strokeWidth="2.5" />
+    <circle cx="52" cy="76" r="3" fill="#34d399" />
+    <rect x="92" y="54" width="14" height="22" rx="5" fill="#38bdf8" opacity="0.85" />
+    <rect x="112" y="66" width="14" height="22" rx="5" fill="#60a5fa" opacity="0.85" />
+    <circle cx="150" cy="74" r="7" fill="#cbd5e1" opacity="0.45" />
+    <circle cx="164" cy="68" r="5" fill="#e2e8f0" opacity="0.35" />
+    <text x="20" y="116" fill="#e4e4e7" fontSize="9.2">• Brújula visual + 0°/90°/180°</text>
+    <text x="20" y="130" fill="#e4e4e7" fontSize="9.2">• Humanoide (I/D), 4 Patas, Vehículo</text>
+    <text x="20" y="144" fill="#6ee7b7" fontSize="9">PNG propio por cada pie/pata/rueda</text>
+
+    {/* Tarjeta 2: Soft-Body sobre malla real */}
+    <rect x="221" y="12" width="198" height="140" rx="8" fill="#151923" stroke="#a855f7" strokeWidth="1.3" />
+    <text x="231" y="31" fill="#d8b4fe" fontSize="10.5" fontWeight="700">
+      2. Soft-Body en Malla Real
+    </text>
+    <path d="M244 54 L322 54 L334 94 Q286 86 240 96 Z" fill="#6d28d9" opacity="0.35" stroke="#c084fc" strokeWidth="1.4" />
+    <circle cx="244" cy="54" r="3.5" fill="#facc15" />
+    <circle cx="283" cy="54" r="3.5" fill="#facc15" />
+    <circle cx="322" cy="54" r="3.5" fill="#facc15" />
+    <path d="M352 54 Q374 88 398 58" fill="none" stroke="#38bdf8" strokeWidth="3" />
+    <circle cx="352" cy="54" r="3" fill="#facc15" />
+    <circle cx="398" cy="58" r="3" fill="#facc15" />
+    <text x="231" y="116" fill="#e4e4e7" fontSize="9.2">• Deforma el objeto/plano elegido</text>
+    <text x="231" y="130" fill="#e4e4e7" fontSize="9.2">• Tela, Soga o Cadena con huesos</text>
+    <text x="231" y="144" fill="#d8b4fe" fontSize="9">Estudio Visual con Anclas + Viento</text>
+
+    {/* Tarjeta 3: Mundo Abierto 60 FPS */}
+    <rect x="432" y="12" width="198" height="140" rx="8" fill="#151923" stroke="#38bdf8" strokeWidth="1.3" />
+    <text x="442" y="31" fill="#7dd3fc" fontSize="10.5" fontWeight="700">
+      3. Mundo Abierto 60 FPS
+    </text>
+    <polygon points="462,92 536,52 536,102" fill="#0284c7" opacity="0.22" stroke="#38bdf8" strokeDasharray="3 2" />
+    <circle cx="462" cy="92" r="4.5" fill="#38bdf8" />
+    <rect x="498" y="66" width="14" height="18" rx="2" fill="#22c55e" opacity="0.85" />
+    <rect x="516" y="72" width="12" height="14" rx="2" fill="#22c55e" opacity="0.85" />
+    <rect x="564" y="64" width="14" height="18" rx="2" fill="#334155" stroke="#475569" strokeDasharray="2 2" />
+    <text x="582" y="76" fill="#94a3b8" fontSize="8.5">Oculto</text>
+    <text x="442" y="116" fill="#e4e4e7" fontSize="9.2">• Chunks 18×18m (hierba y árboles)</text>
+    <text x="442" y="130" fill="#e4e4e7" fontSize="9.2">• Culling fuera de cámara + LOD</text>
+    <text x="442" y="144" fill="#7dd3fc" fontSize="9">Perfil 1-clic en Optimización 3D</text>
+  </svg>
+);
+

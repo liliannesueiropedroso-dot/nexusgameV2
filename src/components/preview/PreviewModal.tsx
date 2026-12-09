@@ -34,9 +34,14 @@ import {
 import {
   createFootprintTrailState,
   getProceduralFootprintTexture,
+  getProceduralPawFootprintTexture,
+  getProceduralStepDustTexture,
+  getProceduralTireTrackTexture,
+  resolveFootprintTextureAssetId,
   sampleGroundNormal3D,
   sampleGroundSurfaceKind3D,
   stepFootprintTrail,
+  type FootprintSlotKey,
   type FootprintTrailState,
 } from '../../engine/three3d/footprintTrail';
 import { sharedAudioEngine } from '../../engine/audio/audioEngine';
@@ -72,10 +77,17 @@ import { FIXED_DT, type InputState } from '../../engine/runtime/stepGameSimulati
 import { type WidgetBridgeCallbacks } from '../../engine/scripting/scriptRuntime';
 import { buildModularGeometry } from '../../engine/three3d/geometryBuilders';
 import {
-  buildClothVisualHandle,
-  syncClothVisualHandle,
-  type ClothVisualHandle,
-} from '../../engine/three3d/clothVisualBuilder';
+  createSoftBodySimulation,
+  stepSoftBodySimulation,
+  syncSoftBodyPinnedOrigin,
+} from '../../engine/physics/softBodyPhysics';
+import {
+  bindObjectToSoftBodyDeformer,
+  disposeSoftBodyDeformer,
+  measureRootSoftBodyBounds,
+  syncObjectToSoftBodyDeformer,
+  type SoftBodyMeshDeformerHandle,
+} from '../../engine/three3d/softBodyMeshDeformer';
 import {
   computeDayNightLighting,
   createSkyDomeMesh,
@@ -1352,6 +1364,12 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     const scratchRotQuat = new THREE.Quaternion();
     const scratchScale = new THREE.Vector3();
     const scratchMat = new THREE.Matrix4();
+    const objCullFrustum = new THREE.Frustum();
+    const objCullSphere = new THREE.Sphere();
+    const sbSyncPos = new THREE.Vector3();
+    const sbSyncQuat = new THREE.Quaternion();
+    const sbSyncRigid = new THREE.Matrix4();
+    const sbUnitOne = new THREE.Vector3(1, 1, 1);
 
     // GPU Particle buffer (hasta 2000 partículas)
     const MAX_GPU_PARTICLES = 2000;
@@ -1385,6 +1403,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       rows = 1,
       frameIdx = 0
     ): THREE.Texture | null => {
+      if (assetId === '__proc_dust__') {
+        return getProceduralStepDustTexture();
+      }
       let base = texCache.get(assetId);
       if (!base) {
         const blob = assetBlobs.get(assetId);
@@ -1448,7 +1469,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     const activeFoliageHandles: VegetationFieldHandle[] = [];
     const softBodyVisuals = new Map<
       string,
-      { nodes: THREE.Mesh[]; lines?: THREE.LineSegments; cloth?: ClothVisualHandle }
+      { deformer: SoftBodyMeshDeformerHandle }
     >();
     const vehicleWheelVisuals = new Map<string, THREE.Mesh[]>();
     const hlodProxyVisuals = new Map<string, BuiltHlodVisual>();
@@ -1614,11 +1635,16 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       {
         state: FootprintTrailState;
         meshes: THREE.Mesh[];
+        slotTextures: Map<FootprintSlotKey, { tex: THREE.Texture | null; flipX: boolean }>;
       }
     >();
     const footprintUnitGeo = disposer.trackGeometry(new THREE.PlaneGeometry(1, 1));
     footprintUnitGeo.rotateX(-Math.PI / 2);
-    const proceduralFootprintTex = getProceduralFootprintTexture();
+    footprintUnitGeo.rotateY(Math.PI);
+    const proceduralBootL = getProceduralFootprintTexture('L');
+    const proceduralBootR = getProceduralFootprintTexture('R');
+    const proceduralPawTex = getProceduralPawFootprintTexture();
+    const proceduralTireTex = getProceduralTireTrackTexture();
     const fpUpVec = new THREE.Vector3(0, 1, 0);
     const fpNormVec = new THREE.Vector3();
     const fpSlopeQ = new THREE.Quaternion();
@@ -1746,6 +1772,12 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       mixerMap.clear();
       activeWaterUniforms.length = 0;
       activeFoliageHandles.length = 0;
+      for (const vis of softBodyVisuals.values()) {
+        if (vis.deformer.skeletonRoot) worldGroup.remove(vis.deformer.skeletonRoot);
+        if (vis.deformer.skeletonHelper) worldGroup.remove(vis.deformer.skeletonHelper);
+        if (vis.deformer.anchorMarkersGroup) worldGroup.remove(vis.deformer.anchorMarkersGroup);
+        disposeSoftBodyDeformer(vis.deformer);
+      }
       softBodyVisuals.clear();
       vehicleWheelVisuals.clear();
       for (const hv of hlodProxyVisuals.values()) {
@@ -2097,7 +2129,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               vegHandle.mesh.userData.objectId = obj.id;
               for (const g of vegHandle.disposableGeometries) disposer.trackGeometry(g);
               for (const m of vegHandle.disposableMaterials) disposer.trackMaterial(m);
-              vegHandle.update(0, 0, camera.position, null);
+              vegHandle.update(0, 0, camera.position, null, camera);
               activeFoliageHandles.push(vegHandle);
               nodeMap3d.set(obj.id, vegHandle.mesh);
               meshBindings.set(obj.id, vegHandle.mesh);
@@ -2118,34 +2150,101 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                     }
                   });
                   if (!srcGeo || !srcMat) return;
-                  const instMesh = new THREE.InstancedMesh(srcGeo, srcMat, fCfg.instances.length);
-                  instMesh.castShadow = !software;
-                  instMesh.receiveShadow = !software;
-                  instMesh.userData.objectId = obj.id;
                   disposer.trackGeometry(srcGeo);
                   disposer.trackMaterial(srcMat);
-                  for (let idx = 0; idx < fCfg.instances.length; idx++) {
-                    const inst = fCfg.instances[idx];
-                    if (fCfg.alignToNormal) {
-                      const hL = groundHeightAt(targetScene, inst.x - 0.35, inst.z);
-                      const hR = groundHeightAt(targetScene, inst.x + 0.35, inst.z);
-                      const hD = groundHeightAt(targetScene, inst.x, inst.z - 0.35);
-                      const hU = groundHeightAt(targetScene, inst.x, inst.z + 0.35);
-                      scratchVec.set(hL - hR, 0.7, hD - hU).normalize();
-                      scratchQuat.setFromUnitVectors(scratchUp, scratchVec);
-                    } else {
-                      scratchQuat.identity();
-                    }
-                    scratchRotQuat.setFromAxisAngle(scratchUp, inst.rotY ?? 0);
-                    scratchQuat.multiply(scratchRotQuat);
-                    const sc = Math.max(0.1, inst.scale ?? 1);
-                    scratchScale.set(sc, sc, sc);
-                    scratchVec.set(inst.x, inst.y, inst.z);
-                    scratchMat.compose(scratchVec, scratchQuat, scratchScale);
-                    instMesh.setMatrixAt(idx, scratchMat);
+                  const CHUNK_SZ = 18;
+                  const chunkMap = new Map<string, typeof fCfg.instances>();
+                  for (const inst of fCfg.instances) {
+                    const ck = `${Math.floor(inst.x / CHUNK_SZ)}_${Math.floor(inst.z / CHUNK_SZ)}`;
+                    const arr = chunkMap.get(ck);
+                    if (arr) arr.push(inst);
+                    else chunkMap.set(ck, [inst]);
                   }
-                  instMesh.instanceMatrix.needsUpdate = true;
-                  scatterGroup.add(instMesh);
+                  const farD = Math.max(20, fCfg.lodFar ?? 95);
+                  const scatterChunks: Array<{ instMesh: THREE.InstancedMesh; center: THREE.Vector3; radius: number }> = [];
+                  for (const chunkInsts of chunkMap.values()) {
+                    const instMesh = new THREE.InstancedMesh(srcGeo, srcMat, chunkInsts.length);
+                    instMesh.castShadow = !software;
+                    instMesh.receiveShadow = !software;
+                    instMesh.frustumCulled = true;
+                    instMesh.userData.objectId = obj.id;
+                    let minX = Infinity, minY = Infinity, minZ = Infinity;
+                    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+                    for (let idx = 0; idx < chunkInsts.length; idx++) {
+                      const inst = chunkInsts[idx];
+                      if (fCfg.alignToNormal) {
+                        const hL = groundHeightAt(targetScene, inst.x - 0.35, inst.z);
+                        const hR = groundHeightAt(targetScene, inst.x + 0.35, inst.z);
+                        const hD = groundHeightAt(targetScene, inst.x, inst.z - 0.35);
+                        const hU = groundHeightAt(targetScene, inst.x, inst.z + 0.35);
+                        scratchVec.set(hL - hR, 0.7, hD - hU).normalize();
+                        scratchQuat.setFromUnitVectors(scratchUp, scratchVec);
+                      } else {
+                        scratchQuat.identity();
+                      }
+                      scratchRotQuat.setFromAxisAngle(scratchUp, inst.rotY ?? 0);
+                      scratchQuat.multiply(scratchRotQuat);
+                      const sc = Math.max(0.1, inst.scale ?? 1);
+                      scratchScale.set(sc, sc, sc);
+                      scratchVec.set(inst.x, inst.y, inst.z);
+                      scratchMat.compose(scratchVec, scratchQuat, scratchScale);
+                      instMesh.setMatrixAt(idx, scratchMat);
+                      const pad = sc * 1.5;
+                      if (inst.x - pad < minX) minX = inst.x - pad;
+                      if (inst.y - 0.5 < minY) minY = inst.y - 0.5;
+                      if (inst.z - pad < minZ) minZ = inst.z - pad;
+                      if (inst.x + pad > maxX) maxX = inst.x + pad;
+                      if (inst.y + sc * 3 > maxY) maxY = inst.y + sc * 3;
+                      if (inst.z + pad > maxZ) maxZ = inst.z + pad;
+                    }
+                    instMesh.instanceMatrix.needsUpdate = true;
+                    const cCenter = new THREE.Vector3((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
+                    const cRad = Math.max(2, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) * 0.5);
+                    instMesh.boundingBox = new THREE.Box3(new THREE.Vector3(minX, minY, minZ), new THREE.Vector3(maxX, maxY, maxZ));
+                    instMesh.boundingSphere = new THREE.Sphere(cCenter.clone(), cRad);
+                    scatterGroup.add(instMesh);
+                    scatterChunks.push({ instMesh, center: cCenter, radius: cRad });
+                  }
+                  const cProj = new THREE.Matrix4();
+                  const cFrust = new THREE.Frustum();
+                  const cSph = new THREE.Sphere();
+                  const glbFolHandle = {
+                    mesh: scatterGroup,
+                    uniforms: {} as VegetationFieldHandle['uniforms'],
+                    uniformsList: [],
+                    disposableGeometries: [],
+                    disposableMaterials: [],
+                    resolvedConfig: {} as VegetationFieldHandle['resolvedConfig'],
+                    trampleTracker: null as unknown as VegetationFieldHandle['trampleTracker'],
+                    getCullingStats: () => ({
+                      totalInstances: fCfg.instances.length,
+                      visibleInstances: scatterChunks.reduce((acc, c) => acc + (c.instMesh.visible ? c.instMesh.count : 0), 0),
+                      totalChunks: scatterChunks.length,
+                      visibleChunks: scatterChunks.filter((c) => c.instMesh.visible).length,
+                    }),
+                    update: (_t: number, _dt: number, camPos?: { x: number; y: number; z: number } | null, _p?: { x: number; y: number; z: number } | null, cam?: THREE.Camera | null) => {
+                      if (cam) {
+                        cam.updateMatrixWorld();
+                        cProj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+                        cFrust.setFromProjectionMatrix(cProj);
+                      }
+                      scatterGroup.updateMatrixWorld(true);
+                      for (const scCh of scatterChunks) {
+                        cSph.center.copy(scCh.center).applyMatrix4(scatterGroup.matrixWorld);
+                        cSph.radius = scCh.radius;
+                        let vis = true;
+                        if (camPos && Math.hypot(cSph.center.x - camPos.x, cSph.center.y - camPos.y, cSph.center.z - camPos.z) > farD + cSph.radius) {
+                          vis = false;
+                        }
+                        if (vis && cam && !cFrust.intersectsSphere(cSph)) {
+                          vis = false;
+                        }
+                        scCh.instMesh.visible = vis;
+                      }
+                    },
+                  };
+                  glbFolHandle.update(0, 0, camera.position, null, camera);
+                  activeFoliageHandles.push(glbFolHandle);
                 })
                 .catch(() => {});
               nodeMap3d.set(obj.id, scatterGroup);
@@ -2353,6 +2452,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                   holder.add(loaded.root);
                   mountedRoot = loaded.root;
                   loadedRoots.set(targetObj.id, loaded.root);
+                  if (!cancelled && targetObj.softBody?.enabled) {
+                    bindSoftBodyVisual(targetObj.id);
+                  }
                   if (hasSkelOnly) {
                     holder.position.set(targetState.t3.x, targetState.t3.y, targetState.t3.z);
                     holder.rotation.set(
@@ -2739,63 +2841,132 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         }
       }
 
-      // Mallas visuales para cuerpos blandos (Verlet Soft-Body / Telas) y ruedas de Vehículo 4W
-      for (const [sbId, sbSim] of sim3d.softBodySims.entries()) {
-        const sbSrc = targetScene.objects.find((o) => o.id === sbId);
-        if (sbSim.kind === 'cloth') {
-          const texAid = sbSrc?.softBody?.textureAssetId;
-          const clothTex = texAid ? getParticleTexture(texAid, 1, 1, 0) : null;
-          const clothHandle = buildClothVisualHandle(sbSim, {
-            texture: clothTex,
-            showSkeletonHelper: false,
-          });
-          const ownerNode = nodeMap3d.get(sbId);
-          if (ownerNode) {
-            clothHandle.targetModelRoot = ownerNode;
-          }
-          disposer.trackGeometry(clothHandle.geometry);
-          disposer.trackMaterial(clothHandle.material);
-          worldGroup.add(clothHandle.group);
-          softBodyVisuals.set(sbId, { nodes: [], cloth: clothHandle });
-          continue;
+      // Helper de vinculación Soft-Body directamente sobre la malla real (primitiva, GLB o contenedor)
+      const bindSoftBodyVisual = (sbId: string) => {
+        const prevVis = softBodyVisuals.get(sbId);
+        if (prevVis) {
+          if (prevVis.deformer.skeletonRoot) worldGroup.remove(prevVis.deformer.skeletonRoot);
+          if (prevVis.deformer.skeletonHelper) worldGroup.remove(prevVis.deformer.skeletonHelper);
+          if (prevVis.deformer.anchorMarkersGroup) worldGroup.remove(prevVis.deformer.anchorMarkersGroup);
+          disposeSoftBodyDeformer(prevVis.deformer);
+          softBodyVisuals.delete(sbId);
         }
-        const nGeo = disposer.trackGeometry(new THREE.SphereGeometry(sbSim.radius, 8, 6));
-        const nMat = disposer.trackMaterial(
-          new THREE.MeshStandardMaterial({ color: sbSim.color, roughness: 0.5 })
-        );
-        const nodeMeshes: THREE.Mesh[] = [];
-        for (const n of sbSim.nodes) {
-          const nm = new THREE.Mesh(nGeo, nMat);
-          nm.position.set(n.x, n.y, n.z);
-          worldGroup.add(nm);
-          nodeMeshes.push(nm);
-        }
-        let lineSegs: THREE.LineSegments | undefined;
-        if (sbSim.constraints.length > 0) {
-          const posArr = new Float32Array(sbSim.constraints.length * 6);
-          const lGeo = disposer.trackGeometry(new THREE.BufferGeometry());
-          lGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
-          const lMat = disposer.trackMaterial(new THREE.LineBasicMaterial({ color: sbSim.color }));
-          lineSegs = new THREE.LineSegments(lGeo, lMat);
-          lineSegs.frustumCulled = false;
-          worldGroup.add(lineSegs);
-        }
-        softBodyVisuals.set(sbId, { nodes: nodeMeshes, lines: lineSegs });
-      }
+        const sbOwner = sim3d.objects.find((o) => o.id === sbId);
+        const ownerNode = nodeMap3d.get(sbId);
+        const sbCfg = sbOwner?.source.softBody;
+        if (!sbOwner || !ownerNode || !sbCfg?.enabled) return;
+        if (sbOwner.source.mesh3d?.shape === 'glb' && !loadedRoots.has(sbId)) return;
 
-      // Inicializar pools de Huellas 3D / Nieve / Arena por objeto configurado
+        let hasMeshChild = false;
+        ownerNode.traverse((ch) => {
+          if ((ch as THREE.Mesh).isMesh) hasMeshChild = true;
+        });
+        if (!hasMeshChild) {
+          const isCloth = sbCfg.kind === 'cloth' || sbCfg.kind === 'gel';
+          const fbGeo = disposer.trackGeometry(
+            isCloth
+              ? new THREE.PlaneGeometry(Math.max(1, sbCfg.length || 4), Math.max(1, (sbCfg.length || 4) * 0.75), 1, 1)
+              : new THREE.CylinderGeometry(sbCfg.radius ?? 0.1, sbCfg.radius ?? 0.1, Math.max(1, sbCfg.length || 4), 10, 1)
+          );
+          const fbMat = disposer.trackMaterial(
+            new THREE.MeshStandardMaterial({
+              color: sbCfg.color || '#d97706',
+              roughness: 0.65,
+              side: isCloth ? THREE.DoubleSide : THREE.FrontSide,
+            })
+          );
+          ownerNode.add(new THREE.Mesh(fbGeo, fbMat));
+        }
+
+        if (sbCfg.textureAssetId && (sbOwner.type === 'container' || !sbOwner.source.mesh3d?.textureAssetId)) {
+          const sbTex = resolveLinearAssetTex(sbCfg.textureAssetId, true);
+          if (sbTex) {
+            ownerNode.traverse((ch) => {
+              const m = ch as THREE.Mesh;
+              if (!m.isMesh || !m.material) return;
+              const mats = Array.isArray(m.material) ? m.material : [m.material];
+              for (const mm of mats) {
+                const sm = mm as THREE.MeshStandardMaterial;
+                if ('map' in sm) {
+                  sm.map = sbTex;
+                  sm.color.set('#ffffff');
+                  sm.needsUpdate = true;
+                }
+              }
+            });
+          }
+        }
+
+        ownerNode.position.set(sbOwner.t3.x, sbOwner.t3.y, sbOwner.t3.z);
+        ownerNode.rotation.set(
+          THREE.MathUtils.degToRad(sbOwner.t3.rx),
+          THREE.MathUtils.degToRad(sbOwner.t3.ry),
+          THREE.MathUtils.degToRad(sbOwner.t3.rz),
+          sbOwner.source.vehicle?.enabled ? 'YXZ' : 'XYZ'
+        );
+        ownerNode.scale.set(
+          safeScaleComponent3D(sbOwner.t3.sx),
+          safeScaleComponent3D(sbOwner.t3.sy),
+          safeScaleComponent3D(sbOwner.t3.sz)
+        );
+        ownerNode.updateMatrixWorld(true);
+
+        const bounds = measureRootSoftBodyBounds(ownerNode);
+        ownerNode.getWorldPosition(sbSyncPos);
+        ownerNode.getWorldQuaternion(sbSyncQuat);
+        sbSyncRigid.compose(sbSyncPos, sbSyncQuat, sbUnitOne);
+
+        const nextSim = createSoftBodySimulation(sbCfg, sbSyncPos.x, sbSyncPos.y, sbSyncPos.z, bounds);
+        syncSoftBodyPinnedOrigin(nextSim, sbSyncPos.x, sbSyncPos.y, sbSyncPos.z, sbOwner.t3.ry, sbSyncRigid.elements);
+        for (let wi = 0; wi < 12; wi++) {
+          stepSoftBodySimulation(nextSim, 0.016, () => -999);
+        }
+        sim3d.softBodySims.set(sbId, nextSim);
+
+        const deformer = bindObjectToSoftBodyDeformer(ownerNode, nextSim, sbCfg, bounds, {
+          showSkeletonHelper: Boolean(sbCfg.useDynamicSkeleton),
+        });
+        syncObjectToSoftBodyDeformer(deformer, nextSim);
+        if (deformer.skeletonRoot) worldGroup.add(deformer.skeletonRoot);
+        if (deformer.skeletonHelper) worldGroup.add(deformer.skeletonHelper);
+        if (deformer.anchorMarkersGroup) worldGroup.add(deformer.anchorMarkersGroup);
+
+        softBodyVisuals.set(sbId, { deformer });
+      };
+
+      // Inicializar pools de Huellas 3D (Humanoide / Animal / Vehículo) por objeto configurado
       for (const fpObj of targetScene.objects) {
         const fpCfg = fpObj.footprintTrail;
         if (!fpCfg?.enabled) continue;
         const maxD = Math.max(4, Math.min(200, Math.round(fpCfg.maxDecals ?? 48)));
         const fpState = createFootprintTrailState(maxD);
-        const fpTex = resolveLinearAssetTex(fpCfg.textureAssetId, true) ?? proceduralFootprintTex;
+        const fpMode = fpCfg.mode ?? 'biped';
+        const slotKeys: FootprintSlotKey[] =
+          fpMode === 'biped' ? ['L', 'R'] : ['FL', 'FR', 'RL', 'RR'];
+        const slotTextures = new Map<FootprintSlotKey, { tex: THREE.Texture | null; flipX: boolean }>();
+        for (const sk of slotKeys) {
+          const aid = resolveFootprintTextureAssetId(fpCfg, sk);
+          const customTex = aid ? resolveLinearAssetTex(aid, true) : null;
+          let procTex: THREE.Texture | null = null;
+          if (!customTex) {
+            if (fpMode === 'vehicle') procTex = proceduralTireTex ?? proceduralBootL;
+            else if (fpMode === 'quadruped') procTex = proceduralPawTex ?? proceduralBootL;
+            else procTex = sk === 'R' ? (proceduralBootR ?? proceduralBootL) : proceduralBootL;
+          }
+          const flipX =
+            fpMode === 'biped' &&
+            sk === 'R' &&
+            !fpCfg.rightTextureAssetId &&
+            Boolean(fpCfg.leftTextureAssetId || fpCfg.textureAssetId);
+          slotTextures.set(sk, { tex: customTex ?? procTex ?? null, flipX });
+        }
+        const defaultTex = slotTextures.get(slotKeys[0])?.tex ?? proceduralBootL;
         const fpMeshes: THREE.Mesh[] = [];
         for (let di = 0; di < maxD; di++) {
           const dMat = disposer.trackMaterial(
             new THREE.MeshBasicMaterial({
               color: fpCfg.color || '#334155',
-              map: fpTex ?? null,
+              map: defaultTex ?? null,
               transparent: true,
               opacity: 0,
               depthWrite: false,
@@ -2811,7 +2982,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           worldGroup.add(dm);
           fpMeshes.push(dm);
         }
-        footprintSystems.set(fpObj.id, { state: fpState, meshes: fpMeshes });
+        footprintSystems.set(fpObj.id, { state: fpState, meshes: fpMeshes, slotTextures });
       }
 
       for (const [vehId] of sim3d.vehicleSims.entries()) {
@@ -2884,6 +3055,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         }
       }
       worldGroup.updateMatrixWorld(true);
+      for (const sbId of Array.from(sim3d.softBodySims.keys())) {
+        bindSoftBodyVisual(sbId);
+      }
     };
 
     switch3dSceneRef.current = (idOrName: string) => {
@@ -3144,53 +3318,47 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
 
         const playerWorldVeg = playerActor ? playerActor.t3 : null;
         for (const fh of activeFoliageHandles) {
-          fh.update(simElapsed, dt, camera.position, playerWorldVeg);
+          fh.update(simElapsed, dt, camera.position, playerWorldVeg, camera);
         }
 
         const simObjById = new Map(sim3d.objects.map((o) => [o.id, o]));
 
-        // Sincronizar Cuerpos Blandos (Verlet / Telas / Esqueleto dinámico)
+        // Sincronizar Cuerpos Blandos directamente sobre las mallas reales del escenario
         for (const [sbId, sbSim] of sim3d.softBodySims.entries()) {
           const vis = softBodyVisuals.get(sbId);
           if (!vis) continue;
           const sbOwner = simObjById.get(sbId);
           const sbVisible = sbOwner ? isObjectEffectivelyVisible(sbOwner, simObjById) : true;
-          if (vis.cloth) {
-            vis.cloth.group.visible = sbVisible;
-            if (!sbVisible) continue;
-            if (!vis.cloth.targetModelRoot) {
-              const ownerNode = meshBindings.get(sbId);
-              if (ownerNode) vis.cloth.targetModelRoot = ownerNode;
-            }
-            syncClothVisualHandle(vis.cloth, sbSim);
-            continue;
-          }
-          for (let i = 0; i < vis.nodes.length; i++) {
-            vis.nodes[i].visible = sbVisible;
-          }
-          if (vis.lines) vis.lines.visible = sbVisible;
+          if (vis.deformer.skeletonHelper) vis.deformer.skeletonHelper.visible = sbVisible;
           if (!sbVisible) continue;
-          for (let i = 0; i < sbSim.nodes.length && i < vis.nodes.length; i++) {
-            const n = sbSim.nodes[i];
-            vis.nodes[i].position.set(n.x, n.y, n.z);
+          const ownerNode = vis.deformer.ownerRoot;
+          if (sbOwner && !ownerNode.userData.boneAttached) {
+            ownerNode.position.set(sbOwner.t3.x, sbOwner.t3.y, sbOwner.t3.z);
+            ownerNode.rotation.set(
+              THREE.MathUtils.degToRad(sbOwner.t3.rx),
+              THREE.MathUtils.degToRad(sbOwner.t3.ry),
+              THREE.MathUtils.degToRad(sbOwner.t3.rz),
+              sbOwner.source.vehicle?.enabled || sim3d.getMountedActorId?.() === sbOwner.id ? 'YXZ' : 'XYZ'
+            );
+            ownerNode.scale.set(
+              safeScaleComponent3D(sbOwner.t3.sx),
+              safeScaleComponent3D(sbOwner.t3.sy),
+              safeScaleComponent3D(sbOwner.t3.sz)
+            );
+            ownerNode.updateMatrixWorld(true);
+            ownerNode.getWorldPosition(sbSyncPos);
+            ownerNode.getWorldQuaternion(sbSyncQuat);
+            sbSyncRigid.compose(sbSyncPos, sbSyncQuat, sbUnitOne);
+            syncSoftBodyPinnedOrigin(
+              sbSim,
+              sbSyncPos.x,
+              sbSyncPos.y,
+              sbSyncPos.z,
+              sbOwner.t3.ry,
+              sbSyncRigid.elements
+            );
           }
-          if (vis.lines && sbSim.constraints.length > 0) {
-            const posAttr = vis.lines.geometry.getAttribute('position') as THREE.BufferAttribute;
-            const arr = posAttr.array as Float32Array;
-            for (let c = 0; c < sbSim.constraints.length; c++) {
-              const con = sbSim.constraints[c];
-              const a = sbSim.nodes[con.a];
-              const b = sbSim.nodes[con.b];
-              const base = c * 6;
-              arr[base] = a.x;
-              arr[base + 1] = a.y;
-              arr[base + 2] = a.z;
-              arr[base + 3] = b.x;
-              arr[base + 4] = b.y;
-              arr[base + 5] = b.z;
-            }
-            posAttr.needsUpdate = true;
-          }
+          syncObjectToSoftBodyDeformer(vis.deformer, sbSim);
         }
 
         // Ondas circulares texturizadas (Pooled Quads) + Salpicaduras + Estelas Ribbon Trail
@@ -3267,31 +3435,39 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             );
             if (fpRes.spawned && fpCfg.emitStepParticles !== false) {
               const pCol = fpCfg.particleColor || (surfKind === 'snow' ? '#f8fafc' : '#cbd5e1');
-              for (let pi = 0; pi < 3; pi++) {
-                sim3d.particlePool.spawnOne(
-                  fpId,
-                  fpRes.spawnX + (Math.random() - 0.5) * 0.16,
-                  fpRes.spawnY + 0.08,
-                  fpRes.spawnZ + (Math.random() - 0.5) * 0.16,
-                  {
-                    enabled: true,
-                    preset: 'smoke',
-                    rate: 10,
-                    maxParticles: 60,
-                    speedMin: 12,
-                    speedMax: 32,
-                    angleDeg: -90,
-                    spreadDeg: 140,
-                    gravity: 95,
-                    sizeStart: 0.18,
-                    sizeEnd: 0.04,
-                    lifetime: 0.42,
-                    colorStart: pCol,
-                    colorEnd: pCol,
-                    blendAlpha: 0.65,
-                  },
-                  true
-                );
+              const dustOrigins =
+                fpRes.spawnedDecals.length > 0
+                  ? fpRes.spawnedDecals
+                  : [{ x: fpRes.spawnX, y: fpRes.spawnY, z: fpRes.spawnZ }];
+              for (const orig of dustOrigins) {
+                for (let pi = 0; pi < 5; pi++) {
+                  sim3d.particlePool.spawnOne(
+                    fpId,
+                    orig.x + (Math.random() - 0.5) * 0.24,
+                    orig.y + 0.1,
+                    orig.z + (Math.random() - 0.5) * 0.24,
+                    {
+                      enabled: true,
+                      preset: 'smoke',
+                      rate: 12,
+                      maxParticles: 80,
+                      speedMin: 20,
+                      speedMax: 44,
+                      angleDeg: -90,
+                      spreadDeg: 135,
+                      gravity: 14,
+                      sizeStart: 3.6,
+                      sizeEnd: 0.9,
+                      lifetime: 0.55,
+                      colorStart: pCol,
+                      colorEnd: pCol,
+                      blendAlpha: 0.72,
+                      additive: false,
+                      textureAssetId: '__proc_dust__',
+                    },
+                    true
+                  );
+                }
               }
             }
             for (let di = 0; di < fpSys.state.decals.length && di < fpSys.meshes.length; di++) {
@@ -3299,13 +3475,19 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               const dm = fpSys.meshes[di];
               dm.visible = dec.active;
               if (!dec.active) continue;
+              const slotInfo = fpSys.slotTextures.get(dec.slotKey);
+              const dMat = dm.material as THREE.MeshBasicMaterial;
+              if (slotInfo && dMat.map !== slotInfo.tex) {
+                dMat.map = slotInfo.tex;
+                dMat.needsUpdate = true;
+              }
               dm.position.set(dec.x, dec.y, dec.z);
               fpNormVec.set(dec.normalX, dec.normalY, dec.normalZ).normalize();
               fpSlopeQ.setFromUnitVectors(fpUpVec, fpNormVec);
               fpYawQ.setFromAxisAngle(fpUpVec, dec.yawRad);
               dm.quaternion.copy(fpSlopeQ).multiply(fpYawQ);
-              dm.scale.set(dec.size * dec.side, 1, dec.size * 1.35);
-              const dMat = dm.material as THREE.MeshBasicMaterial;
+              const xFlip = slotInfo?.flipX ? -1 : 1;
+              dm.scale.set(dec.size * xFlip, 1, dec.size * dec.lengthScale);
               dMat.opacity = dec.opacity;
             }
           }
@@ -3580,6 +3762,10 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           for (const pVis of hlodProxyVisuals.values()) pVis.group.visible = false;
         }
 
+        camera.updateMatrixWorld();
+        scratchMat.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        objCullFrustum.setFromProjectionMatrix(scratchMat);
+
         for (const objState of sim3d.objects) {
           const effVisible = isObjectEffectivelyVisible(objState, simObjById);
           const mesh = meshBindings.get(objState.id);
@@ -3596,6 +3782,29 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             }
             const opt = objState.source.optimization;
             const lodEntry = lodBindings.get(objState.id);
+            const mShape = objState.source.mesh3d?.shape;
+            const skipFrustumObj =
+              mShape === 'terrain' ||
+              mShape === 'water' ||
+              mShape === 'grass_field' ||
+              Boolean(mesh.userData.boneAttached) ||
+              Boolean(objState.source.softBody?.enabled) ||
+              opt?.frustumCulling === false;
+
+            if (showObj && !skipFrustumObj) {
+              const maxSc = Math.max(
+                1.0,
+                Math.abs(objState.t3.sx || 1),
+                Math.abs(objState.t3.sy || 1),
+                Math.abs(objState.t3.sz || 1)
+              );
+              objCullSphere.center.set(objState.t3.x, objState.t3.y, objState.t3.z);
+              objCullSphere.radius = maxSc * 1.65;
+              if (!objCullFrustum.intersectsSphere(objCullSphere)) {
+                showObj = false;
+              }
+            }
+
             if (showObj && opt) {
               const dx = objState.t3.x - camPos.posX;
               const dy = objState.t3.y - camPos.posY;
@@ -4116,6 +4325,10 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         entry.disposer.disposeAll(webgl);
       }
       rawGlbCache.clear();
+      for (const vis of softBodyVisuals.values()) {
+        disposeSoftBodyDeformer(vis.deformer);
+      }
+      softBodyVisuals.clear();
       disposer.disposeAll(webgl);
       envTarget.dispose();
       webgl.dispose();

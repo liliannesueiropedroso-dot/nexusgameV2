@@ -21,6 +21,15 @@ export interface VerletConstraint {
   stiffness: number;
 }
 
+export interface SoftBodyLocalBounds {
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+}
+
 export interface SoftBodySimulationState {
   kind: SoftBodyConfig['kind'];
   nodes: VerletNode[];
@@ -38,57 +47,187 @@ export interface SoftBodySimulationState {
   originX: number;
   originY: number;
   originZ: number;
+  originYawDeg: number;
   clothIndices: number[];
   restOffsets: Array<{ dx: number; dy: number; dz: number }>;
+  deformAxis: 'x' | 'y' | 'z';
+  clothAxisU: 'x' | 'y' | 'z';
+  clothAxisV: 'x' | 'y' | 'z';
+  clothAxisN: 'x' | 'y' | 'z';
+  subdivisions: number;
+  anchorPreset: NonNullable<SoftBodyConfig['anchorPreset']>;
+}
+
+export function normalizeSoftBodyKind(kind?: SoftBodyConfig['kind']): 'cloth' | 'rope' | 'chain' {
+  if (kind === 'cloth' || kind === 'gel') return 'cloth';
+  if (kind === 'chain') return 'chain';
+  return 'rope';
+}
+
+export function resolveSoftBodyAxes(
+  kind: 'cloth' | 'rope' | 'chain',
+  deformAxis: SoftBodyConfig['deformAxis'] = 'auto',
+  bounds?: SoftBodyLocalBounds
+): {
+  primaryAxis: 'x' | 'y' | 'z';
+  clothU: 'x' | 'y' | 'z';
+  clothV: 'x' | 'y' | 'z';
+  clothN: 'x' | 'y' | 'z';
+} {
+  const sx = bounds ? Math.max(0.01, bounds.maxX - bounds.minX) : 4;
+  const sy = bounds ? Math.max(0.01, bounds.maxY - bounds.minY) : 3;
+  const sz = bounds ? Math.max(0.01, bounds.maxZ - bounds.minZ) : 0.05;
+
+  const dims: Array<{ axis: 'x' | 'y' | 'z'; size: number }> = [
+    { axis: 'x', size: sx },
+    { axis: 'y', size: sy },
+    { axis: 'z', size: sz },
+  ];
+  dims.sort((a, b) => b.size - a.size);
+
+  let primaryAxis: 'x' | 'y' | 'z' = dims[0].axis;
+  if (deformAxis === 'x' || deformAxis === 'y' || deformAxis === 'z') {
+    primaryAxis = deformAxis;
+  }
+
+  let clothU = dims[0].axis;
+  let clothV = dims[1].axis;
+  let clothN = dims[2].axis;
+
+  if (kind === 'cloth') {
+    if (deformAxis === 'x') {
+      clothU = 'x';
+      clothV = sy >= sz ? 'y' : 'z';
+      clothN = clothV === 'y' ? 'z' : 'y';
+    } else if (deformAxis === 'y') {
+      clothU = sx >= sz ? 'x' : 'z';
+      clothV = 'y';
+      clothN = clothU === 'x' ? 'z' : 'x';
+    } else if (deformAxis === 'z') {
+      clothU = sx >= sy ? 'x' : 'y';
+      clothV = 'z';
+      clothN = clothU === 'x' ? 'y' : 'x';
+    } else {
+      // Orden consistente: si Y está presente en los 2 ejes mayores, Y es V (vertical)
+      if (clothU === 'y') {
+        clothU = clothV;
+        clothV = 'y';
+      } else if (clothV !== 'y' && clothU === 'z' && clothV === 'x') {
+        clothU = 'x';
+        clothV = 'z';
+      }
+    }
+  }
+
+  return { primaryAxis, clothU, clothV, clothN };
 }
 
 export function createSoftBodySimulation(
   cfg: SoftBodyConfig,
   originX: number,
   originY: number,
-  originZ: number
+  originZ: number,
+  localBounds?: SoftBodyLocalBounds
 ): SoftBodySimulationState {
-  const segs = Math.max(3, Math.min(28, Math.round(cfg.segments || 8)));
-  const totalLen = Math.max(0.8, cfg.length || 6);
+  const normKind = normalizeSoftBodyKind(cfg.kind);
+  const sub = Math.max(3, Math.min(24, Math.round(cfg.subdivisions ?? cfg.segments ?? 10)));
+  const segs = Math.max(3, Math.min(28, Math.round(cfg.subdivisions ?? cfg.segments ?? 10)));
+  const totalLen = Math.max(0.4, cfg.length || 5);
   const damping = Math.max(0.85, Math.min(0.999, cfg.damping || 0.97));
-  const gravity = cfg.gravity ?? -18;
-  const stiffness = Math.max(0.1, Math.min(1, cfg.stiffness || 0.9));
-  const cols = Math.max(4, Math.min(24, Math.round(cfg.cols ?? Math.max(6, segs))));
-  const rows = Math.max(3, Math.min(20, Math.round(cfg.rows ?? Math.max(5, Math.round(segs * 0.8)))));
-  const windStrength = Number(cfg.windStrength ?? 8);
+  const gravity = cfg.gravity ?? (normKind === 'chain' ? -24 : -18);
+  const stiffness = Math.max(0.1, Math.min(1, cfg.stiffness ?? (normKind === 'chain' ? 0.98 : 0.9)));
+  const cols = Math.max(4, Math.min(24, Math.round(cfg.subdivisions ?? cfg.cols ?? Math.max(6, segs))));
+  const rows = Math.max(3, Math.min(24, Math.round(cfg.subdivisions ?? cfg.rows ?? Math.max(5, Math.round(segs * 0.85)))));
+  const windStrength = Number(cfg.windStrength ?? (normKind === 'cloth' ? 8 : 1.5));
   const windDirDeg = Number(cfg.windDirDeg ?? 25);
   const useDynamicSkeleton = Boolean(cfg.useDynamicSkeleton);
+  const axes = resolveSoftBodyAxes(normKind, cfg.deformAxis ?? 'auto', localBounds);
+  const anchorPreset: NonNullable<SoftBodyConfig['anchorPreset']> =
+    cfg.anchorPreset ??
+    (cfg.kind === 'bridge'
+      ? 'both'
+      : normKind === 'cloth'
+        ? cfg.anchorStart !== false && cfg.anchorEnd
+          ? 'top_corners'
+          : !cfg.anchorStart && cfg.anchorEnd
+            ? 'left_edge'
+            : 'top_edge'
+        : cfg.anchorStart !== false && cfg.anchorEnd
+          ? 'both'
+          : !cfg.anchorStart && cfg.anchorEnd
+            ? 'end'
+            : 'start');
+
   const nodes: VerletNode[] = [];
   const constraints: VerletConstraint[] = [];
   const clothIndices: number[] = [];
   const restOffsets: Array<{ dx: number; dy: number; dz: number }> = [];
 
-  if (cfg.kind === 'cloth') {
-    const width = totalLen;
-    const height = Math.max(0.8, width * ((rows - 1) / Math.max(1, cols - 1)) * 0.88);
-    const stepX = width / Math.max(1, cols - 1);
-    const stepY = height / Math.max(1, rows - 1);
-    const pinTop = cfg.anchorStart !== false;
-    const pinEnd = Boolean(cfg.anchorEnd);
+  const axisVal = (pt: { x: number; y: number; z: number }, ax: 'x' | 'y' | 'z') => pt[ax];
+  const setAxisVal = (pt: { x: number; y: number; z: number }, ax: 'x' | 'y' | 'z', val: number) => {
+    pt[ax] = val;
+  };
+  void axisVal;
 
+  if (normKind === 'cloth') {
+    const fallbackH = Math.max(0.6, totalLen * ((rows - 1) / Math.max(1, cols - 1)) * 0.88);
+    const minU = localBounds
+      ? localBounds[axes.clothU === 'x' ? 'minX' : axes.clothU === 'y' ? 'minY' : 'minZ']
+      : -totalLen * 0.5;
+    const maxU = localBounds
+      ? localBounds[axes.clothU === 'x' ? 'maxX' : axes.clothU === 'y' ? 'maxY' : 'maxZ']
+      : totalLen * 0.5;
+    const minV = localBounds
+      ? localBounds[axes.clothV === 'x' ? 'minX' : axes.clothV === 'y' ? 'minY' : 'minZ']
+      : -fallbackH;
+    const maxV = localBounds
+      ? localBounds[axes.clothV === 'x' ? 'maxX' : axes.clothV === 'y' ? 'maxY' : 'maxZ']
+      : 0;
+    const spanU = Math.max(0.25, maxU - minU);
+    const spanV = Math.max(0.25, maxV - minV);
+    const midN = localBounds
+      ? 0.5 *
+        (localBounds[axes.clothN === 'x' ? 'minX' : axes.clothN === 'y' ? 'minY' : 'minZ'] +
+          localBounds[axes.clothN === 'x' ? 'maxX' : axes.clothN === 'y' ? 'maxY' : 'maxZ'])
+      : 0;
+
+    const customPins = cfg.customAnchors ?? [];
     for (let r = 0; r < rows; r++) {
+      const vFrac = r / Math.max(1, rows - 1); // 0 = borde superior / inicio V, 1 = borde inferior
       for (let c = 0; c < cols; c++) {
-        const dx = -width * 0.5 + c * stepX;
-        const dy = -r * stepY;
-        const dz = 0;
-        const wx = originX + dx;
-        const wy = originY + dy;
-        const wz = originZ + dz;
+        const uFrac = c / Math.max(1, cols - 1);
+        const off = { x: 0, y: 0, z: 0 };
+        setAxisVal(off, axes.clothU, minU + uFrac * spanU);
+        // r=0 arriba (maxV), r=rows-1 abajo (minV)
+        setAxisVal(off, axes.clothV, maxV - vFrac * spanV);
+        setAxisVal(off, axes.clothN, midN);
+
+        const wx = originX + off.x;
+        const wy = originY + off.y;
+        const wz = originZ + off.z;
         let pinned = false;
-        if (pinTop && !pinEnd) {
+        if (anchorPreset === 'top_edge' || anchorPreset === 'start') {
           pinned = r === 0;
-        } else if (!pinTop && pinEnd) {
+        } else if (anchorPreset === 'end') {
+          pinned = r === rows - 1;
+        } else if (anchorPreset === 'left_edge') {
           pinned = c === 0;
-        } else if (pinTop && pinEnd) {
+        } else if (anchorPreset === 'both' || anchorPreset === 'top_corners') {
+          pinned = r === 0 && (c === 0 || c === cols - 1);
+        } else if (anchorPreset === 'four_corners') {
           pinned = (r === 0 || r === rows - 1) && (c === 0 || c === cols - 1);
+        } else if (anchorPreset === 'center') {
+          pinned = r === Math.floor(rows * 0.5) && c === Math.floor(cols * 0.5);
+        } else if (anchorPreset === 'custom') {
+          pinned = customPins.some((p) => {
+            const pc = Math.round(p.u * (cols - 1));
+            const pr = Math.round(p.v * (rows - 1));
+            return Math.abs(pc - c) <= 0 && Math.abs(pr - r) <= 0;
+          });
         }
+
         nodes.push({ x: wx, y: wy, z: wz, oldX: wx, oldY: wy, oldZ: wz, pinned });
-        restOffsets.push({ dx, dy, dz });
+        restOffsets.push({ dx: off.x, dy: off.y, dz: off.z });
       }
     }
 
@@ -102,10 +241,8 @@ export function createSoftBodySimulation(
 
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
-        // Estructurales
         if (c + 1 < cols) addSpring(idxAt(r, c), idxAt(r, c + 1), stiffness);
         if (r + 1 < rows) addSpring(idxAt(r, c), idxAt(r + 1, c), stiffness);
-        // Cizallamiento (shear diagonales)
         if (r + 1 < rows && c + 1 < cols) {
           addSpring(idxAt(r, c), idxAt(r + 1, c + 1), Math.max(0.2, stiffness * 0.85));
           addSpring(idxAt(r, c + 1), idxAt(r + 1, c), Math.max(0.2, stiffness * 0.85));
@@ -115,78 +252,78 @@ export function createSoftBodySimulation(
           const d = idxAt(r + 1, c + 1);
           clothIndices.push(a, cIdx, b, b, cIdx, d);
         }
-        // Flexión (bend 2-hop)
         if (c + 2 < cols) addSpring(idxAt(r, c), idxAt(r, c + 2), Math.max(0.12, stiffness * 0.45));
         if (r + 2 < rows) addSpring(idxAt(r, c), idxAt(r + 2, c), Math.max(0.12, stiffness * 0.45));
       }
     }
-  } else if (cfg.kind === 'gel') {
-    // Malla blanda 2x2x2 o 3x3 con refuerzos cruzados que recuperan la forma
-    const half = Math.max(0.35, totalLen * 0.25);
-    const coords = [
-      [-half, -half, -half], [half, -half, -half], [-half, half, -half], [half, half, -half],
-      [-half, -half, half], [half, -half, half], [-half, half, half], [half, half, half],
-    ];
-    for (let i = 0; i < coords.length; i++) {
-      const [cx, cy, cz] = coords[i];
-      const wx = originX + cx;
-      const wy = originY + cy;
-      const wz = originZ + cz;
-      nodes.push({ x: wx, y: wy, z: wz, oldX: wx, oldY: wy, oldZ: wz, pinned: false });
-      restOffsets.push({ dx: cx, dy: cy, dz: cz });
-    }
-    for (let i = 0; i < nodes.length; i++) {
-      for (let j = i + 1; j < nodes.length; j++) {
-        const d = Math.hypot(
-          nodes[j].x - nodes[i].x,
-          nodes[j].y - nodes[i].y,
-          nodes[j].z - nodes[i].z
-        );
-        constraints.push({ a: i, b: j, restLen: d, stiffness });
-      }
-    }
-  } else if (cfg.kind === 'sand') {
-    const count = Math.max(8, Math.min(48, Math.round(cfg.particleCount || 20)));
-    for (let i = 0; i < count; i++) {
-      const rx = ((i % 5) - 2) * 0.26;
-      const ry = Math.floor(i / 5) * 0.28;
-      const rz = (((i * 7) % 5) - 2) * 0.26;
-      const wx = originX + rx;
-      const wy = originY + ry;
-      const wz = originZ + rz;
-      nodes.push({ x: wx, y: wy, z: wz, oldX: wx, oldY: wy, oldZ: wz, pinned: false });
-      restOffsets.push({ dx: rx, dy: ry, dz: rz });
-    }
   } else {
-    // Cuerda, Cadena o Puente colgante
-    const step = totalLen / segs;
-    const isHorizontal = cfg.kind === 'bridge';
+    // Soga o Cadena sobre eje principal del objeto
+    const ax = axes.primaryAxis;
+    const minP = localBounds
+      ? localBounds[ax === 'x' ? 'minX' : ax === 'y' ? 'minY' : 'minZ']
+      : ax === 'y'
+        ? -totalLen
+        : -totalLen * 0.5;
+    const maxP = localBounds
+      ? localBounds[ax === 'x' ? 'maxX' : ax === 'y' ? 'maxY' : 'maxZ']
+      : ax === 'y'
+        ? 0
+        : totalLen * 0.5;
+    const midX = localBounds ? 0.5 * (localBounds.minX + localBounds.maxX) : 0;
+    const midY = localBounds ? 0.5 * (localBounds.minY + localBounds.maxY) : 0;
+    const midZ = localBounds ? 0.5 * (localBounds.minZ + localBounds.maxZ) : 0;
+
+    // Si es eje Y, i=0 es la punta superior (maxY) y i=segs es la punta inferior (minY)
+    const startVal = ax === 'y' ? maxP : minP;
+    const endVal = ax === 'y' ? minP : maxP;
+    const span = Math.abs(endVal - startVal) || totalLen;
+    const stepLen = span / segs;
+
+    const customPins = cfg.customAnchors ?? [];
     for (let i = 0; i <= segs; i++) {
-      const dx = isHorizontal ? -totalLen * 0.5 + i * step : 0;
-      const dy = isHorizontal ? 0 : -i * step;
-      const dz = 0;
-      const wx = originX + dx;
-      const wy = originY + dy;
-      const wz = originZ + dz;
-      const pinned =
-        (i === 0 && cfg.anchorStart !== false) ||
-        (i === segs && Boolean(cfg.anchorEnd || cfg.kind === 'bridge'));
+      const frac = i / segs;
+      const off = { x: midX, y: midY, z: midZ };
+      setAxisVal(off, ax, startVal + (endVal - startVal) * frac);
+      const wx = originX + off.x;
+      const wy = originY + off.y;
+      const wz = originZ + off.z;
+      let pinned = false;
+      if (anchorPreset === 'start' || anchorPreset === 'top_edge' || anchorPreset === 'left_edge') {
+        pinned = i === 0;
+      } else if (anchorPreset === 'end') {
+        pinned = i === segs;
+      } else if (anchorPreset === 'both' || anchorPreset === 'top_corners' || anchorPreset === 'four_corners') {
+        pinned = i === 0 || i === segs;
+      } else if (anchorPreset === 'center') {
+        pinned = i === Math.floor(segs * 0.5);
+      } else if (anchorPreset === 'custom') {
+        pinned = customPins.some((p) => Math.round(p.u * segs) === i);
+      }
       nodes.push({ x: wx, y: wy, z: wz, oldX: wx, oldY: wy, oldZ: wz, pinned });
-      restOffsets.push({ dx, dy, dz });
+      restOffsets.push({ dx: off.x, dy: off.y, dz: off.z });
     }
     for (let i = 0; i < segs; i++) {
-      constraints.push({ a: i, b: i + 1, restLen: step, stiffness });
+      constraints.push({ a: i, b: i + 1, restLen: Math.max(0.02, stepLen), stiffness });
+      // Ligera resistencia de flexión en cuerdas tensas (menor en cadenas articuladas)
+      if (normKind === 'rope' && i + 2 <= segs) {
+        constraints.push({
+          a: i,
+          b: i + 2,
+          restLen: Math.max(0.04, stepLen * 2),
+          stiffness: Math.min(0.38, stiffness * 0.28),
+        });
+      }
     }
   }
 
   return {
-    kind: cfg.kind,
+    kind: normKind,
     nodes,
     constraints,
-    radius: Math.max(0.06, cfg.radius ?? (cfg.kind === 'sand' ? 0.14 : cfg.kind === 'cloth' ? 0.08 : 0.18)),
+    radius: Math.max(0.04, cfg.radius ?? (normKind === 'cloth' ? 0.06 : 0.14)),
     damping,
     gravity,
-    color: cfg.color || (cfg.kind === 'sand' ? '#eab308' : cfg.kind === 'gel' ? '#4ade80' : cfg.kind === 'cloth' ? '#e11d48' : '#d97706'),
+    color: cfg.color || (normKind === 'cloth' ? '#e11d48' : normKind === 'chain' ? '#94a3b8' : '#d97706'),
     cols,
     rows,
     windStrength,
@@ -196,32 +333,65 @@ export function createSoftBodySimulation(
     originX,
     originY,
     originZ,
+    originYawDeg: 0,
     clothIndices,
     restOffsets,
+    deformAxis: axes.primaryAxis,
+    clothAxisU: axes.clothU,
+    clothAxisV: axes.clothV,
+    clothAxisN: axes.clothN,
+    subdivisions: sub,
+    anchorPreset,
   };
 }
 
 /**
- * Sincroniza los nodos anclados cuando el dueño del soft-body (bandera, capa de personaje, barco)
- * se desplaza o rota en el mundo.
+ * Sincroniza los nodos anclados cuando el dueño del soft-body se desplaza o rota en el mundo.
  */
 export function syncSoftBodyPinnedOrigin(
   sim: SoftBodySimulationState,
   ownerX: number,
   ownerY: number,
   ownerZ: number,
-  ownerYawDeg = 0
+  ownerYawDeg = 0,
+  worldMatrixElements?: ArrayLike<number>
 ): void {
+  if (worldMatrixElements && worldMatrixElements.length >= 16) {
+    sim.originX = ownerX;
+    sim.originY = ownerY;
+    sim.originZ = ownerZ;
+    sim.originYawDeg = ownerYawDeg;
+    const m = worldMatrixElements;
+    for (let i = 0; i < sim.nodes.length; i++) {
+      const n = sim.nodes[i];
+      if (!n.pinned) continue;
+      const ro = sim.restOffsets[i];
+      if (!ro) continue;
+      const wx = m[0] * ro.dx + m[4] * ro.dy + m[8] * ro.dz + m[12];
+      const wy = m[1] * ro.dx + m[5] * ro.dy + m[9] * ro.dz + m[13];
+      const wz = m[2] * ro.dx + m[6] * ro.dy + m[10] * ro.dz + m[14];
+      n.x = wx;
+      n.y = wy;
+      n.z = wz;
+      n.oldX = wx;
+      n.oldY = wy;
+      n.oldZ = wz;
+    }
+    return;
+  }
+
   if (
     Math.abs(ownerX - sim.originX) < 1e-4 &&
     Math.abs(ownerY - sim.originY) < 1e-4 &&
-    Math.abs(ownerZ - sim.originZ) < 1e-4
+    Math.abs(ownerZ - sim.originZ) < 1e-4 &&
+    Math.abs(ownerYawDeg - sim.originYawDeg) < 1e-3
   ) {
     return;
   }
   sim.originX = ownerX;
   sim.originY = ownerY;
   sim.originZ = ownerZ;
+  sim.originYawDeg = ownerYawDeg;
   const yawRad = (ownerYawDeg * Math.PI) / 180;
   const cosY = Math.cos(yawRad);
   const sinY = Math.sin(yawRad);
@@ -242,6 +412,22 @@ export function syncSoftBodyPinnedOrigin(
   }
 }
 
+export function impulseSoftBodyWind(
+  sim: SoftBodySimulationState,
+  ix: number,
+  iy: number,
+  iz: number
+): void {
+  for (let i = 0; i < sim.nodes.length; i++) {
+    const n = sim.nodes[i];
+    if (n.pinned) continue;
+    const wave = 0.6 + 0.4 * Math.sin(i * 0.7);
+    n.x += ix * wave;
+    n.y += iy * wave;
+    n.z += iz * wave;
+  }
+}
+
 export function stepSoftBodySimulation(
   sim: SoftBodySimulationState,
   dt: number,
@@ -253,14 +439,14 @@ export function stepSoftBodySimulation(
   sim.time += safeDt;
 
   const isCloth = sim.kind === 'cloth';
-  const windStr = isCloth ? Math.max(0, sim.windStrength || 0) : 0;
+  const windStr = Math.max(0, sim.windStrength || 0);
   const windRad = ((sim.windDirDeg || 0) * Math.PI) / 180;
   const windX = Math.cos(windRad);
   const windZ = Math.sin(windRad);
   const perpX = -windZ;
   const perpZ = windX;
 
-  // 1. Integración de Verlet + fuerza aerodinámica de viento en telas
+  // 1. Integración de Verlet + fuerza aerodinámica de viento en telas y balanceo en sogas/cadenas
   for (let idx = 0; idx < sim.nodes.length; idx++) {
     const n = sim.nodes[idx];
     if (n.pinned) continue;
@@ -305,6 +491,12 @@ export function stepSoftBodySimulation(
       axWind = windX * mag + perpX * windStr * flutter;
       ayWind = Math.max(0, ny * windStr * 0.3) + 0.14 * mag;
       azWind = windZ * mag + perpZ * windStr * flutter;
+    } else if (!isCloth && windStr > 0.005) {
+      const sway = 0.6 + 0.4 * Math.sin(sim.time * 2.8 + idx * 0.55);
+      const fl = Math.sin(sim.time * 4.5 + idx * 0.8) * 0.2;
+      const ropeMul = sim.kind === 'chain' ? 0.35 : 0.72;
+      axWind = (windX * sway + perpX * fl) * windStr * ropeMul;
+      azWind = (windZ * sway + perpZ * fl) * windStr * ropeMul;
     }
 
     n.x += vx + axWind * dt2;

@@ -57,13 +57,16 @@ import {
   createSoftBodySimulation,
   getBoatPontoonLocalOffsets,
   stepSoftBodySimulation,
+  syncSoftBodyPinnedOrigin,
   type SoftBodySimulationState,
 } from '../../engine/physics/softBodyPhysics';
 import {
-  buildClothVisualHandle,
-  syncClothVisualHandle,
-  type ClothVisualHandle,
-} from '../../engine/three3d/clothVisualBuilder';
+  bindObjectToSoftBodyDeformer,
+  disposeSoftBodyDeformer,
+  measureRootSoftBodyBounds,
+  syncObjectToSoftBodyDeformer,
+  type SoftBodyMeshDeformerHandle,
+} from '../../engine/three3d/softBodyMeshDeformer';
 import { buildWorldTrimeshData, extractWorldTrimeshFromObject3D } from '../../engine/physics3d/trimeshCollider';
 import { performCsgOperation } from '../../engine/three3d/csgOperations';
 import { buildModularGeometry } from '../../engine/three3d/geometryBuilders';
@@ -378,7 +381,10 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     defaultEnvTex: THREE.Texture;
     animatedUniforms: Array<{ uTime: { value: number } }>;
     foliageHandles: VegetationFieldHandle[];
-    clothPreviewSims: Array<{ handle: ClothVisualHandle; sim: SoftBodySimulationState; origin: { x: number; y: number; z: number } }>;
+    clothPreviewSims: Array<{
+      deformer: SoftBodyMeshDeformerHandle;
+      sim: SoftBodySimulationState;
+    }>;
     skyMesh: THREE.Mesh | null;
     isSoftwareGl: boolean;
     requestRender: () => void;
@@ -1472,11 +1478,11 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
         u.uTime.value = shaderTime;
       }
       for (const fh of ctx.foliageHandles) {
-        fh.update(shaderTime, 0.033, camera.position, null);
+        fh.update(shaderTime, 0.033, camera.position, null, camera);
       }
       for (const cp of ctx.clothPreviewSims) {
         stepSoftBodySimulation(cp.sim, 0.016, () => -999);
-        syncClothVisualHandle(cp.handle, cp.sim, cp.origin);
+        syncObjectToSoftBodyDeformer(cp.deformer, cp.sim);
       }
       ctx.requestRender();
     }, 33);
@@ -1497,6 +1503,12 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       orbit.removeEventListener('change', handleOrbitChange);
       orbit.dispose();
       transformControls.dispose();
+      if (threeRef.current) {
+        for (const cp of threeRef.current.clothPreviewSims) {
+          disposeSoftBodyDeformer(cp.deformer);
+        }
+        threeRef.current.clothPreviewSims = [];
+      }
       disposer.disposeAll(renderer);
       for (const entry of glbCache.values()) {
         entry.disposer.disposeAll(renderer);
@@ -1540,6 +1552,9 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
 
     ctx.animatedUniforms = [];
     ctx.foliageHandles = [];
+    for (const cp of ctx.clothPreviewSims) {
+      disposeSoftBodyDeformer(cp.deformer);
+    }
     ctx.clothPreviewSims = [];
     ctx.skyMesh = null;
 
@@ -1790,7 +1805,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
             });
             for (const g of vegHandle.disposableGeometries) disposer.trackGeometry(g);
             for (const m of vegHandle.disposableMaterials) disposer.trackMaterial(m);
-            vegHandle.update(0, 0, ctx.camera.position, null);
+            vegHandle.update(0, 0, ctx.camera.position, null, ctx.camera);
             group.add(vegHandle.mesh);
             ctx.foliageHandles.push(vegHandle);
           };
@@ -1805,9 +1820,14 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
               });
               if (protoMesh) {
                 const srcMesh = protoMesh as THREE.Mesh;
-                const instMesh = new THREE.InstancedMesh(srcMesh.geometry, srcMesh.material, fCfg.instances.length);
-                instMesh.castShadow = mCfg.castShadow && !ctx.isSoftwareGl;
-                instMesh.receiveShadow = mCfg.receiveShadow && !ctx.isSoftwareGl;
+                const CHUNK_SZ = 18;
+                const chunkMap = new Map<string, typeof fCfg.instances>();
+                for (const inst of fCfg.instances) {
+                  const ck = `${Math.floor(inst.x / CHUNK_SZ)}_${Math.floor(inst.z / CHUNK_SZ)}`;
+                  const arr = chunkMap.get(ck);
+                  if (arr) arr.push(inst);
+                  else chunkMap.set(ck, [inst]);
+                }
                 const dummyMat = new THREE.Matrix4();
                 const qTilt = new THREE.Quaternion();
                 const qSpin = new THREE.Quaternion();
@@ -1816,27 +1836,91 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
                 const normVec = new THREE.Vector3(0, 1, 0);
                 const posVec = new THREE.Vector3();
                 const scVec = new THREE.Vector3();
-                fCfg.instances.forEach((inst, idx) => {
-                  posVec.set(inst.x, inst.y, inst.z);
-                  qSpin.setFromAxisAngle(upVec, inst.rotY ?? 0);
-                  if (fCfg.alignToNormal !== false) {
-                    const hL = groundHeightAt(scene, inst.x - 0.35, inst.z);
-                    const hR = groundHeightAt(scene, inst.x + 0.35, inst.z);
-                    const hD = groundHeightAt(scene, inst.x, inst.z - 0.35);
-                    const hU = groundHeightAt(scene, inst.x, inst.z + 0.35);
-                    normVec.set(hL - hR, 0.7, hD - hU).normalize();
-                    qTilt.setFromUnitVectors(upVec, normVec);
-                    qTotal.multiplyQuaternions(qTilt, qSpin);
-                  } else {
-                    qTotal.copy(qSpin);
-                  }
-                  const s = Math.max(0.2, inst.scale ?? 1);
-                  scVec.set(s, s, s);
-                  dummyMat.compose(posVec, qTotal, scVec);
-                  instMesh.setMatrixAt(idx, dummyMat);
-                });
-                instMesh.instanceMatrix.needsUpdate = true;
-                group.add(instMesh);
+                const farD = Math.max(20, fCfg.lodFar ?? 95);
+                const scatterChunks: Array<{ instMesh: THREE.InstancedMesh; center: THREE.Vector3; radius: number }> = [];
+
+                for (const chunkInsts of chunkMap.values()) {
+                  const instMesh = new THREE.InstancedMesh(srcMesh.geometry, srcMesh.material, chunkInsts.length);
+                  instMesh.castShadow = mCfg.castShadow && !ctx.isSoftwareGl;
+                  instMesh.receiveShadow = mCfg.receiveShadow && !ctx.isSoftwareGl;
+                  instMesh.frustumCulled = true;
+                  let minX = Infinity, minY = Infinity, minZ = Infinity;
+                  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+                  chunkInsts.forEach((inst, idx) => {
+                    posVec.set(inst.x, inst.y, inst.z);
+                    qSpin.setFromAxisAngle(upVec, inst.rotY ?? 0);
+                    if (fCfg.alignToNormal !== false) {
+                      const hL = groundHeightAt(scene, inst.x - 0.35, inst.z);
+                      const hR = groundHeightAt(scene, inst.x + 0.35, inst.z);
+                      const hD = groundHeightAt(scene, inst.x, inst.z - 0.35);
+                      const hU = groundHeightAt(scene, inst.x, inst.z + 0.35);
+                      normVec.set(hL - hR, 0.7, hD - hU).normalize();
+                      qTilt.setFromUnitVectors(upVec, normVec);
+                      qTotal.multiplyQuaternions(qTilt, qSpin);
+                    } else {
+                      qTotal.copy(qSpin);
+                    }
+                    const s = Math.max(0.2, inst.scale ?? 1);
+                    scVec.set(s, s, s);
+                    dummyMat.compose(posVec, qTotal, scVec);
+                    instMesh.setMatrixAt(idx, dummyMat);
+                    const pad = s * 1.5;
+                    if (inst.x - pad < minX) minX = inst.x - pad;
+                    if (inst.y - 0.5 < minY) minY = inst.y - 0.5;
+                    if (inst.z - pad < minZ) minZ = inst.z - pad;
+                    if (inst.x + pad > maxX) maxX = inst.x + pad;
+                    if (inst.y + s * 3 > maxY) maxY = inst.y + s * 3;
+                    if (inst.z + pad > maxZ) maxZ = inst.z + pad;
+                  });
+                  instMesh.instanceMatrix.needsUpdate = true;
+                  const cCenter = new THREE.Vector3((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
+                  const cRad = Math.max(2, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) * 0.5);
+                  instMesh.boundingBox = new THREE.Box3(new THREE.Vector3(minX, minY, minZ), new THREE.Vector3(maxX, maxY, maxZ));
+                  instMesh.boundingSphere = new THREE.Sphere(cCenter.clone(), cRad);
+                  group.add(instMesh);
+                  scatterChunks.push({ instMesh, center: cCenter, radius: cRad });
+                }
+
+                const cProj = new THREE.Matrix4();
+                const cFrust = new THREE.Frustum();
+                const cSph = new THREE.Sphere();
+                const glbHandle = {
+                  mesh: group,
+                  uniforms: {} as VegetationFieldHandle['uniforms'],
+                  uniformsList: [],
+                  disposableGeometries: [],
+                  disposableMaterials: [],
+                  resolvedConfig: resolveWindFoliageConfig(fCfg),
+                  trampleTracker: null as unknown as VegetationFieldHandle['trampleTracker'],
+                  getCullingStats: () => ({
+                    totalInstances: fCfg.instances.length,
+                    visibleInstances: scatterChunks.reduce((acc, c) => acc + (c.instMesh.visible ? c.instMesh.count : 0), 0),
+                    totalChunks: scatterChunks.length,
+                    visibleChunks: scatterChunks.filter((c) => c.instMesh.visible).length,
+                  }),
+                  update: (_t: number, _dt: number, camPos?: { x: number; y: number; z: number } | null, _p?: { x: number; y: number; z: number } | null, cam?: THREE.Camera | null) => {
+                    if (cam) {
+                      cam.updateMatrixWorld();
+                      cProj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+                      cFrust.setFromProjectionMatrix(cProj);
+                    }
+                    group.updateMatrixWorld(true);
+                    for (const scCh of scatterChunks) {
+                      cSph.center.copy(scCh.center).applyMatrix4(group.matrixWorld);
+                      cSph.radius = scCh.radius;
+                      let vis = true;
+                      if (camPos && Math.hypot(cSph.center.x - camPos.x, cSph.center.y - camPos.y, cSph.center.z - camPos.z) > farD + cSph.radius) {
+                        vis = false;
+                      }
+                      if (vis && cam && !cFrust.intersectsSphere(cSph)) {
+                        vis = false;
+                      }
+                      scCh.instMesh.visible = vis;
+                    }
+                  },
+                };
+                glbHandle.update(0, 0, ctx.camera.position, null, ctx.camera);
+                ctx.foliageHandles.push(glbHandle);
               } else {
                 mountUnifiedVegetation();
               }
@@ -2051,50 +2135,6 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           group.add(mesh);
         }
 
-        // Previsualización de Cuerdas / Puentes / Gel / Arena / Telas Soft-Body
-        if (obj.softBody?.enabled) {
-          const sb = createSoftBodySimulation(obj.softBody, 0, 0, 0);
-          if (sb.kind === 'cloth') {
-            for (let wi = 0; wi < 18; wi++) {
-              stepSoftBodySimulation(sb, 0.016, () => -999);
-            }
-            const clothTex = resolveTexture(obj.softBody.textureAssetId, true);
-            const clothHandle = buildClothVisualHandle(sb, {
-              texture: clothTex,
-              showSkeletonHelper: Boolean(obj.softBody.useDynamicSkeleton),
-            });
-            disposer.trackGeometry(clothHandle.geometry);
-            disposer.trackMaterial(clothHandle.material);
-            group.add(clothHandle.group);
-            ctx.clothPreviewSims.push({
-              handle: clothHandle,
-              sim: sb,
-              origin: { x: 0, y: 0, z: 0 },
-            });
-          } else {
-            const nodeGeom = disposer.trackGeometry(new THREE.SphereGeometry(sb.radius, 8, 6));
-            const nodeMat = disposer.trackMaterial(
-              new THREE.MeshStandardMaterial({ color: sb.color, roughness: 0.55 })
-            );
-            for (const n of sb.nodes) {
-              const nm = new THREE.Mesh(nodeGeom, nodeMat);
-              nm.position.set(n.x, n.y, n.z);
-              group.add(nm);
-            }
-            if (sb.constraints.length > 0) {
-              const linePts: THREE.Vector3[] = [];
-              for (const c of sb.constraints) {
-                const a = sb.nodes[c.a];
-                const b = sb.nodes[c.b];
-                linePts.push(new THREE.Vector3(a.x, a.y, a.z), new THREE.Vector3(b.x, b.y, b.z));
-              }
-              const lGeo = disposer.trackGeometry(new THREE.BufferGeometry().setFromPoints(linePts));
-              const lMat = disposer.trackMaterial(new THREE.LineBasicMaterial({ color: sb.color }));
-              group.add(new THREE.LineSegments(lGeo, lMat));
-            }
-          }
-        }
-
         // Borde visual dinámico ajustado a las dimensiones reales (terreno, agua, GLB o primitiva)
         if (highlightedIdSet.has(obj.id)) {
           const lb = computeLocalVisualBounds(group, obj);
@@ -2298,13 +2338,97 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
       }
     }
 
-    // Actualizar matrices mundiales tras armar jerarquía antes de crear SkeletonHelpers y colisionadores
+    // Actualizar matrices mundiales tras armar jerarquía antes de crear SoftBody/SkeletonHelpers y colisionadores
     objectsRoot.updateMatrixWorld(true);
     for (const skelRoot of pendingSkeletonHelpers) {
       const skelHelper = new THREE.SkeletonHelper(skelRoot);
       disposer.trackGeometry(skelHelper.geometry);
       disposer.trackMaterial(skelHelper.material);
       collidersRoot.add(skelHelper);
+    }
+
+    // Vincular simulación Soft-Body directamente sobre la malla real (primitiva, GLB o contenedor)
+    const sbWorldPos = new THREE.Vector3();
+    const sbWorldQuat = new THREE.Quaternion();
+    const sbWorldEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+    const sbRigidMat = new THREE.Matrix4();
+    const sbUnitScale = new THREE.Vector3(1, 1, 1);
+    for (const obj of scene.objects) {
+      if (!obj.visible || !obj.softBody?.enabled) continue;
+      if (obj.type !== 'mesh_3d' && obj.type !== 'container') continue;
+      const ownerNode = ctx.objectMap.get(obj.id);
+      if (!ownerNode) continue;
+
+      let hasMeshChild = false;
+      ownerNode.traverse((ch) => {
+        if ((ch as THREE.Mesh).isMesh) hasMeshChild = true;
+      });
+      if (!hasMeshChild) {
+        const isCloth = obj.softBody.kind === 'cloth' || obj.softBody.kind === 'gel';
+        const fbGeo = disposer.trackGeometry(
+          isCloth
+            ? new THREE.PlaneGeometry(Math.max(1, obj.softBody.length || 4), Math.max(1, (obj.softBody.length || 4) * 0.75), 1, 1)
+            : new THREE.CylinderGeometry(obj.softBody.radius ?? 0.1, obj.softBody.radius ?? 0.1, Math.max(1, obj.softBody.length || 4), 10, 1)
+        );
+        const fbMat = disposer.trackMaterial(
+          new THREE.MeshStandardMaterial({
+            color: obj.softBody.color || '#d97706',
+            roughness: 0.65,
+            side: isCloth ? THREE.DoubleSide : THREE.FrontSide,
+          })
+        );
+        ownerNode.add(new THREE.Mesh(fbGeo, fbMat));
+      }
+
+      if (obj.softBody.textureAssetId && (obj.type === 'container' || !obj.mesh3d?.textureAssetId)) {
+        const sbTex = resolveTexture(obj.softBody.textureAssetId, true);
+        if (sbTex) {
+          ownerNode.traverse((ch) => {
+            const m = ch as THREE.Mesh;
+            if (!m.isMesh || !m.material) return;
+            const mats = Array.isArray(m.material) ? m.material : [m.material];
+            for (const mm of mats) {
+              const sm = mm as THREE.MeshStandardMaterial;
+              if ('map' in sm) {
+                sm.map = sbTex;
+                sm.color.set('#ffffff');
+                sm.needsUpdate = true;
+              }
+            }
+          });
+        }
+      }
+
+      const bounds = measureRootSoftBodyBounds(ownerNode);
+      ownerNode.getWorldPosition(sbWorldPos);
+      ownerNode.getWorldQuaternion(sbWorldQuat);
+      sbWorldEuler.setFromQuaternion(sbWorldQuat, 'YXZ');
+      sbRigidMat.compose(sbWorldPos, sbWorldQuat, sbUnitScale);
+
+      const sb = createSoftBodySimulation(obj.softBody, sbWorldPos.x, sbWorldPos.y, sbWorldPos.z, bounds);
+      syncSoftBodyPinnedOrigin(
+        sb,
+        sbWorldPos.x,
+        sbWorldPos.y,
+        sbWorldPos.z,
+        THREE.MathUtils.radToDeg(sbWorldEuler.y),
+        sbRigidMat.elements
+      );
+      for (let wi = 0; wi < 14; wi++) {
+        stepSoftBodySimulation(sb, 0.016, () => -999);
+      }
+
+      const deformer = bindObjectToSoftBodyDeformer(ownerNode, sb, obj.softBody, bounds, {
+        showSkeletonHelper: Boolean(obj.softBody.useDynamicSkeleton),
+        showAnchorMarkers: highlightedIdSet.has(obj.id),
+      });
+      syncObjectToSoftBodyDeformer(deformer, sb);
+
+      if (deformer.skeletonRoot) objectsRoot.add(deformer.skeletonRoot);
+      if (deformer.skeletonHelper) objectsRoot.add(deformer.skeletonHelper);
+      if (deformer.anchorMarkersGroup) objectsRoot.add(deformer.anchorMarkersGroup);
+
+      ctx.clothPreviewSims.push({ deformer, sim: sb });
     }
 
     // Visualización de colisionadores 3D inteligentes (`mesh_exact`) y estándar (`box`/`sphere`/`capsule`)
@@ -2608,6 +2732,80 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           gbWire.renderOrder = 998;
           collidersRoot.add(gbWire);
         }
+      }
+    }
+
+    // Gizmo visual en escena para orientación y separación de Huellas 2.0 en objetos seleccionados
+    for (const obj of scene.objects) {
+      if (!obj.visible || !obj.footprintTrail?.enabled || !selectedIds.includes(obj.id)) continue;
+      const node = ctx.objectMap.get(obj.id);
+      if (!node) continue;
+      const fp = obj.footprintTrail;
+      const t = obj.transform3d ?? DEFAULT_T3D;
+      const box = computeBox3WithoutSkeletonHelpers(node);
+      const cx = (box.min.x + box.max.x) * 0.5 || t.x;
+      const cz = (box.min.z + box.max.z) * 0.5 || t.z;
+      const baseY = (Number.isFinite(box.min.y) ? box.min.y : t.y) + 0.04;
+
+      const fpMode = fp.mode ?? 'biped';
+      const headRad = THREE.MathUtils.degToRad(t.ry);
+      const decalRad = THREE.MathUtils.degToRad(t.ry + (fp.yawOffsetDeg ?? 0));
+      const arrowLen = Math.max(0.85, (fp.size ?? 0.42) * 2.2);
+      const dFx = Math.sin(decalRad);
+      const dFz = Math.cos(decalRad);
+      const dRx = Math.cos(decalRad);
+      const dRz = -Math.sin(decalRad);
+      const tipX = cx + dFx * arrowLen;
+      const tipZ = cz + dFz * arrowLen;
+      const headBack = 0.24;
+      const arrowPts = [
+        new THREE.Vector3(cx, baseY, cz),
+        new THREE.Vector3(tipX, baseY, tipZ),
+        new THREE.Vector3(tipX, baseY, tipZ),
+        new THREE.Vector3(tipX - dFx * headBack + dRx * 0.14, baseY, tipZ - dFz * headBack + dRz * 0.14),
+        new THREE.Vector3(tipX, baseY, tipZ),
+        new THREE.Vector3(tipX - dFx * headBack - dRx * 0.14, baseY, tipZ - dFz * headBack - dRz * 0.14),
+      ];
+      const arrowGeo = disposer.trackGeometry(new THREE.BufferGeometry().setFromPoints(arrowPts));
+      const arrowMat = disposer.trackMaterial(
+        new THREE.LineBasicMaterial({ color: '#38bdf8', depthTest: false, transparent: true, opacity: 0.95 })
+      );
+      const arrowLine = new THREE.LineSegments(arrowGeo, arrowMat);
+      arrowLine.renderOrder = 999;
+      collidersRoot.add(arrowLine);
+
+      const stanceW = Math.max(
+        0.05,
+        fp.stanceWidth ?? (fpMode === 'vehicle' ? 1.55 : fpMode === 'quadruped' ? 0.56 : 0.36)
+      );
+      const wheelB = Math.max(0.2, fp.wheelBase ?? (fpMode === 'vehicle' ? 2.3 : 1.25));
+      const halfW = stanceW * 0.5;
+      const halfB = wheelB * 0.5;
+      const hFx = Math.sin(headRad);
+      const hFz = Math.cos(headRad);
+      const hRx = Math.cos(headRad);
+      const hRz = -Math.sin(headRad);
+      const padOffsets: Array<[number, number]> =
+        fpMode === 'vehicle'
+          ? stanceW <= 0.16
+            ? [[0, halfB], [0, -halfB]]
+            : [[-halfW, halfB], [halfW, halfB], [-halfW, -halfB], [halfW, -halfB]]
+          : fpMode === 'quadruped'
+            ? [[-halfW, halfB], [halfW, halfB], [-halfW, -halfB], [halfW, -halfB]]
+            : [[-halfW, 0], [halfW, 0]];
+      const padSz = Math.max(0.14, fp.size ?? 0.42);
+      const padGeo = disposer.trackGeometry(
+        new THREE.EdgesGeometry(new THREE.BoxGeometry(padSz * 0.72, 0.02, padSz * 1.15))
+      );
+      const padMat = disposer.trackMaterial(
+        new THREE.LineBasicMaterial({ color: '#7dd3fc', depthTest: false, transparent: true, opacity: 0.85 })
+      );
+      for (const [lat, fwd] of padOffsets) {
+        const pm = new THREE.LineSegments(padGeo, padMat);
+        pm.position.set(cx + hRx * lat + hFx * fwd, baseY, cz + hRz * lat + hFz * fwd);
+        pm.rotation.set(0, decalRad, 0);
+        pm.renderOrder = 998;
+        collidersRoot.add(pm);
       }
     }
 

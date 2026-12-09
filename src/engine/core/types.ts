@@ -1916,7 +1916,7 @@ export interface SceneLightingConfig {
 export type NavMeshObjectRole = 'auto' | 'terrain' | 'obstacle' | 'ignore';
 
 export interface ObjectOptimizationConfig {
-  preset?: 'mobile' | 'pc' | 'custom';
+  preset?: 'mobile' | 'pc' | 'open_world' | 'custom';
   frustumCulling?: boolean;
   lodEnabled?: boolean;
   lodAssetId?: string | null;
@@ -1926,6 +1926,27 @@ export interface ObjectOptimizationConfig {
   fadeStart?: number;
   fadeEnd?: number;
 }
+
+export type SoftBodyAnchorPreset =
+  | 'start'
+  | 'end'
+  | 'both'
+  | 'top_edge'
+  | 'left_edge'
+  | 'top_corners'
+  | 'four_corners'
+  | 'center'
+  | 'custom';
+
+export type SoftBodyShapePreset =
+  | 'custom_mesh'
+  | 'flag'
+  | 'hanging_cloth'
+  | 'clothesline'
+  | 'tarp'
+  | 'hanging_rope'
+  | 'catenary_rope'
+  | 'heavy_chain';
 
 export interface SoftBodyConfig {
   enabled: boolean;
@@ -1952,11 +1973,30 @@ export interface SoftBodyConfig {
   modelAssetId?: string | null;
   /** Textura PNG opcional para tela/cuerda */
   textureAssetId?: string | null;
+  /** Subdivisiones aplicadas directamente a la malla 3D seleccionada */
+  subdivisions?: number;
+  /** Eje principal de deformación/doblez para cuerdas, cadenas o telas */
+  deformAxis?: 'auto' | 'x' | 'y' | 'z';
+  /** Preset visual de anclaje de nodos */
+  anchorPreset?: SoftBodyAnchorPreset;
+  /** Anclas personalizadas normalizadas [u, v] en 0..1 */
+  customAnchors?: Array<{ u: number; v: number; label?: string }>;
+  /** Preset rápido de forma y comportamiento */
+  shapePreset?: SoftBodyShapePreset;
+  /** Si es true (por defecto), deforma la malla real del objeto en vez de generar esferas */
+  applyToOriginalMesh?: boolean;
 }
+
+export type FootprintMode3D = 'biped' | 'quadruped' | 'vehicle';
 
 export interface FootprintTrailConfig {
   enabled: boolean;
+  mode?: FootprintMode3D;
   textureAssetId?: string | null;
+  leftTextureAssetId?: string | null;
+  rightTextureAssetId?: string | null;
+  rearLeftTextureAssetId?: string | null;
+  rearRightTextureAssetId?: string | null;
   color?: string;
   size?: number;
   strideDistance?: number;
@@ -1965,6 +2005,14 @@ export interface FootprintTrailConfig {
   surfaceFilter?: 'all' | 'snow' | 'sand_dirt';
   emitStepParticles?: boolean;
   particleColor?: string;
+  /** Corrección visual de rotación en grados (-180..180) para alinear la textura de huella */
+  yawOffsetDeg?: number;
+  /** Separación lateral entre pies izquierdos/derechos o ruedas (m) */
+  stanceWidth?: number;
+  /** Separación delantera-trasera entre ejes para cuadrúpedos y vehículos (m) */
+  wheelBase?: number;
+  /** Si es true (defecto), orienta huellas al vector de movimiento; si es false usa rotación del actor */
+  alignToMovement?: boolean;
 }
 
 export interface ParallaxLayer2D {

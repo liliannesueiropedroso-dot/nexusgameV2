@@ -20,6 +20,13 @@ export interface VegetationFieldOptions {
   isSoftwareGl?: boolean;
 }
 
+export interface VegetationCullingStats {
+  totalInstances: number;
+  visibleInstances: number;
+  totalChunks: number;
+  visibleChunks: number;
+}
+
 export interface VegetationFieldHandle {
   mesh: THREE.Group;
   /** Uniforms principales para compatibilidad con sistemas existentes (uTime, uPlayerPos, etc.) */
@@ -29,13 +36,22 @@ export interface VegetationFieldHandle {
   disposableMaterials: THREE.Material[];
   resolvedConfig: ResolvedWindFoliageConfig;
   trampleTracker: VegetationTrampleTracker;
+  getCullingStats: () => VegetationCullingStats;
   update: (
     elapsedTime: number,
     dt: number,
     cameraPos?: { x: number; y: number; z: number } | null,
-    playerPos?: { x: number; y: number; z: number } | null
+    playerPos?: { x: number; y: number; z: number } | null,
+    camera?: THREE.Camera | null
   ) => void;
 }
+
+const _vegProjScreen = new THREE.Matrix4();
+const _vegFrustum = new THREE.Frustum();
+const _vegSphere = new THREE.Sphere();
+const _vegVec = new THREE.Vector3();
+const _vegFwd = new THREE.Vector3();
+const _vegScaleVec = new THREE.Vector3();
 
 function buildCrossedCardGeometry(
   width: number,
@@ -112,7 +128,6 @@ function buildGrassTuftGeometry(height: number, width: number, bladeCount: numbe
     const bh = height * (0.82 + ((b % 3) * 0.14));
 
     const base = positions.length / 3;
-    // 5 vértices por brizna segmentada (base I/D, medio I/D, punta) para curvatura suave al viento
     const pts: Array<[number, number, number, number, number, number]> = [
       [ox - ca * bw, 0, oz - sa * bw, 0, 0, 0],
       [ox + ca * bw, 0, oz + sa * bw, 1, 0, 0],
@@ -197,11 +212,11 @@ export function createUnifiedVegetationField(
   const primaryUniforms = createVegetationWindUniforms(cfg);
   uniformsList.push(primaryUniforms);
 
-  // Pre-calcular matrices, variantes y colores deterministas una sola vez
   const matrices = new Float32Array(Math.max(1, count) * 16);
   const variants = new Float32Array(Math.max(1, count));
   const colors = new Float32Array(Math.max(1, count) * 3);
   const positionsXZ = new Float32Array(Math.max(1, count) * 3);
+  const scalesArr = new Float32Array(Math.max(1, count));
 
   const baseCol = new THREE.Color(cfg.colorBase);
   const tipCol = new THREE.Color(cfg.colorTip);
@@ -209,16 +224,18 @@ export function createUnifiedVegetationField(
 
   for (let i = 0; i < count; i++) {
     const it = instances[i];
+    const sc = Math.max(0.2, it.scale || 1);
     const m = buildInstanceMatrix(
       it.x,
       it.y,
       it.z,
       it.rotY || 0,
-      it.scale || 1,
+      sc,
       cfg.alignToNormal,
       options.alignToNormalScene
     );
     matrices.set(m.elements, i * 16);
+    scalesArr[i] = sc;
     const v = it.variant !== undefined ? Number(it.variant) : ((i * 0.6180339) % 1);
     const normVar = v > 1 ? (v % 5) / 4 : Math.max(0, Math.min(1, v));
     variants[i] = normVar;
@@ -234,7 +251,11 @@ export function createUnifiedVegetationField(
     colors[i * 3 + 2] = tmpCol.b;
   }
 
-  let updateLodFn: ((camPos?: { x: number; y: number; z: number } | null) => void) | null = null;
+  let visibleInstances = count;
+  let totalChunks = 1;
+  let visibleChunks = 1;
+
+  let updateCullFn: ((camPos?: { x: number; y: number; z: number } | null, camera?: THREE.Camera | null) => void) | null = null;
 
   if (cfg.kind === 'tree') {
     const lodGeoms = buildProceduralTreeLodGeometries(cfg, cfg.seed);
@@ -296,7 +317,6 @@ export function createUnifiedVegetationField(
       bInst.count = 0;
       lInst.count = 0;
 
-      // Inicializar color blanco neutro en bark y tintes de copa en leaves
       const white = new THREE.Color('#ffffff');
       const brightTip = new THREE.Color('#ffffff').lerp(tipCol, 0.45);
       for (let i = 0; i < maxAlloc; i++) {
@@ -313,15 +333,48 @@ export function createUnifiedVegetationField(
 
     let lastCamX = Number.NaN;
     let lastCamZ = Number.NaN;
+    let lastFwdX = Number.NaN;
+    let lastFwdY = Number.NaN;
+    let lastFwdZ = Number.NaN;
 
-    const partitionTreeLods = (camPos?: { x: number; y: number; z: number } | null) => {
+    const treeHalfH = Math.max(1.2, cfg.trunk.height * 0.55);
+    const baseTreeRad = Math.max(2.6, cfg.trunk.height * 0.95);
+
+    const partitionTreeLods = (
+      camPos?: { x: number; y: number; z: number } | null,
+      camera?: THREE.Camera | null
+    ) => {
       const cx = camPos?.x ?? 0;
       const cz = camPos?.z ?? 0;
-      if (Number.isFinite(lastCamX) && Math.hypot(cx - lastCamX, cz - lastCamZ) < 2.5) {
+      let camMoved = !Number.isFinite(lastCamX) || Math.hypot(cx - lastCamX, cz - lastCamZ) >= 1.5;
+
+      let hasFrustum = false;
+      if (camera) {
+        camera.updateMatrixWorld();
+        _vegProjScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        _vegFrustum.setFromProjectionMatrix(_vegProjScreen);
+        hasFrustum = true;
+        camera.getWorldDirection(_vegFwd);
+        if (!Number.isFinite(lastFwdX)) {
+          camMoved = true;
+        } else {
+          const dot = lastFwdX * _vegFwd.x + lastFwdY * _vegFwd.y + lastFwdZ * _vegFwd.z;
+          if (dot < 0.996) camMoved = true;
+        }
+        lastFwdX = _vegFwd.x;
+        lastFwdY = _vegFwd.y;
+        lastFwdZ = _vegFwd.z;
+      }
+
+      if (!camMoved) {
         return;
       }
       lastCamX = cx;
       lastCamZ = cz;
+
+      group.updateMatrixWorld(true);
+      group.matrixWorld.decompose(_vegVec, new THREE.Quaternion(), _vegScaleVec);
+      const groupScaleMax = Math.max(0.2, Math.abs(_vegScaleVec.x), Math.abs(_vegScaleVec.y), Math.abs(_vegScaleVec.z));
 
       let nNear = 0;
       let nMid = 0;
@@ -352,17 +405,34 @@ export function createUnifiedVegetationField(
       };
 
       for (let i = 0; i < count; i++) {
-        const dx = positionsXZ[i * 3] - cx;
-        const dz = positionsXZ[i * 3 + 2] - cz;
+        const lx = positionsXZ[i * 3];
+        const ly = positionsXZ[i * 3 + 1];
+        const lz = positionsXZ[i * 3 + 2];
+        const sc = scalesArr[i];
+        _vegVec.set(lx, ly + treeHalfH * sc, lz).applyMatrix4(group.matrixWorld);
+        const dx = _vegVec.x - cx;
+        const dz = _vegVec.z - cz;
         const dSq = dx * dx + dz * dz;
+        if (dSq > farSq) continue;
+
+        if (hasFrustum) {
+          _vegSphere.center.copy(_vegVec);
+          _vegSphere.radius = baseTreeRad * sc * groupScaleMax;
+          if (!_vegFrustum.intersectsSphere(_vegSphere)) continue;
+        }
+
         if (dSq <= nearSq) {
           writeTo(nearBatch, nNear++, i);
         } else if (dSq <= midSq) {
           writeTo(midBatch, nMid++, i);
-        } else if (dSq <= farSq) {
+        } else {
           writeTo(farBatch, nFar++, i);
         }
       }
+
+      visibleInstances = nNear + nMid + nFar;
+      totalChunks = 3;
+      visibleChunks = (nNear > 0 ? 1 : 0) + (nMid > 0 ? 1 : 0) + (nFar > 0 ? 1 : 0);
 
       for (const [b, cnt] of [
         [nearBatch, nNear],
@@ -371,6 +441,8 @@ export function createUnifiedVegetationField(
       ] as const) {
         b.bInst.count = cnt;
         b.lInst.count = cnt;
+        b.bInst.visible = cnt > 0;
+        b.lInst.visible = cnt > 0;
         b.bInst.instanceMatrix.needsUpdate = true;
         b.lInst.instanceMatrix.needsUpdate = true;
         b.bVar.needsUpdate = true;
@@ -379,27 +451,32 @@ export function createUnifiedVegetationField(
       }
     };
 
-    partitionTreeLods(null);
-    updateLodFn = partitionTreeLods;
+    partitionTreeLods(null, null);
+    updateCullFn = partitionTreeLods;
   } else {
-    // Hierba corta, Hierba alta, Junco de orilla, Flores, Arbusto / Helecho
+    // Hierba corta, Hierba alta, Junco de orilla, Flores, Arbusto / Helecho en chunks espaciales 18x18m
     let geom: THREE.BufferGeometry;
     let useAlphaTex = false;
+    let clumpHeight = 1.1;
 
     if (cfg.kind === 'short_lawn') {
       geom = buildGrassTuftGeometry(0.46, 0.56, 4);
+      clumpHeight = 0.6;
     } else if (cfg.kind === 'tall_grass') {
       geom = buildGrassTuftGeometry(0.98, 0.65, 3);
+      clumpHeight = 1.15;
     } else if (cfg.kind === 'reed') {
       geom = buildCrossedCardGeometry(0.95, 1.55, 2, 0, 0.05);
       useAlphaTex = true;
+      clumpHeight = 1.65;
     } else if (cfg.kind === 'flower') {
       geom = buildCrossedCardGeometry(0.68, 0.78, 2, 0, 0.08);
       useAlphaTex = true;
+      clumpHeight = 0.88;
     } else {
-      // 'bush' / 'fern'
       geom = buildCrossedCardGeometry(1.15, 1.05, 3, 0, 0.14);
       useAlphaTex = true;
+      clumpHeight = 1.35;
     }
 
     const customTex = options.leafTexture ?? null;
@@ -407,7 +484,6 @@ export function createUnifiedVegetationField(
       ? customTex ?? getBotanicalAlphaTexture(cfg.leaves.pattern)
       : null;
 
-    attachVariantAttribute(geom, variants);
     disposableGeometries.push(geom);
 
     const mat = new THREE.MeshStandardMaterial({
@@ -421,36 +497,156 @@ export function createUnifiedVegetationField(
     applyVegetationWindShader(mat, primaryUniforms, `fol_${cfg.kind}`);
     disposableMaterials.push(mat);
 
-    const inst = new THREE.InstancedMesh(geom, mat, Math.max(1, count));
-    inst.castShadow = allowCast && cfg.kind === 'bush';
-    inst.receiveShadow = allowRecv;
-    inst.frustumCulled = false;
-    inst.count = count;
+    const CHUNK_SIZE = 18;
+    const chunkBuckets = new Map<string, number[]>();
+    for (let i = 0; i < count; i++) {
+      const cx = Math.floor(positionsXZ[i * 3] / CHUNK_SIZE);
+      const cz = Math.floor(positionsXZ[i * 3 + 2] / CHUNK_SIZE);
+      const key = `${cx}_${cz}`;
+      const arr = chunkBuckets.get(key);
+      if (arr) arr.push(i);
+      else chunkBuckets.set(key, [i]);
+    }
 
-    if (count > 0) {
-      inst.instanceMatrix.array.set(matrices.subarray(0, count * 16));
-      for (let i = 0; i < count; i++) {
+    interface FoliageChunkBatch {
+      inst: THREE.InstancedMesh;
+      localCenter: THREE.Vector3;
+      localRadius: number;
+      instanceCount: number;
+    }
+    const chunkBatches: FoliageChunkBatch[] = [];
+
+    for (const indices of chunkBuckets.values()) {
+      const cCount = indices.length;
+      const chunkVariants = new Float32Array(cCount);
+      let minX = Infinity;
+      let minY = Infinity;
+      let minZ = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      let maxZ = -Infinity;
+
+      for (let k = 0; k < cCount; k++) {
+        const srcIdx = indices[k];
+        chunkVariants[k] = variants[srcIdx];
+        const px = positionsXZ[srcIdx * 3];
+        const py = positionsXZ[srcIdx * 3 + 1];
+        const pz = positionsXZ[srcIdx * 3 + 2];
+        const hPad = clumpHeight * scalesArr[srcIdx];
+        const wPad = 0.8 * scalesArr[srcIdx];
+        if (px - wPad < minX) minX = px - wPad;
+        if (py < minY) minY = py;
+        if (pz - wPad < minZ) minZ = pz - wPad;
+        if (px + wPad > maxX) maxX = px + wPad;
+        if (py + hPad > maxY) maxY = py + hPad;
+        if (pz + wPad > maxZ) maxZ = pz + wPad;
+      }
+
+      // Clonar únicamente el wrapper de BufferGeometry para asignar aVariant por chunk sin duplicar buffers
+      const chunkGeom = new THREE.BufferGeometry();
+      chunkGeom.index = geom.index;
+      chunkGeom.attributes = { ...geom.attributes };
+      attachVariantAttribute(chunkGeom, chunkVariants);
+      const localCenter = new THREE.Vector3((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
+      const localRadius = Math.max(
+        1.2,
+        Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) * 0.5 + 0.5
+      );
+      chunkGeom.boundingBox = new THREE.Box3(
+        new THREE.Vector3(minX, minY, minZ),
+        new THREE.Vector3(maxX, maxY, maxZ)
+      );
+      chunkGeom.boundingSphere = new THREE.Sphere(localCenter.clone(), localRadius);
+      disposableGeometries.push(chunkGeom);
+
+      const inst = new THREE.InstancedMesh(chunkGeom, mat, cCount);
+      inst.castShadow = allowCast && cfg.kind === 'bush';
+      inst.receiveShadow = allowRecv;
+      inst.frustumCulled = true;
+      inst.count = cCount;
+      inst.boundingBox = chunkGeom.boundingBox.clone();
+      inst.boundingSphere = chunkGeom.boundingSphere.clone();
+
+      for (let k = 0; k < cCount; k++) {
+        const srcIdx = indices[k];
+        inst.instanceMatrix.array.set(matrices.subarray(srcIdx * 16, srcIdx * 16 + 16), k * 16);
         if (autoTex && cfg.kind === 'bush') {
           tmpCol.setRGB(
-            0.78 + colors[i * 3] * 0.35,
-            0.78 + colors[i * 3 + 1] * 0.35,
-            0.78 + colors[i * 3 + 2] * 0.35
+            0.78 + colors[srcIdx * 3] * 0.35,
+            0.78 + colors[srcIdx * 3 + 1] * 0.35,
+            0.78 + colors[srcIdx * 3 + 2] * 0.35
           );
         } else if (autoTex) {
           tmpCol.setRGB(
-            0.75 + colors[i * 3] * 0.4,
-            0.75 + colors[i * 3 + 1] * 0.4,
-            0.75 + colors[i * 3 + 2] * 0.4
+            0.75 + colors[srcIdx * 3] * 0.4,
+            0.75 + colors[srcIdx * 3 + 1] * 0.4,
+            0.75 + colors[srcIdx * 3 + 2] * 0.4
           );
         } else {
-          tmpCol.setRGB(colors[i * 3], colors[i * 3 + 1], colors[i * 3 + 2]);
+          tmpCol.setRGB(colors[srcIdx * 3], colors[srcIdx * 3 + 1], colors[srcIdx * 3 + 2]);
         }
-        inst.setColorAt(i, tmpCol);
+        inst.setColorAt(k, tmpCol);
       }
       inst.instanceMatrix.needsUpdate = true;
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      group.add(inst);
+      chunkBatches.push({ inst, localCenter, localRadius, instanceCount: cCount });
     }
-    group.add(inst);
+
+    totalChunks = chunkBatches.length;
+    visibleChunks = chunkBatches.length;
+    const farDist = Math.max(14, cfg.lodFar);
+
+    updateCullFn = (
+      camPos?: { x: number; y: number; z: number } | null,
+      camera?: THREE.Camera | null
+    ) => {
+      if (chunkBatches.length === 0) {
+        visibleInstances = 0;
+        visibleChunks = 0;
+        return;
+      }
+      group.updateMatrixWorld(true);
+      group.matrixWorld.decompose(_vegVec, new THREE.Quaternion(), _vegScaleVec);
+      const groupScaleMax = Math.max(0.2, Math.abs(_vegScaleVec.x), Math.abs(_vegScaleVec.y), Math.abs(_vegScaleVec.z));
+
+      let hasFrustum = false;
+      if (camera) {
+        camera.updateMatrixWorld();
+        _vegProjScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        _vegFrustum.setFromProjectionMatrix(_vegProjScreen);
+        hasFrustum = true;
+      }
+      const hasCamPos = Boolean(camPos && Number.isFinite(camPos.x) && Number.isFinite(camPos.z));
+      const camX = camPos?.x ?? 0;
+      const camY = camPos?.y ?? 0;
+      const camZ = camPos?.z ?? 0;
+
+      let visInstCount = 0;
+      let visChunkCount = 0;
+      for (let ci = 0; ci < chunkBatches.length; ci++) {
+        const ch = chunkBatches[ci];
+        _vegVec.copy(ch.localCenter).applyMatrix4(group.matrixWorld);
+        const worldR = ch.localRadius * groupScaleMax;
+        let show = true;
+        if (hasCamPos) {
+          const dist = Math.hypot(_vegVec.x - camX, _vegVec.y - camY, _vegVec.z - camZ);
+          if (dist > farDist + worldR) show = false;
+        }
+        if (show && hasFrustum) {
+          _vegSphere.center.copy(_vegVec);
+          _vegSphere.radius = worldR;
+          if (!_vegFrustum.intersectsSphere(_vegSphere)) show = false;
+        }
+        ch.inst.visible = show;
+        if (show) {
+          visInstCount += ch.instanceCount;
+          visChunkCount++;
+        }
+      }
+      visibleInstances = visInstCount;
+      visibleChunks = visChunkCount;
+    };
   }
 
   return {
@@ -461,7 +657,13 @@ export function createUnifiedVegetationField(
     disposableMaterials,
     resolvedConfig: cfg,
     trampleTracker,
-    update(elapsedTime, dt, cameraPos, playerPos) {
+    getCullingStats: () => ({
+      totalInstances: count,
+      visibleInstances,
+      totalChunks,
+      visibleChunks,
+    }),
+    update(elapsedTime, dt, cameraPos, playerPos, camera) {
       if (playerPos && cfg.trampleRecoverySec > 0) {
         trampleTracker.recordActorPosition(playerPos.x, playerPos.z, cfg.interactionRadius * 0.72, 1.0);
         trampleTracker.step(dt, cfg.trampleRecoverySec);
@@ -473,8 +675,8 @@ export function createUnifiedVegetationField(
         }
         trampleTracker.writeToVector4Array(u.uTramplePoints.value);
       }
-      if (updateLodFn) {
-        updateLodFn(cameraPos);
+      if (updateCullFn) {
+        updateCullFn(cameraPos, camera);
       }
     },
   };

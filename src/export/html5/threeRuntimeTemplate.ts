@@ -530,33 +530,101 @@ ${buildHtml5RulesRuntimeScript()}
     _procWaterTexCache.normal = tex;
     return tex;
   }
-  function getProcFootprintTex3D() {
-    if (_procWaterTexCache.footprint) return _procWaterTexCache.footprint;
+  function getProcBootTex3D(side) {
+    var key = 'boot_' + (side || 'center');
+    if (_procWaterTexCache[key]) return _procWaterTexCache[key];
     var c = document.createElement('canvas'); c.width = 128; c.height = 128;
     var ctx = c.getContext('2d');
     if (ctx) {
-      ctx.fillStyle = 'rgba(255,255,255,0.92)';
-      ctx.beginPath(); ctx.ellipse(64, 42, 22, 30, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.ellipse(64, 92, 16, 17, 0, 0, Math.PI * 2); ctx.fill();
+      if (side === 'R') { ctx.translate(128, 0); ctx.scale(-1, 1); }
+      ctx.fillStyle = 'rgba(255,255,255,0.94)';
+      ctx.beginPath();
+      if (side === 'center') ctx.ellipse(64, 42, 22, 30, 0, 0, Math.PI * 2);
+      else ctx.ellipse(61, 42, 21, 30, -0.08, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath(); ctx.ellipse(side === 'center' ? 64 : 66, 92, 16, 17, 0, 0, Math.PI * 2); ctx.fill();
       ctx.globalCompositeOperation = 'destination-out';
       ctx.fillStyle = 'rgba(0,0,0,0.45)';
-      for (var y = 26; y <= 58; y += 10) ctx.fillRect(42, y, 44, 3);
-      ctx.fillRect(46, 90, 36, 3);
+      for (var y = 26; y <= 58; y += 10) ctx.fillRect(38, y, 48, 3);
+      ctx.fillRect(46, 90, 38, 3);
       ctx.globalCompositeOperation = 'source-over';
     }
     var tex = new THREE.CanvasTexture(c);
     if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
     tex.needsUpdate = true;
-    _procWaterTexCache.footprint = tex;
+    _procWaterTexCache[key] = tex;
     return tex;
   }
+  function getProcPawTex3D() {
+    if (_procWaterTexCache.paw) return _procWaterTexCache.paw;
+    var c = document.createElement('canvas'); c.width = 128; c.height = 128;
+    var ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = 'rgba(255,255,255,0.94)';
+      ctx.beginPath(); ctx.ellipse(64, 78, 22, 18, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(52, 84, 11, 0, Math.PI * 2); ctx.arc(76, 84, 11, 0, Math.PI * 2); ctx.fill();
+      var toes = [[34, 48, -0.28], [53, 30, -0.08], [75, 30, 0.08], [94, 48, 0.28]];
+      for (var ti = 0; ti < toes.length; ti++) {
+        ctx.beginPath(); ctx.ellipse(toes[ti][0], toes[ti][1], 9, 13, toes[ti][2], 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    var tex = new THREE.CanvasTexture(c);
+    if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    _procWaterTexCache.paw = tex;
+    return tex;
+  }
+  function getProcTireTex3D() {
+    if (_procWaterTexCache.tire) return _procWaterTexCache.tire;
+    var c = document.createElement('canvas'); c.width = 128; c.height = 128;
+    var ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      for (var y = 10; y < 118; y += 22) {
+        ctx.beginPath(); ctx.moveTo(26, y + 6); ctx.lineTo(58, y); ctx.lineTo(58, y + 12); ctx.lineTo(26, y + 18); ctx.closePath(); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(102, y + 6); ctx.lineTo(70, y); ctx.lineTo(70, y + 12); ctx.lineTo(102, y + 18); ctx.closePath(); ctx.fill();
+      }
+    }
+    var tex = new THREE.CanvasTexture(c);
+    if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    _procWaterTexCache.tire = tex;
+    return tex;
+  }
+  function getProcStepDustTex3D() {
+    if (_procWaterTexCache.dust) return _procWaterTexCache.dust;
+    var c = document.createElement('canvas'); c.width = 64; c.height = 64;
+    var ctx = c.getContext('2d');
+    if (ctx) {
+      var gr = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+      gr.addColorStop(0, 'rgba(255,255,255,0.95)');
+      gr.addColorStop(0.45, 'rgba(255,255,255,0.55)');
+      gr.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = gr;
+      ctx.fillRect(0, 0, 64, 64);
+    }
+    var tex = new THREE.CanvasTexture(c);
+    if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    _procWaterTexCache.dust = tex;
+    return tex;
+  }
+  function resolveFpAssetId3D(cfg, slotKey) {
+    if (slotKey === 'L') return cfg.leftTextureAssetId || cfg.textureAssetId || null;
+    if (slotKey === 'R') return cfg.rightTextureAssetId || cfg.textureAssetId || null;
+    if (slotKey === 'FL') return cfg.leftTextureAssetId || cfg.textureAssetId || null;
+    if (slotKey === 'FR') return cfg.rightTextureAssetId || cfg.textureAssetId || null;
+    if (slotKey === 'RL') return cfg.rearLeftTextureAssetId || cfg.leftTextureAssetId || cfg.textureAssetId || null;
+    if (slotKey === 'RR') return cfg.rearRightTextureAssetId || cfg.rightTextureAssetId || cfg.textureAssetId || null;
+    return cfg.textureAssetId || null;
+  }
   function createFootprintTrailState3D(maxDecals) {
-    var safeMax = Math.max(4, Math.min(200, Math.round(maxDecals || 48)));
+    var safeMax = Math.max(4, Math.min(240, Math.round(maxDecals || 48)));
     var decals = [];
     for (var i = 0; i < safeMax; i++) {
-      decals.push({ active: false, x: 0, y: 0, z: 0, yawRad: 0, normalX: 0, normalY: 1, normalZ: 0, side: 1, age: 0, maxAge: 6, size: 0.42, opacity: 0, color: '#334155' });
+      decals.push({ active: false, x: 0, y: 0, z: 0, yawRad: 0, normalX: 0, normalY: 1, normalZ: 0, side: 1, slotKey: 'L', lengthScale: 1.35, age: 0, maxAge: 6, size: 0.42, opacity: 0, color: '#334155' });
     }
-    return { decals: decals, lastX: 0, lastZ: 0, initialized: false, distAcc: 0, nextSide: -1 };
+    return { decals: decals, lastX: 0, lastZ: 0, initialized: false, distAcc: 0, nextSide: -1, gaitIndex: 0 };
   }
   function sampleGroundNormal3D(objs, wx, wz) {
     var eps = 0.3;
@@ -601,6 +669,18 @@ ${buildHtml5RulesRuntimeScript()}
     }
     return 'other';
   }
+  var QUADRUPED_GAIT_3D = [
+    { slotKey: 'FL', sideSign: -1, fwdSign: 1 },
+    { slotKey: 'RR', sideSign: 1, fwdSign: -1 },
+    { slotKey: 'FR', sideSign: 1, fwdSign: 1 },
+    { slotKey: 'RL', sideSign: -1, fwdSign: -1 }
+  ];
+  function allocDecalIdx3D(decals) {
+    for (var i = 0; i < decals.length; i++) { if (!decals[i].active) return i; }
+    var oldI = 0;
+    for (var j = 1; j < decals.length; j++) { if (decals[j].age > decals[oldI].age) oldI = j; }
+    return oldI;
+  }
   function stepFootprintTrail3D(state, input, cfg, dt) {
     var safeDt = Math.max(0, Math.min(0.1, dt));
     for (var i = 0; i < state.decals.length; i++) {
@@ -611,7 +691,7 @@ ${buildHtml5RulesRuntimeScript()}
       var life = Math.max(0, 1 - d.age / Math.max(0.1, d.maxAge));
       d.opacity = Math.min(0.88, life * life * 0.9);
     }
-    var noSpawn = { spawned: false, spawnX: input.x, spawnY: input.groundY, spawnZ: input.z, side: state.nextSide };
+    var noSpawn = { spawned: false, spawnX: input.x, spawnY: input.groundY, spawnZ: input.z, side: state.nextSide, slotKey: state.nextSide === -1 ? 'L' : 'R', spawnedDecals: [] };
     if (!cfg || !cfg.enabled) return noSpawn;
     if (!state.initialized) { state.initialized = true; state.lastX = input.x; state.lastZ = input.z; return noSpawn; }
     var dx = input.x - state.lastX, dz = input.z - state.lastZ, moved = Math.hypot(dx, dz);
@@ -619,24 +699,64 @@ ${buildHtml5RulesRuntimeScript()}
     var filter = cfg.surfaceFilter || 'all';
     var okSurf = filter === 'all' || (filter === 'snow' && input.surfaceKind === 'snow') || (filter === 'sand_dirt' && input.surfaceKind === 'sand_dirt');
     if (!input.isGrounded || !okSurf || moved < 0.002) return noSpawn;
+    var mode = cfg.mode || 'biped';
+    var baseStride = Math.max(0.2, cfg.strideDistance || (mode === 'vehicle' ? 0.52 : 0.9));
+    var stepDist = mode === 'quadruped' ? Math.max(0.16, baseStride * 0.55) : baseStride;
     state.distAcc += moved;
-    var stride = Math.max(0.22, cfg.strideDistance || 0.9);
-    if (state.distAcc < stride) return noSpawn;
-    state.distAcc -= stride;
-    var slot = state.decals.find(function (x) { return !x.active; });
-    if (!slot) slot = state.decals.reduce(function (oldD, curD) { return curD.age > oldD.age ? curD : oldD; }, state.decals[0]);
-    if (!slot) return noSpawn;
+    if (state.distAcc < stepDist) return noSpawn;
+    state.distAcc -= stepDist;
     var mLen = Math.hypot(input.vx, input.vz);
-    var headRad = mLen > 0.05 ? Math.atan2(input.vx, input.vz) : ((dx * dx + dz * dz > 1e-6) ? Math.atan2(dx, dz) : ((input.yawDeg || 0) * Math.PI) / 180);
-    var side = state.nextSide;
-    state.nextSide = side === -1 ? 1 : -1;
-    var sz = Math.max(0.14, cfg.size || 0.42), lat = side * sz * 0.42;
-    var px = input.x + Math.cos(headRad) * lat, pz = input.z - Math.sin(headRad) * lat, py = input.groundY + 0.025;
-    slot.active = true; slot.x = px; slot.y = py; slot.z = pz; slot.yawRad = headRad;
-    slot.normalX = input.normal[0]; slot.normalY = input.normal[1]; slot.normalZ = input.normal[2];
-    slot.side = side; slot.age = 0; slot.maxAge = Math.max(0.5, cfg.lifetimeSec || 6);
-    slot.size = sz; slot.opacity = 0.85; slot.color = cfg.color || '#334155';
-    return { spawned: true, spawnX: px, spawnY: py, spawnZ: pz, side: side };
+    var actorYaw = ((input.yawDeg || 0) * Math.PI) / 180;
+    var moveRad = mLen > 0.05 ? Math.atan2(input.vx, input.vz) : ((dx * dx + dz * dz > 1e-6) ? Math.atan2(dx, dz) : actorYaw);
+    var headRad = cfg.alignToMovement === false ? actorYaw : moveRad;
+    var decalYaw = headRad + ((cfg.yawOffsetDeg || 0) * Math.PI) / 180;
+    var sz = Math.max(0.14, cfg.size || 0.42);
+    var stanceW = Math.max(0.05, cfg.stanceWidth !== undefined ? cfg.stanceWidth : (mode === 'vehicle' ? 1.55 : mode === 'quadruped' ? 0.56 : sz * 0.85));
+    var wheelB = Math.max(0.2, cfg.wheelBase !== undefined ? cfg.wheelBase : (mode === 'vehicle' ? 2.3 : 1.25));
+    var halfW = stanceW * 0.5, halfB = wheelB * 0.5;
+    var fwdX = Math.sin(headRad), fwdZ = Math.cos(headRad), rightX = Math.cos(headRad), rightZ = -Math.sin(headRad);
+    var spawnedDecals = [];
+    function writeSlot(slotKey, sideSign, latDist, fwdDist, lenScale) {
+      var idx = allocDecalIdx3D(state.decals);
+      var slot = state.decals[idx];
+      if (!slot) return;
+      var px = input.x + rightX * latDist + fwdX * fwdDist;
+      var pz = input.z + rightZ * latDist + fwdZ * fwdDist;
+      var py = input.groundY + 0.025;
+      slot.active = true; slot.x = px; slot.y = py; slot.z = pz; slot.yawRad = decalYaw;
+      slot.normalX = input.normal[0]; slot.normalY = input.normal[1]; slot.normalZ = input.normal[2];
+      slot.side = sideSign; slot.slotKey = slotKey; slot.lengthScale = lenScale;
+      slot.age = 0; slot.maxAge = Math.max(0.5, cfg.lifetimeSec || 6);
+      slot.size = sz; slot.opacity = 0.88; slot.color = cfg.color || '#334155';
+      spawnedDecals.push({ slotIndex: idx, slotKey: slotKey, x: px, y: py, z: pz });
+    }
+    var pSide = state.nextSide, pSlot = 'L';
+    if (mode === 'vehicle') {
+      if (stanceW <= 0.16) {
+        writeSlot('FL', 1, 0, halfB, 1.48); writeSlot('RL', 1, 0, -halfB, 1.48);
+      } else {
+        writeSlot('FL', -1, -halfW, halfB, 1.48); writeSlot('FR', 1, halfW, halfB, 1.48);
+        writeSlot('RL', -1, -halfW, -halfB, 1.48); writeSlot('RR', 1, halfW, -halfB, 1.48);
+      }
+      pSlot = 'RL'; pSide = 1;
+    } else if (mode === 'quadruped') {
+      var g = QUADRUPED_GAIT_3D[state.gaitIndex % QUADRUPED_GAIT_3D.length];
+      state.gaitIndex = (state.gaitIndex + 1) % QUADRUPED_GAIT_3D.length;
+      writeSlot(g.slotKey, g.sideSign, g.sideSign * halfW, g.fwdSign * halfB, 1.18);
+      pSlot = g.slotKey; pSide = g.sideSign;
+    } else {
+      var side = state.nextSide;
+      state.nextSide = side === -1 ? 1 : -1;
+      var sk = side === -1 ? 'L' : 'R';
+      writeSlot(sk, side, side * halfW, 0, 1.35);
+      pSlot = sk; pSide = side;
+    }
+    var first = spawnedDecals[0];
+    return {
+      spawned: spawnedDecals.length > 0,
+      spawnX: first ? first.x : input.x, spawnY: first ? first.y : input.groundY, spawnZ: first ? first.z : input.z,
+      side: pSide, slotKey: pSlot, spawnedDecals: spawnedDecals
+    };
   }
 
   function createWaterSurfaceMesh(cfg, obstaclePositions, texOpts) {
@@ -1000,109 +1120,169 @@ ${buildHtml5VegetationRuntimeScript()}
     };
   }
 
-  // ---- Verlet Soft-Body (Rope/Chain/Bridge/Cloth/Gel/Sand) & Vehículo 4 Ruedas ----
-  function createSoftBodySimulation(cfg, ox, oy, oz) {
-    var segs = Math.max(3, Math.min(28, Math.round(cfg.segments || 8)));
-    var totalLen = Math.max(0.8, cfg.length || 6);
+  // ---- Verlet Soft-Body (Tela / Soga / Cadena sobre malla real) ----
+  function normalizeSoftBodyKind3D(kind) {
+    if (kind === 'cloth' || kind === 'gel') return 'cloth';
+    if (kind === 'chain') return 'chain';
+    return 'rope';
+  }
+  function resolveSoftBodyAxes3D(kind, deformAxis, bounds) {
+    var sx = bounds ? Math.max(0.01, bounds.maxX - bounds.minX) : 4;
+    var sy = bounds ? Math.max(0.01, bounds.maxY - bounds.minY) : 3;
+    var sz = bounds ? Math.max(0.01, bounds.maxZ - bounds.minZ) : 0.05;
+    var dims = [{ axis: 'x', size: sx }, { axis: 'y', size: sy }, { axis: 'z', size: sz }];
+    dims.sort(function (a, b) { return b.size - a.size; });
+    var primary = (deformAxis === 'x' || deformAxis === 'y' || deformAxis === 'z') ? deformAxis : dims[0].axis;
+    var clothU = dims[0].axis, clothV = dims[1].axis, clothN = dims[2].axis;
+    if (kind === 'cloth') {
+      if (deformAxis === 'x') { clothU = 'x'; clothV = sy >= sz ? 'y' : 'z'; }
+      else if (deformAxis === 'y') { clothU = sx >= sz ? 'x' : 'z'; clothV = 'y'; }
+      else if (deformAxis === 'z') { clothU = sx >= sy ? 'x' : 'y'; clothV = 'z'; }
+      clothN = (['x', 'y', 'z'].find(function (a) { return a !== clothU && a !== clothV; })) || 'z';
+    }
+    return { primaryAxis: primary, clothU: clothU, clothV: clothV, clothN: clothN };
+  }
+  function createSoftBodySimulation(cfg, ox, oy, oz, localBounds) {
+    var normKind = normalizeSoftBodyKind3D(cfg.kind);
+    var subDivs = Math.max(3, Math.min(24, Math.round(cfg.subdivisions !== undefined ? cfg.subdivisions : (cfg.segments || 10))));
+    var totalLen = Math.max(0.6, cfg.length || 4);
     var damping = Math.max(0.85, Math.min(0.999, cfg.damping || 0.97));
     var gravity = cfg.gravity !== undefined ? cfg.gravity : -18;
     var stiffness = Math.max(0.1, Math.min(1, cfg.stiffness || 0.9));
-    var cols = Math.max(4, Math.min(24, Math.round(cfg.cols !== undefined ? cfg.cols : Math.max(6, segs))));
-    var rows = Math.max(3, Math.min(20, Math.round(cfg.rows !== undefined ? cfg.rows : Math.max(5, Math.round(segs * 0.8)))));
+    var cols = Math.max(4, Math.min(24, Math.round(cfg.subdivisions !== undefined ? subDivs : (cfg.cols !== undefined ? cfg.cols : subDivs))));
+    var rows = Math.max(3, Math.min(24, Math.round(cfg.subdivisions !== undefined ? Math.max(4, Math.round(subDivs * 0.85)) : (cfg.rows !== undefined ? cfg.rows : Math.max(5, Math.round(subDivs * 0.8))))));
     var windStrength = Number(cfg.windStrength !== undefined ? cfg.windStrength : 8);
     var windDirDeg = Number(cfg.windDirDeg !== undefined ? cfg.windDirDeg : 25);
     var useDynamicSkeleton = Boolean(cfg.useDynamicSkeleton);
+    var axes = resolveSoftBodyAxes3D(normKind, cfg.deformAxis || 'auto', localBounds);
+    var anchorPreset = cfg.anchorPreset || (normKind === 'cloth'
+      ? (cfg.anchorEnd && !cfg.anchorStart ? 'left_edge' : cfg.anchorStart && cfg.anchorEnd ? 'four_corners' : 'top_edge')
+      : (cfg.anchorStart && cfg.anchorEnd ? 'both' : cfg.anchorEnd ? 'end' : 'start'));
+    var customAnchors = Array.isArray(cfg.customAnchors) ? cfg.customAnchors : [];
     var nodes = [], constraints = [], clothIndices = [], restOffsets = [];
-    if (cfg.kind === 'cloth') {
-      var cWidth = totalLen;
-      var cHeight = Math.max(0.8, cWidth * ((rows - 1) / Math.max(1, cols - 1)) * 0.88);
-      var stepX = cWidth / Math.max(1, cols - 1);
-      var stepY = cHeight / Math.max(1, rows - 1);
-      var pinTop = cfg.anchorStart !== false;
-      var pinEnd = Boolean(cfg.anchorEnd);
+    if (normKind === 'cloth') {
+      var minU = localBounds ? (axes.clothU === 'x' ? localBounds.minX : axes.clothU === 'y' ? localBounds.minY : localBounds.minZ) : -totalLen * 0.5;
+      var maxU = localBounds ? (axes.clothU === 'x' ? localBounds.maxX : axes.clothU === 'y' ? localBounds.maxY : localBounds.maxZ) : totalLen * 0.5;
+      var cHeightFallback = Math.max(0.8, totalLen * ((rows - 1) / Math.max(1, cols - 1)) * 0.88);
+      var minV = localBounds ? (axes.clothV === 'x' ? localBounds.minX : axes.clothV === 'y' ? localBounds.minY : localBounds.minZ) : -cHeightFallback;
+      var maxV = localBounds ? (axes.clothV === 'x' ? localBounds.maxX : axes.clothV === 'y' ? localBounds.maxY : localBounds.maxZ) : 0;
+      var midN = localBounds ? 0.5 * ((axes.clothN === 'x' ? localBounds.minX + localBounds.maxX : axes.clothN === 'y' ? localBounds.minY + localBounds.maxY : localBounds.minZ + localBounds.maxZ)) : 0;
       for (var cr = 0; cr < rows; cr++) {
+        var vf = rows > 1 ? cr / (rows - 1) : 0;
+        var valV = maxV - vf * (maxV - minV);
         for (var cc = 0; cc < cols; cc++) {
-          var cdx = -cWidth * 0.5 + cc * stepX, cdy = -cr * stepY, cdz = 0;
-          var cwx = ox + cdx, cwy = oy + cdy, cwz = oz + cdz;
+          var uf = cols > 1 ? cc / (cols - 1) : 0;
+          var valU = minU + uf * (maxU - minU);
+          var cdx = axes.clothU === 'x' ? valU : axes.clothV === 'x' ? valV : midN;
+          var cdy = axes.clothU === 'y' ? valU : axes.clothV === 'y' ? valV : midN;
+          var cdz = axes.clothU === 'z' ? valU : axes.clothV === 'z' ? valV : midN;
           var cpin = false;
-          if (pinTop && !pinEnd) cpin = cr === 0;
-          else if (!pinTop && pinEnd) cpin = cc === 0;
-          else if (pinTop && pinEnd) cpin = (cr === 0 || cr === rows - 1) && (cc === 0 || cc === cols - 1);
+          if (anchorPreset === 'top_edge') cpin = cr === 0;
+          else if (anchorPreset === 'left_edge') cpin = cc === 0;
+          else if (anchorPreset === 'top_corners') cpin = cr === 0 && (cc === 0 || cc === cols - 1);
+          else if (anchorPreset === 'four_corners') cpin = (cr === 0 || cr === rows - 1) && (cc === 0 || cc === cols - 1);
+          else if (anchorPreset === 'center') cpin = Math.abs(uf - 0.5) <= 0.12 && Math.abs(vf - 0.5) <= 0.14;
+          else if (anchorPreset === 'both') cpin = cc === 0 || cc === cols - 1;
+          else if (anchorPreset === 'end') cpin = cc === cols - 1;
+          else if (anchorPreset === 'custom' && customAnchors.length > 0) {
+            for (var ai = 0; ai < customAnchors.length; ai++) {
+              if (Math.hypot(uf - customAnchors[ai].u, vf - customAnchors[ai].v) <= 0.14) { cpin = true; break; }
+            }
+          } else { cpin = cr === 0; }
+          var cwx = ox + cdx, cwy = oy + cdy, cwz = oz + cdz;
           nodes.push({ x: cwx, y: cwy, z: cwz, oldX: cwx, oldY: cwy, oldZ: cwz, pinned: cpin });
           restOffsets.push({ dx: cdx, dy: cdy, dz: cdz });
         }
       }
-      function addSpring(a, b, stiff) {
+      function addSp3(a, b, stiff) {
         var na = nodes[a], nb = nodes[b];
-        var d = Math.hypot(nb.x - na.x, nb.y - na.y, nb.z - na.z);
-        constraints.push({ a: a, b: b, restLen: Math.max(0.01, d), stiffness: stiff });
+        constraints.push({ a: a, b: b, restLen: Math.max(0.01, Math.hypot(nb.x - na.x, nb.y - na.y, nb.z - na.z)), stiffness: stiff });
       }
       for (var r2 = 0; r2 < rows; r2++) {
         for (var c2 = 0; c2 < cols; c2++) {
-          var idx0 = r2 * cols + c2;
-          if (c2 + 1 < cols) addSpring(idx0, r2 * cols + c2 + 1, stiffness);
-          if (r2 + 1 < rows) addSpring(idx0, (r2 + 1) * cols + c2, stiffness);
+          var i0 = r2 * cols + c2;
+          if (c2 + 1 < cols) addSp3(i0, r2 * cols + c2 + 1, stiffness);
+          if (r2 + 1 < rows) addSp3(i0, (r2 + 1) * cols + c2, stiffness);
           if (r2 + 1 < rows && c2 + 1 < cols) {
-            var idxR = r2 * cols + c2 + 1, idxD = (r2 + 1) * cols + c2, idxDR = (r2 + 1) * cols + c2 + 1;
-            addSpring(idx0, idxDR, Math.max(0.2, stiffness * 0.85));
-            addSpring(idxR, idxD, Math.max(0.2, stiffness * 0.85));
-            clothIndices.push(idx0, idxD, idxR, idxR, idxD, idxDR);
+            var iR = r2 * cols + c2 + 1, iD = (r2 + 1) * cols + c2, iDR = (r2 + 1) * cols + c2 + 1;
+            addSp3(i0, iDR, Math.max(0.2, stiffness * 0.85));
+            addSp3(iR, iD, Math.max(0.2, stiffness * 0.85));
+            clothIndices.push(i0, iD, iR, iR, iD, iDR);
           }
-          if (c2 + 2 < cols) addSpring(idx0, r2 * cols + c2 + 2, Math.max(0.12, stiffness * 0.45));
-          if (r2 + 2 < rows) addSpring(idx0, (r2 + 2) * cols + c2, Math.max(0.12, stiffness * 0.45));
+          if (c2 + 2 < cols) addSp3(i0, r2 * cols + c2 + 2, Math.max(0.15, stiffness * 0.45));
+          if (r2 + 2 < rows) addSp3(i0, (r2 + 2) * cols + c2, Math.max(0.15, stiffness * 0.45));
         }
-      }
-    } else if (cfg.kind === 'gel') {
-      var half = Math.max(0.35, totalLen * 0.25);
-      var coords = [[-half,-half,-half],[half,-half,-half],[-half,half,-half],[half,half,-half],[-half,-half,half],[half,-half,half],[-half,half,half],[half,half,half]];
-      for (var i = 0; i < coords.length; i++) {
-        var wx = ox + coords[i][0], wy = oy + coords[i][1], wz = oz + coords[i][2];
-        nodes.push({ x: wx, y: wy, z: wz, oldX: wx, oldY: wy, oldZ: wz, pinned: false });
-        restOffsets.push({ dx: coords[i][0], dy: coords[i][1], dz: coords[i][2] });
-      }
-      for (var i2 = 0; i2 < nodes.length; i2++) {
-        for (var j2 = i2 + 1; j2 < nodes.length; j2++) {
-          constraints.push({ a: i2, b: j2, restLen: Math.hypot(nodes[j2].x - nodes[i2].x, nodes[j2].y - nodes[i2].y, nodes[j2].z - nodes[i2].z), stiffness: stiffness });
-        }
-      }
-    } else if (cfg.kind === 'sand') {
-      var count = Math.max(8, Math.min(48, Math.round(cfg.particleCount || 20)));
-      for (var s = 0; s < count; s++) {
-        var sdx = ((s % 5) - 2) * 0.26, sdy = Math.floor(s / 5) * 0.28, sdz = (((s * 7) % 5) - 2) * 0.26;
-        nodes.push({ x: ox + sdx, y: oy + sdy, z: oz + sdz, oldX: ox + sdx, oldY: oy + sdy, oldZ: oz + sdz, pinned: false });
-        restOffsets.push({ dx: sdx, dy: sdy, dz: sdz });
       }
     } else {
-      var step = totalLen / segs, isH = cfg.kind === 'bridge';
+      var pAx = axes.primaryAxis;
+      var pMin = localBounds ? (pAx === 'x' ? localBounds.minX : pAx === 'y' ? localBounds.minY : localBounds.minZ) : (pAx === 'y' ? -totalLen : 0);
+      var pMax = localBounds ? (pAx === 'x' ? localBounds.maxX : pAx === 'y' ? localBounds.maxY : localBounds.maxZ) : 0;
+      var midX = localBounds ? (localBounds.minX + localBounds.maxX) * 0.5 : 0;
+      var midY = localBounds ? (localBounds.minY + localBounds.maxY) * 0.5 : 0;
+      var midZ = localBounds ? (localBounds.minZ + localBounds.maxZ) * 0.5 : 0;
+      var segs = Math.max(4, subDivs);
       for (var k = 0; k <= segs; k++) {
-        var kdx = isH ? -totalLen * 0.5 + k * step : 0, kdy = isH ? 0 : -k * step;
-        var kx = ox + kdx, ky = oy + kdy;
-        var pin = (k === 0 && cfg.anchorStart !== false) || (k === segs && Boolean(cfg.anchorEnd || cfg.kind === 'bridge'));
-        nodes.push({ x: kx, y: ky, z: oz, oldX: kx, oldY: ky, oldZ: oz, pinned: pin });
-        restOffsets.push({ dx: kdx, dy: kdy, dz: 0 });
+        var tf = segs > 0 ? k / segs : 0;
+        var pVal = pAx === 'y' ? (pMax - tf * (pMax - pMin)) : (pMin + tf * (pMax - pMin));
+        var kdx = pAx === 'x' ? pVal : midX, kdy = pAx === 'y' ? pVal : midY, kdz = pAx === 'z' ? pVal : midZ;
+        var pin = false;
+        if (anchorPreset === 'both') pin = k === 0 || k === segs;
+        else if (anchorPreset === 'end') pin = k === segs;
+        else if (anchorPreset === 'center') pin = k === Math.floor(segs * 0.5);
+        else if (anchorPreset === 'custom' && customAnchors.length > 0) {
+          for (var ak = 0; ak < customAnchors.length; ak++) {
+            if (Math.abs(tf - customAnchors[ak].u) <= 0.12) { pin = true; break; }
+          }
+        } else { pin = k === 0; }
+        var kx = ox + kdx, ky = oy + kdy, kz = oz + kdz;
+        nodes.push({ x: kx, y: ky, z: kz, oldX: kx, oldY: ky, oldZ: kz, pinned: pin });
+        restOffsets.push({ dx: kdx, dy: kdy, dz: kdz });
       }
-      for (var c = 0; c < segs; c++) constraints.push({ a: c, b: c + 1, restLen: step, stiffness: stiffness });
+      for (var c3 = 0; c3 < segs; c3++) {
+        var na3 = nodes[c3], nb3 = nodes[c3 + 1];
+        constraints.push({ a: c3, b: c3 + 1, restLen: Math.max(0.02, Math.hypot(nb3.x - na3.x, nb3.y - na3.y, nb3.z - na3.z)), stiffness: stiffness });
+        if (normKind === 'rope' && c3 + 2 <= segs) {
+          var nc3 = nodes[c3 + 2];
+          constraints.push({ a: c3, b: c3 + 2, restLen: Math.max(0.03, Math.hypot(nc3.x - na3.x, nc3.y - na3.y, nc3.z - na3.z)), stiffness: Math.max(0.15, stiffness * 0.35) });
+        }
+      }
     }
     return {
-      kind: cfg.kind, nodes: nodes, constraints: constraints,
-      radius: Math.max(0.06, cfg.radius || (cfg.kind === 'sand' ? 0.14 : cfg.kind === 'cloth' ? 0.08 : 0.18)),
-      damping: damping, gravity: gravity,
-      color: cfg.color || (cfg.kind === 'sand' ? '#eab308' : cfg.kind === 'gel' ? '#4ade80' : cfg.kind === 'cloth' ? '#e11d48' : '#d97706'),
+      kind: normKind, nodes: nodes, constraints: constraints,
+      radius: Math.max(0.05, cfg.radius || (normKind === 'cloth' ? 0.08 : 0.16)),
+      damping: damping, gravity: normKind === 'chain' ? gravity * 1.25 : gravity,
+      color: cfg.color || (normKind === 'cloth' ? '#e11d48' : '#d97706'),
       cols: cols, rows: rows, windStrength: windStrength, windDirDeg: windDirDeg,
       useDynamicSkeleton: useDynamicSkeleton, time: 0,
-      originX: ox, originY: oy, originZ: oz, clothIndices: clothIndices, restOffsets: restOffsets
+      originX: ox, originY: oy, originZ: oz, originYawDeg: 0,
+      clothIndices: clothIndices, restOffsets: restOffsets,
+      deformAxis: axes.primaryAxis, clothAxisU: axes.clothU, clothAxisV: axes.clothV, clothAxisN: axes.clothN,
+      subdivisions: subDivs, anchorPreset: anchorPreset
     };
   }
 
-  function syncSoftBodyPinnedOrigin(sim, ox, oy, oz, yawDeg) {
-    if (Math.abs(ox - sim.originX) < 1e-4 && Math.abs(oy - sim.originY) < 1e-4 && Math.abs(oz - sim.originZ) < 1e-4) return;
-    sim.originX = ox; sim.originY = oy; sim.originZ = oz;
+  function syncSoftBodyPinnedOrigin(sim, ox, oy, oz, yawDeg, worldMatrixElements) {
+    if (worldMatrixElements && worldMatrixElements.length >= 16) {
+      sim.originX = ox; sim.originY = oy; sim.originZ = oz; sim.originYawDeg = yawDeg || 0;
+      var m = worldMatrixElements;
+      for (var i = 0; i < sim.nodes.length; i++) {
+        var n = sim.nodes[i], ro = sim.restOffsets[i];
+        if (!n.pinned || !ro) continue;
+        var wx = m[0] * ro.dx + m[4] * ro.dy + m[8] * ro.dz + m[12];
+        var wy = m[1] * ro.dx + m[5] * ro.dy + m[9] * ro.dz + m[13];
+        var wz = m[2] * ro.dx + m[6] * ro.dy + m[10] * ro.dz + m[14];
+        n.x = wx; n.y = wy; n.z = wz; n.oldX = wx; n.oldY = wy; n.oldZ = wz;
+      }
+      return;
+    }
+    if (Math.abs(ox - sim.originX) < 1e-4 && Math.abs(oy - sim.originY) < 1e-4 && Math.abs(oz - sim.originZ) < 1e-4 && Math.abs((yawDeg || 0) - (sim.originYawDeg || 0)) < 1e-3) return;
+    sim.originX = ox; sim.originY = oy; sim.originZ = oz; sim.originYawDeg = yawDeg || 0;
     var yr = ((yawDeg || 0) * Math.PI) / 180, cy = Math.cos(yr), sy = Math.sin(yr);
-    for (var i = 0; i < sim.nodes.length; i++) {
-      var n = sim.nodes[i], ro = sim.restOffsets[i];
-      if (!n.pinned || !ro) continue;
-      var wx = ox + ro.dx * cy + ro.dz * sy, wy = oy + ro.dy, wz = oz - ro.dx * sy + ro.dz * cy;
-      n.x = wx; n.y = wy; n.z = wz; n.oldX = wx; n.oldY = wy; n.oldZ = wz;
+    for (var j = 0; j < sim.nodes.length; j++) {
+      var nj = sim.nodes[j], roj = sim.restOffsets[j];
+      if (!nj.pinned || !roj) continue;
+      var xw = ox + roj.dx * cy + roj.dz * sy, yw = oy + roj.dy, zw = oz - roj.dx * sy + roj.dz * cy;
+      nj.x = xw; nj.y = yw; nj.z = zw; nj.oldX = xw; nj.oldY = yw; nj.oldZ = zw;
     }
   }
 
@@ -1110,7 +1290,7 @@ ${buildHtml5VegetationRuntimeScript()}
     var sdt = Math.min(0.033, Math.max(0.001, dt)), dt2 = sdt * sdt;
     sim.time = (sim.time || 0) + sdt;
     var isCloth = sim.kind === 'cloth';
-    var windStr = isCloth ? Math.max(0, sim.windStrength || 0) : 0;
+    var windStr = Math.max(0, sim.windStrength || 0);
     var windRad = ((sim.windDirDeg || 0) * Math.PI) / 180;
     var windX = Math.cos(windRad), windZ = Math.sin(windRad), perpX = -windZ, perpZ = windX;
     for (var i = 0; i < sim.nodes.length; i++) {
@@ -1136,10 +1316,15 @@ ${buildHtml5VegetationRuntimeScript()}
         axW = windX * mag + perpX * windStr * flut;
         ayW = Math.max(0, ny * windStr * 0.3) + 0.14 * mag;
         azW = windZ * mag + perpZ * windStr * flut;
+      } else if (!isCloth && windStr > 0.01) {
+        var rGust = 0.65 + 0.5 * Math.sin(sim.time * 3.1 + i * 0.65);
+        var rSway = Math.cos(sim.time * 4.7 + i * 0.85) * 0.28;
+        axW = (windX * rGust + perpX * rSway) * windStr * 0.45;
+        azW = (windZ * rGust + perpZ * rSway) * windStr * 0.45;
       }
       n.x += vx + axW * dt2; n.y += vy + (sim.gravity + ayW) * dt2; n.z += vz + azW * dt2;
     }
-    var iters = sim.kind === 'sand' ? 2 : isCloth ? 6 : 5;
+    var iters = isCloth ? 6 : sim.kind === 'chain' ? 8 : 6;
     for (var it = 0; it < iters; it++) {
       for (var ci = 0; ci < sim.constraints.length; ci++) {
         var c = sim.constraints[ci], a = sim.nodes[c.a], b = sim.nodes[c.b];
@@ -1150,25 +1335,10 @@ ${buildHtml5VegetationRuntimeScript()}
         else if (!a.pinned) { a.x += dx * diff; a.y += dy * diff; a.z += dz * diff; }
         else if (!b.pinned) { b.x -= dx * diff; b.y -= dy * diff; b.z -= dz * diff; }
       }
-      if (sim.kind === 'sand') {
-        var minSep = sim.radius * 2.05;
-        for (var si = 0; si < sim.nodes.length; si++) {
-          for (var sj = si + 1; sj < sim.nodes.length; sj++) {
-            var sa = sim.nodes[si], sb = sim.nodes[sj];
-            var sdx = sb.x - sa.x, sdy = sb.y - sa.y, sdz = sb.z - sa.z;
-            var sdist = Math.hypot(sdx, sdy, sdz) || 0.0001;
-            if (sdist < minSep) {
-              var spush = (minSep - sdist) * 0.5;
-              sa.x -= (sdx / sdist) * spush; sa.y -= (sdy / sdist) * spush; sa.z -= (sdz / sdist) * spush;
-              sb.x += (sdx / sdist) * spush; sb.y += (sdy / sdist) * spush; sb.z += (sdz / sdist) * spush;
-            }
-          }
-        }
-      }
       for (var ni = 0; ni < sim.nodes.length; ni++) {
         var nd = sim.nodes[ni];
         if (nd.pinned) continue;
-        var fy = sampleFloorY(nd.x, nd.z) + sim.radius;
+        var fy = sampleFloorY(nd.x, nd.z) + sim.radius * 0.5;
         if (nd.y < fy) { nd.y = fy; nd.oldX += (nd.x - nd.oldX) * 0.2; nd.oldZ += (nd.z - nd.oldZ) * 0.2; }
         if (actorPush) {
           var pdx = nd.x - actorPush.x, pdy = nd.y - actorPush.y, pdz = nd.z - actorPush.z;
@@ -1177,6 +1347,283 @@ ${buildHtml5VegetationRuntimeScript()}
         }
       }
     }
+  }
+
+  function sbAxisComp3D(v, ax) { return ax === 'x' ? v.px : ax === 'y' ? v.py : v.pz; }
+  function sbLerpVert3D(a, b, t) {
+    var nx = a.nx + (b.nx - a.nx) * t, ny = a.ny + (b.ny - a.ny) * t, nz = a.nz + (b.nz - a.nz) * t;
+    var nl = Math.hypot(nx, ny, nz) || 1;
+    return { px: a.px + (b.px - a.px) * t, py: a.py + (b.py - a.py) * t, pz: a.pz + (b.pz - a.pz) * t, nx: nx / nl, ny: ny / nl, nz: nz / nl, u: a.u + (b.u - a.u) * t, v: a.v + (b.v - a.v) * t };
+  }
+  function sliceTrisByPlane3D(tris, axis, val, maxTris) {
+    if (tris.length / 3 >= (maxTris || 18000)) return tris;
+    var out = [], eps = 1e-5;
+    for (var i = 0; i + 2 < tris.length; i += 3) {
+      var v0 = tris[i], v1 = tris[i + 1], v2 = tris[i + 2];
+      var d0 = sbAxisComp3D(v0, axis) - val, d1 = sbAxisComp3D(v1, axis) - val, d2 = sbAxisComp3D(v2, axis) - val;
+      var p0 = d0 > eps, p1 = d1 > eps, p2 = d2 > eps, n0 = d0 < -eps, n1 = d1 < -eps, n2 = d2 < -eps;
+      if ((!p0 && !p1 && !p2) || (!n0 && !n1 && !n2)) { out.push(v0, v1, v2); continue; }
+      var posC = (p0 ? 1 : 0) + (p1 ? 1 : 0) + (p2 ? 1 : 0);
+      var solo, a, b, dSolo, dA, dB;
+      if (posC === 1) {
+        if (p0) { solo = v0; a = v1; b = v2; dSolo = d0; dA = d1; dB = d2; }
+        else if (p1) { solo = v1; a = v2; b = v0; dSolo = d1; dA = d2; dB = d0; }
+        else { solo = v2; a = v0; b = v1; dSolo = d2; dA = d0; dB = d1; }
+      } else {
+        if (n0 && !n1 && !n2) { solo = v0; a = v1; b = v2; dSolo = d0; dA = d1; dB = d2; }
+        else if (n1 && !n0 && !n2) { solo = v1; a = v2; b = v0; dSolo = d1; dA = d2; dB = d0; }
+        else { solo = v2; a = v0; b = v1; dSolo = d2; dA = d0; dB = d1; }
+      }
+      var iA = sbLerpVert3D(solo, a, Math.max(0, Math.min(1, dSolo / (dSolo - dA || 1e-8))));
+      var iB = sbLerpVert3D(solo, b, Math.max(0, Math.min(1, dSolo / (dSolo - dB || 1e-8))));
+      out.push(solo, iA, iB, iA, a, b, iA, b, iB);
+    }
+    return out;
+  }
+  function subdivideGeometryForSoftBody3D(srcGeo, subdivs, kind, pAx, cU, cV) {
+    var posA = srcGeo.getAttribute('position');
+    if (!posA || posA.count < 3) return srcGeo.clone();
+    var normA = srcGeo.getAttribute('normal'), uvA = srcGeo.getAttribute('uv'), idx = srcGeo.getIndex();
+    function rd(k) {
+      return {
+        px: posA.getX(k), py: posA.getY(k), pz: posA.getZ(k),
+        nx: normA ? normA.getX(k) : 0, ny: normA ? normA.getY(k) : 1, nz: normA ? normA.getZ(k) : 0,
+        u: uvA ? uvA.getX(k) : 0, v: uvA ? uvA.getY(k) : 0
+      };
+    }
+    var tris = [];
+    if (idx) {
+      for (var ii = 0; ii + 2 < idx.array.length; ii += 3) tris.push(rd(idx.array[ii]), rd(idx.array[ii + 1]), rd(idx.array[ii + 2]));
+    } else {
+      for (var jj = 0; jj + 2 < posA.count; jj += 3) tris.push(rd(jj), rd(jj + 1), rd(jj + 2));
+    }
+    if (tris.length < 3) return srcGeo.clone();
+    srcGeo.computeBoundingBox();
+    var bb = srcGeo.boundingBox || new THREE.Box3();
+    var divs = Math.max(2, Math.min(24, Math.round(subdivs || 8)));
+    var axes = kind === 'cloth' ? (cU === cV ? [cU] : [cU, cV]) : [pAx];
+    for (var ai = 0; ai < axes.length; ai++) {
+      var ax = axes[ai];
+      var mn = ax === 'x' ? bb.min.x : ax === 'y' ? bb.min.y : bb.min.z;
+      var mx = ax === 'x' ? bb.max.x : ax === 'y' ? bb.max.y : bb.max.z;
+      if (mx - mn < 0.005) continue;
+      for (var s = 1; s < divs; s++) {
+        tris = sliceTrisByPlane3D(tris, ax, mn + ((mx - mn) * s) / divs, 18000);
+      }
+    }
+    var outGeo = new THREE.BufferGeometry();
+    var vc = tris.length;
+    var pArr = new Float32Array(vc * 3), nArr = new Float32Array(vc * 3), uArr = new Float32Array(vc * 2);
+    for (var vi = 0; vi < vc; vi++) {
+      var tv = tris[vi];
+      pArr[vi * 3] = tv.px; pArr[vi * 3 + 1] = tv.py; pArr[vi * 3 + 2] = tv.pz;
+      nArr[vi * 3] = tv.nx; nArr[vi * 3 + 1] = tv.ny; nArr[vi * 3 + 2] = tv.nz;
+      uArr[vi * 2] = tv.u; uArr[vi * 2 + 1] = tv.v;
+    }
+    outGeo.setAttribute('position', new THREE.BufferAttribute(pArr, 3));
+    outGeo.setAttribute('normal', new THREE.BufferAttribute(nArr, 3));
+    outGeo.setAttribute('uv', new THREE.BufferAttribute(uArr, 2));
+    outGeo.computeBoundingSphere();
+    return outGeo;
+  }
+  function measureRootSoftBodyBounds3D(ownerRoot) {
+    var pp = ownerRoot.position.clone(), pq = ownerRoot.quaternion.clone();
+    ownerRoot.position.set(0, 0, 0); ownerRoot.quaternion.identity(); ownerRoot.updateMatrixWorld(true);
+    var tv = new THREE.Vector3(), b = { minX: Infinity, minY: Infinity, minZ: Infinity, maxX: -Infinity, maxY: -Infinity, maxZ: -Infinity }, found = false;
+    ownerRoot.traverse(function (ch) {
+      if (!ch.isMesh || !ch.geometry || (ch.userData && ch.userData.isSoftBodyHelper)) return;
+      var pa = ch.geometry.getAttribute('position');
+      if (!pa) return;
+      for (var i = 0; i < pa.count; i++) {
+        tv.fromBufferAttribute(pa, i).applyMatrix4(ch.matrixWorld);
+        if (tv.x < b.minX) b.minX = tv.x; if (tv.y < b.minY) b.minY = tv.y; if (tv.z < b.minZ) b.minZ = tv.z;
+        if (tv.x > b.maxX) b.maxX = tv.x; if (tv.y > b.maxY) b.maxY = tv.y; if (tv.z > b.maxZ) b.maxZ = tv.z;
+        found = true;
+      }
+    });
+    ownerRoot.position.copy(pp); ownerRoot.quaternion.copy(pq); ownerRoot.updateMatrixWorld(true);
+    return found && Number.isFinite(b.minX) ? b : { minX: -2, minY: -2, minZ: -0.05, maxX: 2, maxY: 0, maxZ: 0.05 };
+  }
+  var _sbInvMat3D = new THREE.Matrix4(), _sbQuat3D = new THREE.Quaternion(), _sbRefN3D = new THREE.Vector3(), _sbRefB3D = new THREE.Vector3();
+  var _sbTan3D = new THREE.Vector3(), _sbNor3D = new THREE.Vector3(), _sbBin3D = new THREE.Vector3();
+  function bindObjectToSoftBodyDeformer3D(ownerRoot, sim, cfg, bounds, opts) {
+    var normKind = normalizeSoftBodyKind3D(cfg.kind);
+    var pp = ownerRoot.position.clone(), pq = ownerRoot.quaternion.clone();
+    ownerRoot.position.set(0, 0, 0); ownerRoot.quaternion.identity(); ownerRoot.updateMatrixWorld(true);
+    function axV(vx, vy, vz, ax) { return ax === 'x' ? vx : ax === 'y' ? vy : vz; }
+    var minU = sim.clothAxisU === 'x' ? bounds.minX : sim.clothAxisU === 'y' ? bounds.minY : bounds.minZ;
+    var maxU = sim.clothAxisU === 'x' ? bounds.maxX : sim.clothAxisU === 'y' ? bounds.maxY : bounds.maxZ;
+    var spanU = Math.max(0.05, maxU - minU);
+    var minV = sim.clothAxisV === 'x' ? bounds.minX : sim.clothAxisV === 'y' ? bounds.minY : bounds.minZ;
+    var maxV = sim.clothAxisV === 'x' ? bounds.maxX : sim.clothAxisV === 'y' ? bounds.maxY : bounds.maxZ;
+    var spanV = Math.max(0.05, maxV - minV);
+    var midN = 0.5 * (sim.clothAxisN === 'x' ? bounds.minX + bounds.maxX : sim.clothAxisN === 'y' ? bounds.minY + bounds.maxY : bounds.minZ + bounds.maxZ);
+    var pAx = sim.deformAxis, cAxA = pAx === 'y' ? 'x' : pAx === 'x' ? 'y' : 'x', cAxB = pAx === 'y' ? 'z' : pAx === 'x' ? 'z' : 'y';
+    var startP = pAx === 'y' ? bounds.maxY : pAx === 'x' ? bounds.minX : bounds.minZ;
+    var endP = pAx === 'y' ? bounds.minY : pAx === 'x' ? bounds.maxX : bounds.maxZ;
+    var spanP = endP - startP || 1;
+    var midA = 0.5 * (cAxA === 'x' ? bounds.minX + bounds.maxX : cAxA === 'y' ? bounds.minY + bounds.maxY : bounds.minZ + bounds.maxZ);
+    var midB = 0.5 * (cAxB === 'x' ? bounds.minX + bounds.maxX : cAxB === 'y' ? bounds.minY + bounds.maxY : bounds.minZ + bounds.maxZ);
+    var targetMeshes = [], boundMeshes = [], dispGeos = [];
+    ownerRoot.traverse(function (ch) { if (ch.isMesh && ch.geometry && !(ch.userData && ch.userData.isSoftBodyHelper)) targetMeshes.push(ch); });
+    var tv = new THREE.Vector3();
+    for (var mi = 0; mi < targetMeshes.length; mi++) {
+      var m = targetMeshes[mi];
+      var sg = subdivideGeometryForSoftBody3D(m.geometry, sim.subdivisions, normKind, sim.deformAxis, sim.clothAxisU, sim.clothAxisV);
+      dispGeos.push(sg); m.geometry = sg; m.frustumCulled = false;
+      var mats = Array.isArray(m.material) ? m.material : (m.material ? [m.material] : []);
+      mats.forEach(function (mm) { if (normKind === 'cloth') mm.side = THREE.DoubleSide; mm.needsUpdate = true; });
+      var pa = sg.getAttribute('position'), vc = pa.count;
+      var wA = new Float32Array(vc), wB = new Float32Array(vc), wC = new Float32Array(vc);
+      for (var vi = 0; vi < vc; vi++) {
+        tv.fromBufferAttribute(pa, vi).applyMatrix4(m.matrixWorld);
+        if (normKind === 'cloth') {
+          wA[vi] = Math.max(0, Math.min(1, (axV(tv.x, tv.y, tv.z, sim.clothAxisU) - minU) / spanU));
+          wB[vi] = Math.max(0, Math.min(1, (maxV - axV(tv.x, tv.y, tv.z, sim.clothAxisV)) / spanV));
+          wC[vi] = axV(tv.x, tv.y, tv.z, sim.clothAxisN) - midN;
+        } else {
+          wA[vi] = Math.max(0, Math.min(1, (axV(tv.x, tv.y, tv.z, pAx) - startP) / spanP));
+          wB[vi] = axV(tv.x, tv.y, tv.z, cAxA) - midA;
+          wC[vi] = axV(tv.x, tv.y, tv.z, cAxB) - midB;
+        }
+      }
+      boundMeshes.push({ mesh: m, geometry: sg, vertexCount: vc, weightsA: wA, weightsB: wB, weightsC: wC });
+    }
+    ownerRoot.position.copy(pp); ownerRoot.quaternion.copy(pq); ownerRoot.updateMatrixWorld(true);
+    var bones = [], skelRoot = null, skelHelper = null;
+    if (sim.useDynamicSkeleton || (opts && opts.showSkeletonHelper)) {
+      skelRoot = new THREE.Bone(); skelRoot.userData.isSoftBodyHelper = true;
+      var bCnt = normKind === 'cloth' ? sim.rows : sim.nodes.length, pBone = skelRoot, midC = Math.floor(sim.cols * 0.5);
+      for (var bi = 0; bi < bCnt; bi++) {
+        var b = new THREE.Bone();
+        var nd = sim.nodes[Math.min(sim.nodes.length - 1, normKind === 'cloth' ? bi * sim.cols + midC : bi)];
+        if (bi === 0) b.position.set(nd.x, nd.y, nd.z);
+        else {
+          var pnd = sim.nodes[Math.min(sim.nodes.length - 1, normKind === 'cloth' ? (bi - 1) * sim.cols + midC : bi - 1)];
+          b.position.set(nd.x - pnd.x, nd.y - pnd.y, nd.z - pnd.z);
+        }
+        pBone.add(b); bones.push(b); pBone = b;
+      }
+      if (opts && opts.showSkeletonHelper) { skelHelper = new THREE.SkeletonHelper(skelRoot); skelHelper.userData.isSoftBodyHelper = true; }
+    }
+    var nLen = Math.max(2, sim.nodes.length);
+    return {
+      kind: normKind, ownerRoot: ownerRoot, boundMeshes: boundMeshes, disposableGeometries: dispGeos,
+      skeletonRoot: skelRoot, bones: bones, skeletonHelper: skelHelper,
+      frameTanX: new Float32Array(nLen), frameTanY: new Float32Array(nLen), frameTanZ: new Float32Array(nLen),
+      frameNorX: new Float32Array(nLen), frameNorY: new Float32Array(nLen), frameNorZ: new Float32Array(nLen),
+      frameBinX: new Float32Array(nLen), frameBinY: new Float32Array(nLen), frameBinZ: new Float32Array(nLen),
+      refNormal: new THREE.Vector3(cAxA === 'x' ? 1 : 0, cAxA === 'y' ? 1 : 0, cAxA === 'z' ? 1 : 0),
+      refBinormal: new THREE.Vector3(cAxB === 'x' ? 1 : 0, cAxB === 'y' ? 1 : 0, cAxB === 'z' ? 1 : 0)
+    };
+  }
+  function syncObjectToSoftBodyDeformer3D(handle, sim) {
+    handle.ownerRoot.updateMatrixWorld(true);
+    handle.ownerRoot.getWorldQuaternion(_sbQuat3D);
+    if (handle.kind === 'cloth') {
+      var cols = Math.max(2, sim.cols), rows = Math.max(2, sim.rows);
+      for (var mi = 0; mi < handle.boundMeshes.length; mi++) {
+        var bm = handle.boundMeshes[mi];
+        _sbInvMat3D.copy(bm.mesh.matrixWorld).invert();
+        var e = _sbInvMat3D.elements, pa = bm.geometry.getAttribute('position'), arr = pa.array;
+        var limit = Math.min(bm.vertexCount, Math.floor(arr.length / 3));
+        for (var i = 0; i < limit; i++) {
+          var uf = bm.weightsA[i] * (cols - 1), vf = bm.weightsB[i] * (rows - 1), nOff = bm.weightsC[i];
+          var c0 = Math.min(cols - 1, Math.max(0, Math.floor(uf))), r0 = Math.min(rows - 1, Math.max(0, Math.floor(vf)));
+          var c1 = Math.min(cols - 1, c0 + 1), r1 = Math.min(rows - 1, r0 + 1);
+          var fu = uf - c0, fv = vf - r0;
+          var n00 = sim.nodes[r0 * cols + c0], n10 = sim.nodes[r0 * cols + c1], n01 = sim.nodes[r1 * cols + c0], n11 = sim.nodes[r1 * cols + c1];
+          var w00 = (1 - fu) * (1 - fv), w10 = fu * (1 - fv), w01 = (1 - fu) * fv, w11 = fu * fv;
+          var wx = n00.x * w00 + n10.x * w10 + n01.x * w01 + n11.x * w11;
+          var wy = n00.y * w00 + n10.y * w10 + n01.y * w01 + n11.y * w11;
+          var wz = n00.z * w00 + n10.z * w10 + n01.z * w01 + n11.z * w11;
+          if (Math.abs(nOff) > 1e-5) {
+            var cL = sim.nodes[r0 * cols + Math.max(0, c0 - 1)], cR = sim.nodes[r0 * cols + c1];
+            var rU = sim.nodes[Math.max(0, r0 - 1) * cols + c0], rD = sim.nodes[r1 * cols + c0];
+            var tx = cR.x - cL.x, ty = cR.y - cL.y, tz = cR.z - cL.z, bx = rD.x - rU.x, by = rD.y - rU.y, bz = rD.z - rU.z;
+            var nx = ty * bz - tz * by, ny = tz * bx - tx * bz, nz = tx * by - ty * bx, nl = Math.hypot(nx, ny, nz) || 1;
+            wx += (nx / nl) * nOff; wy += (ny / nl) * nOff; wz += (nz / nl) * nOff;
+          }
+          var i3 = i * 3;
+          arr[i3] = e[0] * wx + e[4] * wy + e[8] * wz + e[12];
+          arr[i3 + 1] = e[1] * wx + e[5] * wy + e[9] * wz + e[13];
+          arr[i3 + 2] = e[2] * wx + e[6] * wy + e[10] * wz + e[14];
+        }
+        pa.needsUpdate = true; bm.geometry.computeVertexNormals(); bm.geometry.computeBoundingSphere();
+      }
+    } else {
+      var nCnt = sim.nodes.length;
+      if (nCnt >= 2) {
+        _sbRefN3D.copy(handle.refNormal).applyQuaternion(_sbQuat3D).normalize();
+        _sbRefB3D.copy(handle.refBinormal).applyQuaternion(_sbQuat3D).normalize();
+        for (var k = 0; k < nCnt; k++) {
+          var prev = sim.nodes[Math.max(0, k - 1)], next = sim.nodes[Math.min(nCnt - 1, k + 1)];
+          _sbTan3D.set(next.x - prev.x, next.y - prev.y, next.z - prev.z);
+          if (_sbTan3D.lengthSq() < 1e-8) _sbTan3D.set(0, -1, 0); else _sbTan3D.normalize();
+          if (k === 0) {
+            _sbNor3D.copy(_sbRefN3D).addScaledVector(_sbTan3D, -_sbRefN3D.dot(_sbTan3D));
+            if (_sbNor3D.lengthSq() < 1e-5) { _sbNor3D.copy(_sbRefB3D).addScaledVector(_sbTan3D, -_sbRefB3D.dot(_sbTan3D)); }
+            if (_sbNor3D.lengthSq() < 1e-5) _sbNor3D.set(1, 0, 0).cross(_sbTan3D);
+            _sbNor3D.normalize();
+            _sbBin3D.crossVectors(_sbTan3D, _sbNor3D).normalize();
+            if (_sbBin3D.dot(_sbRefB3D) < 0) { _sbBin3D.negate(); _sbNor3D.negate(); }
+          } else {
+            _sbNor3D.set(handle.frameNorX[k - 1], handle.frameNorY[k - 1], handle.frameNorZ[k - 1]);
+            _sbNor3D.addScaledVector(_sbTan3D, -_sbNor3D.dot(_sbTan3D));
+            if (_sbNor3D.lengthSq() < 1e-6) _sbNor3D.set(handle.frameBinX[k - 1], handle.frameBinY[k - 1], handle.frameBinZ[k - 1]).cross(_sbTan3D);
+            _sbNor3D.normalize(); _sbBin3D.crossVectors(_sbTan3D, _sbNor3D).normalize();
+          }
+          handle.frameTanX[k] = _sbTan3D.x; handle.frameTanY[k] = _sbTan3D.y; handle.frameTanZ[k] = _sbTan3D.z;
+          handle.frameNorX[k] = _sbNor3D.x; handle.frameNorY[k] = _sbNor3D.y; handle.frameNorZ[k] = _sbNor3D.z;
+          handle.frameBinX[k] = _sbBin3D.x; handle.frameBinY[k] = _sbBin3D.y; handle.frameBinZ[k] = _sbBin3D.z;
+        }
+        for (var mj = 0; mj < handle.boundMeshes.length; mj++) {
+          var bmR = handle.boundMeshes[mj];
+          _sbInvMat3D.copy(bmR.mesh.matrixWorld).invert();
+          var er = _sbInvMat3D.elements, par = bmR.geometry.getAttribute('position'), arrr = par.array;
+          var lim = Math.min(bmR.vertexCount, Math.floor(arrr.length / 3)), maxS = nCnt - 1;
+          for (var vi2 = 0; vi2 < lim; vi2++) {
+            var sf = bmR.weightsA[vi2] * maxS, k0 = Math.min(maxS, Math.max(0, Math.floor(sf))), k1 = Math.min(maxS, k0 + 1), f = sf - k0;
+            var na = sim.nodes[k0], nb = sim.nodes[k1];
+            var nrx = handle.frameNorX[k0] + (handle.frameNorX[k1] - handle.frameNorX[k0]) * f;
+            var nry = handle.frameNorY[k0] + (handle.frameNorY[k1] - handle.frameNorY[k0]) * f;
+            var nrz = handle.frameNorZ[k0] + (handle.frameNorZ[k1] - handle.frameNorZ[k0]) * f;
+            var nlR = Math.hypot(nrx, nry, nrz) || 1; nrx /= nlR; nry /= nlR; nrz /= nlR;
+            var bnx = handle.frameBinX[k0] + (handle.frameBinX[k1] - handle.frameBinX[k0]) * f;
+            var bny = handle.frameBinY[k0] + (handle.frameBinY[k1] - handle.frameBinY[k0]) * f;
+            var bnz = handle.frameBinZ[k0] + (handle.frameBinZ[k1] - handle.frameBinZ[k0]) * f;
+            var blR = Math.hypot(bnx, bny, bnz) || 1; bnx /= blR; bny /= blR; bnz /= blR;
+            var cA = bmR.weightsB[vi2], cB = bmR.weightsC[vi2];
+            var wxR = na.x + (nb.x - na.x) * f + nrx * cA + bnx * cB;
+            var wyR = na.y + (nb.y - na.y) * f + nry * cA + bny * cB;
+            var wzR = na.z + (nb.z - na.z) * f + nrz * cA + bnz * cB;
+            var j3 = vi2 * 3;
+            arrr[j3] = er[0] * wxR + er[4] * wyR + er[8] * wzR + er[12];
+            arrr[j3 + 1] = er[1] * wxR + er[5] * wyR + er[9] * wzR + er[13];
+            arrr[j3 + 2] = er[2] * wxR + er[6] * wyR + er[10] * wzR + er[14];
+          }
+          par.needsUpdate = true; bmR.geometry.computeVertexNormals(); bmR.geometry.computeBoundingSphere();
+        }
+      }
+    }
+    if (handle.bones && handle.bones.length > 0) {
+      var mC = Math.floor(sim.cols * 0.5);
+      for (var bi = 0; bi < handle.bones.length; bi++) {
+        var b = handle.bones[bi];
+        var ndB = sim.nodes[Math.min(sim.nodes.length - 1, handle.kind === 'cloth' ? bi * sim.cols + mC : bi)];
+        if (bi === 0) b.position.set(ndB.x, ndB.y, ndB.z);
+        else {
+          var pNdB = sim.nodes[Math.min(sim.nodes.length - 1, handle.kind === 'cloth' ? (bi - 1) * sim.cols + mC : bi - 1)];
+          b.position.set(ndB.x - pNdB.x, ndB.y - pNdB.y, ndB.z - pNdB.z);
+        }
+        b.updateMatrixWorld(true);
+      }
+    }
+  }
+  function disposeSoftBodyDeformer3D(handle) {
+    if (!handle) return;
+    if (handle.disposableGeometries) handle.disposableGeometries.forEach(function (g) { g.dispose(); });
+    if (handle.skeletonHelper) handle.skeletonHelper.dispose();
   }
 
   function sampleSpline3D(points, closed, tRaw) {
@@ -2346,8 +2793,13 @@ ${buildHtml5VegetationRuntimeScript()}
     var footprintSystems3D = new Map();
     var footprintUnitGeo3D = new THREE.PlaneGeometry(1, 1);
     footprintUnitGeo3D.rotateX(-Math.PI / 2);
+    footprintUnitGeo3D.rotateY(Math.PI);
     var fpUp3D = new THREE.Vector3(0, 1, 0), fpNorm3D = new THREE.Vector3(), fpSlopeQ3D = new THREE.Quaternion(), fpYawQ3D = new THREE.Quaternion();
     var foliageBindings = new Map();
+    var _cullProjMat3D = new THREE.Matrix4();
+    var _cullFrustum3D = new THREE.Frustum();
+    var _cullSphere3D = new THREE.Sphere();
+    var _sbSyncPos3D = new THREE.Vector3(), _sbSyncQuat3D = new THREE.Quaternion(), _sbSyncRigid3D = new THREE.Matrix4(), _sbUnitOne3D = new THREE.Vector3(1, 1, 1);
     var softBodyMeshes = new Map();
     var vehicleWheelMeshes = new Map();
     var trimeshCache = new Map();
@@ -3650,7 +4102,9 @@ ${buildHtml5VegetationRuntimeScript()}
       var rMax = cfg && cfg.rotInitialMax !== undefined ? cfg.rotInitialMax : 360;
       var texAssetId = cfg && (cfg.assetId || cfg.textureAssetId);
       var customTex = null;
-      if (texAssetId && (assetMap.has(texAssetId) || OFFLINE_ASSETS[texAssetId])) {
+      if (texAssetId === '__proc_dust__') {
+        customTex = getProcStepDustTex3D();
+      } else if (texAssetId && (assetMap.has(texAssetId) || OFFLINE_ASSETS[texAssetId])) {
         customTex = particleTexCache.get(texAssetId) || null;
         if (!customTex) {
           customTex = loadTexture3D(texAssetId);
@@ -3756,6 +4210,7 @@ ${buildHtml5VegetationRuntimeScript()}
         ripplePool3D.push({ active: false, x: 0, y: 0, z: 0, age: 0, maxAge: 1.15, scale: 0.1, maxScale: 3.0, opacity: 0.85, mesh: rMesh });
       }
       foliageBindings.clear();
+      softBodyMeshes.forEach(function (v) { if (v && v.deformer) disposeSoftBodyDeformer3D(v.deformer); });
       softBodyMeshes.clear();
       vehicleWheelMeshes.clear();
       trimeshCache.clear();
@@ -3888,7 +4343,7 @@ ${buildHtml5VegetationRuntimeScript()}
               receiveShadow: m3.receiveShadow !== false && !software,
               groundHeightFn: function (wx, wz) { return groundHeightAt(refObjsInit, wx, wz); }
             });
-            fb.update(0, 0, camera.position, null);
+            fb.update(0, 0, camera.position, null, camera);
             folHolder.add(fb.mesh);
             attachNode3D(src, folHolder);
             meshBindings.set(src.id, folHolder);
@@ -3898,30 +4353,75 @@ ${buildHtml5VegetationRuntimeScript()}
                 var protoMesh = null;
                 loadedF.root.traverse(function (ch) { if (!protoMesh && ch.isMesh) protoMesh = ch; });
                 if (!protoMesh) return;
-                var instMesh = new THREE.InstancedMesh(protoMesh.geometry, protoMesh.material, fCfg.instances.length);
-                instMesh.castShadow = m3.castShadow !== false && !software;
-                instMesh.receiveShadow = m3.receiveShadow !== false && !software;
+                var CHUNK_SZ = 18;
+                var chunkMap = new Map();
+                for (var fi = 0; fi < fCfg.instances.length; fi++) {
+                  var fin = fCfg.instances[fi];
+                  var fck = Math.floor(fin.x / CHUNK_SZ) + '_' + Math.floor(fin.z / CHUNK_SZ);
+                  var carr = chunkMap.get(fck);
+                  if (carr) carr.push(fin); else chunkMap.set(fck, [fin]);
+                }
                 var dummyMat = new THREE.Matrix4(), qTilt = new THREE.Quaternion(), qSpin = new THREE.Quaternion(), qTot = new THREE.Quaternion();
                 var upV = new THREE.Vector3(0, 1, 0), normV = new THREE.Vector3(0, 1, 0), posV = new THREE.Vector3(), scV = new THREE.Vector3();
                 var refObjs = activeSim ? activeSim.objects : [];
-                fCfg.instances.forEach(function (it, idx) {
-                  posV.set(it.x, it.y, it.z);
-                  qSpin.setFromAxisAngle(upV, it.rotY || 0);
-                  if (fCfg.alignToNormal !== false && refObjs.length > 0) {
-                    var hL = groundHeightAt(refObjs, it.x - 0.35, it.z), hR = groundHeightAt(refObjs, it.x + 0.35, it.z);
-                    var hD = groundHeightAt(refObjs, it.x, it.z - 0.35), hU = groundHeightAt(refObjs, it.x, it.z + 0.35);
-                    normV.set(hL - hR, 0.7, hD - hU).normalize();
-                    qTilt.setFromUnitVectors(upV, normV);
-                    qTot.multiplyQuaternions(qTilt, qSpin);
-                  } else { qTot.copy(qSpin); }
-                  var scVal = Math.max(0.2, it.scale || 1);
-                  scV.set(scVal, scVal, scVal);
-                  dummyMat.compose(posV, qTot, scV);
-                  instMesh.setMatrixAt(idx, dummyMat);
+                var farD = Math.max(20, fCfg.lodFar || 95);
+                var scChunks = [];
+                chunkMap.forEach(function (cInsts) {
+                  var instMesh = new THREE.InstancedMesh(protoMesh.geometry, protoMesh.material, cInsts.length);
+                  instMesh.castShadow = m3.castShadow !== false && !software;
+                  instMesh.receiveShadow = m3.receiveShadow !== false && !software;
+                  instMesh.frustumCulled = true;
+                  var minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+                  cInsts.forEach(function (it, idx) {
+                    posV.set(it.x, it.y, it.z);
+                    qSpin.setFromAxisAngle(upV, it.rotY || 0);
+                    if (fCfg.alignToNormal !== false && refObjs.length > 0) {
+                      var hL = groundHeightAt(refObjs, it.x - 0.35, it.z), hR = groundHeightAt(refObjs, it.x + 0.35, it.z);
+                      var hD = groundHeightAt(refObjs, it.x, it.z - 0.35), hU = groundHeightAt(refObjs, it.x, it.z + 0.35);
+                      normV.set(hL - hR, 0.7, hD - hU).normalize();
+                      qTilt.setFromUnitVectors(upV, normV);
+                      qTot.multiplyQuaternions(qTilt, qSpin);
+                    } else { qTot.copy(qSpin); }
+                    var scVal = Math.max(0.2, it.scale || 1);
+                    scV.set(scVal, scVal, scVal);
+                    dummyMat.compose(posV, qTot, scV);
+                    instMesh.setMatrixAt(idx, dummyMat);
+                    var pad = scVal * 1.5;
+                    if (it.x - pad < minX) minX = it.x - pad;
+                    if (it.y - 0.5 < minY) minY = it.y - 0.5;
+                    if (it.z - pad < minZ) minZ = it.z - pad;
+                    if (it.x + pad > maxX) maxX = it.x + pad;
+                    if (it.y + scVal * 3 > maxY) maxY = it.y + scVal * 3;
+                    if (it.z + pad > maxZ) maxZ = it.z + pad;
+                  });
+                  instMesh.instanceMatrix.needsUpdate = true;
+                  var cCnt = new THREE.Vector3((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
+                  var cRad = Math.max(2, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) * 0.5);
+                  instMesh.boundingBox = new THREE.Box3(new THREE.Vector3(minX, minY, minZ), new THREE.Vector3(maxX, maxY, maxZ));
+                  instMesh.boundingSphere = new THREE.Sphere(cCnt.clone(), cRad);
+                  folHolder.add(instMesh);
+                  scChunks.push({ instMesh: instMesh, center: cCnt, radius: cRad });
                 });
-                instMesh.instanceMatrix.needsUpdate = true;
                 folHolder.remove(fb.mesh);
-                folHolder.add(instMesh);
+                var cProjG = new THREE.Matrix4(), cFrustG = new THREE.Frustum(), cSphG = new THREE.Sphere();
+                var glbFb = {
+                  mesh: folHolder,
+                  update: function (_t, _dt, camPos, _p, cam) {
+                    if (cam) { cam.updateMatrixWorld(); cProjG.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse); cFrustG.setFromProjectionMatrix(cProjG); }
+                    folHolder.updateMatrixWorld(true);
+                    for (var si = 0; si < scChunks.length; si++) {
+                      var chG = scChunks[si];
+                      cSphG.center.copy(chG.center).applyMatrix4(folHolder.matrixWorld);
+                      cSphG.radius = chG.radius;
+                      var vG = true;
+                      if (camPos && Math.hypot(cSphG.center.x - camPos.x, cSphG.center.y - camPos.y, cSphG.center.z - camPos.z) > farD + cSphG.radius) vG = false;
+                      if (vG && cam && !cFrustG.intersectsSphere(cSphG)) vG = false;
+                      chG.instMesh.visible = vG;
+                    }
+                  }
+                };
+                glbFb.update(0, 0, camera.position, null, camera);
+                foliageBindings.set(src.id, glbFb);
               });
             }
           } else if (m3.shape === 'glb' && m3.glbAssetId && (assetMap.has(m3.glbAssetId) || OFFLINE_ASSETS[m3.glbAssetId])) {
@@ -4090,6 +4590,9 @@ ${buildHtml5VegetationRuntimeScript()}
                 });
                 grp.add(loaded.root);
                 loadedRoots3D.set(src.id, loaded.root);
+                if (!cancelledGlb && src.softBody && src.softBody.enabled && typeof activeSim !== 'undefined' && activeSim && activeSim.bindSoftBodyVisual3D) {
+                  activeSim.bindSoftBodyVisual3D(src.id);
+                }
                 if (meshCnt === 0 && boneCnt > 0) {
                   grp.position.set(t3.x, t3.y, t3.z);
                   grp.rotation.set(t3.rx * DEG2RAD, t3.ry * DEG2RAD, t3.rz * DEG2RAD);
@@ -4256,56 +4759,7 @@ ${buildHtml5VegetationRuntimeScript()}
           }
 
           if (src.softBody && src.softBody.enabled) {
-            var sbSim = createSoftBodySimulation(src.softBody, t3.x, t3.y, t3.z);
-            sbSims.set(src.id, sbSim);
-            if (sbSim.kind === 'cloth') {
-              var cPosArr = new Float32Array(sbSim.nodes.length * 3);
-              var cUvArr = new Float32Array(sbSim.nodes.length * 2);
-              for (var r3 = 0; r3 < sbSim.rows; r3++) {
-                for (var c3 = 0; c3 < sbSim.cols; c3++) {
-                  var nIdx3 = r3 * sbSim.cols + c3;
-                  var nd3 = sbSim.nodes[nIdx3];
-                  if (!nd3) continue;
-                  cPosArr[nIdx3 * 3] = nd3.x; cPosArr[nIdx3 * 3 + 1] = nd3.y; cPosArr[nIdx3 * 3 + 2] = nd3.z;
-                  cUvArr[nIdx3 * 2] = c3 / Math.max(1, sbSim.cols - 1);
-                  cUvArr[nIdx3 * 2 + 1] = 1 - r3 / Math.max(1, sbSim.rows - 1);
-                }
-              }
-              var cGeom = new THREE.BufferGeometry();
-              cGeom.setAttribute('position', new THREE.BufferAttribute(cPosArr, 3));
-              cGeom.setAttribute('uv', new THREE.BufferAttribute(cUvArr, 2));
-              if (sbSim.clothIndices.length >= 3) cGeom.setIndex(sbSim.clothIndices);
-              cGeom.computeVertexNormals();
-              var cTex = src.softBody.textureAssetId ? loadTexture3D(src.softBody.textureAssetId, function (tx) { if (THREE.SRGBColorSpace) tx.colorSpace = THREE.SRGBColorSpace; tx.needsUpdate = true; }) : null;
-              var cMat = new THREE.MeshStandardMaterial({ color: cTex ? '#ffffff' : sbSim.color, map: cTex || null, roughness: 0.72, metalness: 0.04, side: THREE.DoubleSide });
-              var cMesh = new THREE.Mesh(cGeom, cMat);
-              cMesh.castShadow = true; cMesh.receiveShadow = true; cMesh.frustumCulled = false;
-              var cBones = [];
-              if (sbSim.useDynamicSkeleton) {
-                var rBone = new THREE.Bone(), prevB = rBone, mCol = Math.floor(sbSim.cols * 0.5);
-                for (var br = 0; br < sbSim.rows; br++) {
-                  var bBone = new THREE.Bone();
-                  var bn = sbSim.nodes[br * sbSim.cols + mCol];
-                  if (br === 0) bBone.position.set(bn.x, bn.y, bn.z);
-                  else { var bPrev = sbSim.nodes[(br - 1) * sbSim.cols + mCol]; bBone.position.set(bn.x - bPrev.x, bn.y - bPrev.y, bn.z - bPrev.z); }
-                  prevB.add(bBone); cBones.push(bBone); prevB = bBone;
-                }
-              }
-              worldGroup.add(cMesh);
-              softBodyMeshes.set(src.id, { isCloth: true, mesh: cMesh, geom: cGeom, bones: cBones, ownerNode: meshBindings.get(src.id) || null });
-            } else {
-              var sbGroup = new THREE.Group();
-              var nodeGeo = new THREE.SphereGeometry(sbSim.radius, 8, 6);
-              var nodeMat = new THREE.MeshStandardMaterial({ color: sbSim.color, roughness: 0.65 });
-              var nMeshes = sbSim.nodes.map(function (nd) {
-                var nm = new THREE.Mesh(nodeGeo, nodeMat);
-                nm.position.set(nd.x, nd.y, nd.z);
-                sbGroup.add(nm);
-                return nm;
-              });
-              worldGroup.add(sbGroup);
-              softBodyMeshes.set(src.id, nMeshes);
-            }
+            sbSims.set(src.id, createSoftBodySimulation(src.softBody, t3.x, t3.y, t3.z));
           }
         } else if (src.type === 'light_3d' && src.light3d) {
           var l3 = src.light3d;
@@ -4328,6 +4782,8 @@ ${buildHtml5VegetationRuntimeScript()}
           attachNode3D(src, holder);
           meshBindings.set(src.id, holder);
           lightBindings.set(src.id, lo);
+        } else if (src.softBody && src.softBody.enabled) {
+          sbSims.set(src.id, createSoftBodySimulation(src.softBody, t3.x, t3.y, t3.z));
         }
         if (src.vehicle && src.vehicle.enabled) {
           var vSim = createVehicle4WState(t3.x, t3.y, t3.z, t3.ry || 0, src.vehicle);
@@ -4352,16 +4808,31 @@ ${buildHtml5VegetationRuntimeScript()}
         }
         if (src.footprintTrail && src.footprintTrail.enabled) {
           var fpCfg3 = src.footprintTrail;
+          var fpMode3 = fpCfg3.mode || 'biped';
           var maxDec3 = Math.max(4, Math.min(200, Math.round(fpCfg3.maxDecals || 48)));
           var fpState3 = createFootprintTrailState3D(maxDec3);
-          var fpTex3 = (fpCfg3.textureAssetId && (assetMap.has(fpCfg3.textureAssetId) || OFFLINE_ASSETS[fpCfg3.textureAssetId]))
-            ? loadTexture3D(fpCfg3.textureAssetId, function (t) { if (THREE.SRGBColorSpace) t.colorSpace = THREE.SRGBColorSpace; })
-            : getProcFootprintTex3D();
+          var sKeys3 = fpMode3 === 'biped' ? ['L', 'R'] : ['FL', 'FR', 'RL', 'RR'];
+          var slotTexMap3 = new Map();
+          sKeys3.forEach(function (sk3) {
+            var aid3 = resolveFpAssetId3D(fpCfg3, sk3);
+            var cust3 = (aid3 && (assetMap.has(aid3) || OFFLINE_ASSETS[aid3]))
+              ? loadTexture3D(aid3, function (t) { if (THREE.SRGBColorSpace) t.colorSpace = THREE.SRGBColorSpace; })
+              : null;
+            var pTex3 = cust3;
+            if (!pTex3) {
+              if (fpMode3 === 'vehicle') pTex3 = getProcTireTex3D();
+              else if (fpMode3 === 'quadruped') pTex3 = getProcPawTex3D();
+              else pTex3 = getProcBootTex3D(sk3 === 'R' ? 'R' : 'L');
+            }
+            var flipX3 = fpMode3 === 'biped' && sk3 === 'R' && !fpCfg3.rightTextureAssetId && Boolean(fpCfg3.leftTextureAssetId || fpCfg3.textureAssetId);
+            slotTexMap3.set(sk3, { tex: pTex3, flipX: flipX3 });
+          });
+          var fpDefTex3 = (slotTexMap3.get(sKeys3[0]) && slotTexMap3.get(sKeys3[0]).tex) || getProcBootTex3D('L');
           var fpMeshes3 = [];
           for (var fpi = 0; fpi < maxDec3; fpi++) {
             var fpMat3 = new THREE.MeshBasicMaterial({
               color: fpCfg3.color || '#334155',
-              map: fpTex3,
+              map: fpDefTex3,
               transparent: true,
               opacity: 0,
               depthWrite: false,
@@ -4375,7 +4846,7 @@ ${buildHtml5VegetationRuntimeScript()}
             worldGroup.add(fpM3);
             fpMeshes3.push(fpM3);
           }
-          footprintSystems3D.set(src.id, { state: fpState3, meshes: fpMeshes3 });
+          footprintSystems3D.set(src.id, { state: fpState3, meshes: fpMeshes3, slotTextures: slotTexMap3 });
         }
 
         return st;
@@ -4395,6 +4866,68 @@ ${buildHtml5VegetationRuntimeScript()}
           worldGroup.add(node);
         }
       });
+      worldGroup.updateMatrixWorld(true);
+
+      function bindSoftBodyVisual3D(sbId) {
+        var prevSb = softBodyMeshes.get(sbId);
+        if (prevSb && prevSb.deformer) {
+          if (prevSb.deformer.skeletonRoot) worldGroup.remove(prevSb.deformer.skeletonRoot);
+          if (prevSb.deformer.skeletonHelper) worldGroup.remove(prevSb.deformer.skeletonHelper);
+          disposeSoftBodyDeformer3D(prevSb.deformer);
+          softBodyMeshes.delete(sbId);
+        }
+        var sbOwner = simObjs.find(function (o) { return o.id === sbId; }) || (activeSim && activeSim.objects.find(function (o) { return o.id === sbId; }));
+        var ownerNode = nodeMap3d.get(sbId);
+        var sbCfg = sbOwner && sbOwner.source && sbOwner.source.softBody;
+        if (!sbOwner || !ownerNode || !sbCfg || !sbCfg.enabled) return;
+        if (sbOwner.source.mesh3d && sbOwner.source.mesh3d.shape === 'glb' && !loadedRoots3D.has(sbId)) return;
+
+        var hasMeshChild = false;
+        ownerNode.traverse(function (ch) { if (ch.isMesh) hasMeshChild = true; });
+        if (!hasMeshChild) {
+          var isCl = normalizeSoftBodyKind3D(sbCfg.kind) === 'cloth';
+          var fbGeo = isCl
+            ? new THREE.PlaneGeometry(Math.max(1, sbCfg.length || 4), Math.max(1, (sbCfg.length || 4) * 0.75), 1, 1)
+            : new THREE.CylinderGeometry(sbCfg.radius || 0.1, sbCfg.radius || 0.1, Math.max(1, sbCfg.length || 4), 10, 1);
+          var fbMat = new THREE.MeshStandardMaterial({ color: sbCfg.color || '#d97706', roughness: 0.65, side: isCl ? THREE.DoubleSide : THREE.FrontSide });
+          ownerNode.add(new THREE.Mesh(fbGeo, fbMat));
+        }
+
+        if (sbCfg.textureAssetId && (sbOwner.type === 'container' || !(sbOwner.source.mesh3d && sbOwner.source.mesh3d.textureAssetId))) {
+          if (assetMap.has(sbCfg.textureAssetId) || OFFLINE_ASSETS[sbCfg.textureAssetId]) {
+            var sbTex = loadTexture3D(sbCfg.textureAssetId, function (tx) { if (THREE.SRGBColorSpace) tx.colorSpace = THREE.SRGBColorSpace; tx.needsUpdate = true; });
+            ownerNode.traverse(function (ch) {
+              if (!ch.isMesh || !ch.material) return;
+              var ms = Array.isArray(ch.material) ? ch.material : [ch.material];
+              ms.forEach(function (mm) { if ('map' in mm) { mm.map = sbTex; mm.color.set('#ffffff'); mm.needsUpdate = true; } });
+            });
+          }
+        }
+
+        ownerNode.position.set(sbOwner.t3.x, sbOwner.t3.y, sbOwner.t3.z);
+        ownerNode.rotation.set(sbOwner.t3.rx * DEG2RAD, sbOwner.t3.ry * DEG2RAD, sbOwner.t3.rz * DEG2RAD, sbOwner.source.vehicle && sbOwner.source.vehicle.enabled ? 'YXZ' : 'XYZ');
+        ownerNode.scale.set(safeScale3D(sbOwner.t3.sx), safeScale3D(sbOwner.t3.sy), safeScale3D(sbOwner.t3.sz));
+        ownerNode.updateMatrixWorld(true);
+
+        var bounds = measureRootSoftBodyBounds3D(ownerNode);
+        ownerNode.getWorldPosition(_sbSyncPos3D);
+        ownerNode.getWorldQuaternion(_sbSyncQuat3D);
+        _sbSyncRigid3D.compose(_sbSyncPos3D, _sbSyncQuat3D, _sbUnitOne3D);
+
+        var nextSim = createSoftBodySimulation(sbCfg, _sbSyncPos3D.x, _sbSyncPos3D.y, _sbSyncPos3D.z, bounds);
+        syncSoftBodyPinnedOrigin(nextSim, _sbSyncPos3D.x, _sbSyncPos3D.y, _sbSyncPos3D.z, sbOwner.t3.ry || 0, _sbSyncRigid3D.elements);
+        for (var wi = 0; wi < 12; wi++) {
+          stepSoftBody(nextSim, 0.016, function () { return -999; });
+        }
+        softBodySims.set(sbId, nextSim);
+
+        var deformer = bindObjectToSoftBodyDeformer3D(ownerNode, nextSim, sbCfg, bounds, { showSkeletonHelper: Boolean(sbCfg.useDynamicSkeleton) });
+        syncObjectToSoftBodyDeformer3D(deformer, nextSim);
+        if (deformer.skeletonRoot) worldGroup.add(deformer.skeletonRoot);
+        if (deformer.skeletonHelper) worldGroup.add(deformer.skeletonHelper);
+        softBodyMeshes.set(sbId, { deformer: deformer });
+      }
+      Array.from(softBodySims.keys()).forEach(function (sbId) { bindSoftBodyVisual3D(sbId); });
 
       // Marcar partes animadas de vehículos compuestos (ruedas/hélices hijas)
       simObjs.forEach(function (so) {
@@ -4411,6 +4944,7 @@ ${buildHtml5VegetationRuntimeScript()}
         scene: currentScene,
         objects: simObjs,
         mountObject: mountObject3DInstance,
+        bindSoftBodyVisual3D: bindSoftBodyVisual3D,
         attachNode3D: attachNode3D,
         variables: variables,
         queuedEvents: [],
@@ -7393,7 +7927,7 @@ ${buildHtml5VegetationRuntimeScript()}
         var player = primaryPlayer3d || objs[0];
         var playerWorld = player ? getWorldT3(player, objs) : null;
         foliageBindings.forEach(function (fb) {
-          fb.update(activeSim.elapsedTime, dt, camera.position, playerWorld);
+          fb.update(activeSim.elapsedTime, dt, camera.position, playerWorld, camera);
         });
         if (playerWorld) {
           waterBindings.forEach(function (wb) { wb.uniforms.uTime.value = activeSim.elapsedTime; wb.uniforms.uPlayerPos.value.set(playerWorld.x, playerWorld.y, playerWorld.z); });
@@ -7417,37 +7951,25 @@ ${buildHtml5VegetationRuntimeScript()}
         activeSim.softBodySims.forEach(function (sbSim, id) {
           var sbOwner = objMapById3d.get(id);
           var sbVis = sbOwner ? isWorldVisible3D(sbOwner, objMapById3d) : true;
-          var nms = softBodyMeshes.get(id);
-          if (nms && nms.isCloth) {
-            nms.mesh.visible = sbVis;
-            if (!sbVis) return;
-            if (sbOwner) syncSoftBodyPinnedOrigin(sbSim, sbOwner.t3.x, sbOwner.t3.y, sbOwner.t3.z, sbOwner.t3.ry);
-            stepSoftBody(sbSim, dt, function (wx, wz) { return groundHeightAt(objs, wx, wz); }, actorPush);
-            var cpAttr = nms.geom.getAttribute('position');
-            if (cpAttr) {
-              var cArr = cpAttr.array;
-              for (var ci2 = 0; ci2 < sbSim.nodes.length; ci2++) {
-                var cnd = sbSim.nodes[ci2];
-                cArr[ci2 * 3] = cnd.x; cArr[ci2 * 3 + 1] = cnd.y; cArr[ci2 * 3 + 2] = cnd.z;
-              }
-              cpAttr.needsUpdate = true;
-              nms.geom.computeVertexNormals();
-            }
-            if (sbSim.useDynamicSkeleton && nms.bones && nms.bones.length > 0) {
-              var mCol2 = Math.floor(sbSim.cols * 0.5);
-              for (var bi2 = 0; bi2 < nms.bones.length; bi2++) {
-                var ndB = sbSim.nodes[Math.min(sbSim.nodes.length - 1, bi2 * sbSim.cols + mCol2)];
-                if (bi2 === 0) nms.bones[bi2].position.set(ndB.x, ndB.y, ndB.z);
-                else { var pNdB = sbSim.nodes[Math.min(sbSim.nodes.length - 1, (bi2 - 1) * sbSim.cols + mCol2)]; nms.bones[bi2].position.set(ndB.x - pNdB.x, ndB.y - pNdB.y, ndB.z - pNdB.z); }
-              }
-            }
-            return;
-          }
-          if (nms) nms.forEach(function (nm) { nm.visible = sbVis; });
+          var sbEntry = softBodyMeshes.get(id);
+          if (!sbEntry || !sbEntry.deformer) return;
+          if (sbEntry.deformer.skeletonHelper) sbEntry.deformer.skeletonHelper.visible = sbVis;
           if (!sbVis) return;
-          if (sbOwner) syncSoftBodyPinnedOrigin(sbSim, sbOwner.t3.x, sbOwner.t3.y, sbOwner.t3.z, sbOwner.t3.ry);
+          var ownerNode = sbEntry.deformer.ownerRoot;
+          if (sbOwner && ownerNode && !(ownerNode.userData && ownerNode.userData.boneAttached)) {
+            ownerNode.position.set(sbOwner.t3.x, sbOwner.t3.y, sbOwner.t3.z);
+            ownerNode.rotation.set(sbOwner.t3.rx * DEG2RAD, sbOwner.t3.ry * DEG2RAD, sbOwner.t3.rz * DEG2RAD, (sbOwner.source.vehicle && sbOwner.source.vehicle.enabled) ? 'YXZ' : 'XYZ');
+            ownerNode.scale.set(safeScale3D(sbOwner.t3.sx), safeScale3D(sbOwner.t3.sy), safeScale3D(sbOwner.t3.sz));
+            ownerNode.updateMatrixWorld(true);
+            ownerNode.getWorldPosition(_sbSyncPos3D);
+            ownerNode.getWorldQuaternion(_sbSyncQuat3D);
+            _sbSyncRigid3D.compose(_sbSyncPos3D, _sbSyncQuat3D, _sbUnitOne3D);
+            syncSoftBodyPinnedOrigin(sbSim, _sbSyncPos3D.x, _sbSyncPos3D.y, _sbSyncPos3D.z, sbOwner.t3.ry || 0, _sbSyncRigid3D.elements);
+          } else if (sbOwner) {
+            syncSoftBodyPinnedOrigin(sbSim, sbOwner.t3.x, sbOwner.t3.y, sbOwner.t3.z, sbOwner.t3.ry || 0);
+          }
           stepSoftBody(sbSim, dt, function (wx, wz) { return groundHeightAt(objs, wx, wz); }, actorPush);
-          if (nms) nms.forEach(function (nm, ni) { var nd = sbSim.nodes[ni]; if (nd) nm.position.set(nd.x, nd.y, nd.z); });
+          syncObjectToSoftBodyDeformer3D(sbEntry.deformer, sbSim);
         });
 
         // Seguir Spline 3D en objetos no-vehículo + Ondas Pooled + Estelas Ribbon detrás de botes y entidades
@@ -7582,18 +8104,29 @@ ${buildHtml5VegetationRuntimeScript()}
           }, fpCfg, dt);
           if (fpRes.spawned && fpCfg.emitStepParticles !== false) {
             var pColF = fpCfg.particleColor || (surfKind === 'snow' ? '#f8fafc' : '#cbd5e1');
-            burstParticles3D(fpRes.spawnX, fpRes.spawnY + 0.08, fpRes.spawnZ, 3, { colorStart: pColF, colorEnd: pColF, speedMin: 12, speedMax: 32, sizeStart: 0.18, sizeEnd: 0.04, lifetime: 0.42 });
+            var dustOrigs = (fpRes.spawnedDecals && fpRes.spawnedDecals.length > 0) ? fpRes.spawnedDecals : [{ x: fpRes.spawnX, y: fpRes.spawnY, z: fpRes.spawnZ }];
+            dustOrigs.forEach(function (dor) {
+              burstParticles3D(dor.x, dor.y + 0.1, dor.z, 5, {
+                colorStart: pColF, colorEnd: pColF,
+                speedMin: 20, speedMax: 44, spreadDeg: 135, gravity: 14,
+                sizeStart: 3.6, sizeEnd: 0.9, lifetime: 0.55,
+                blendAlpha: 0.72, additive: false, textureAssetId: '__proc_dust__'
+              });
+            });
           }
           for (var di = 0; di < fpSys.state.decals.length && di < fpSys.meshes.length; di++) {
             var dec = fpSys.state.decals[di], dm = fpSys.meshes[di];
             dm.visible = dec.active;
             if (!dec.active) continue;
+            var sInfo3 = fpSys.slotTextures && fpSys.slotTextures.get(dec.slotKey);
+            if (sInfo3 && dm.material.map !== sInfo3.tex) { dm.material.map = sInfo3.tex; dm.material.needsUpdate = true; }
             dm.position.set(dec.x, dec.y, dec.z);
             fpNorm3D.set(dec.normalX, dec.normalY, dec.normalZ).normalize();
             fpSlopeQ3D.setFromUnitVectors(fpUp3D, fpNorm3D);
             fpYawQ3D.setFromAxisAngle(fpUp3D, dec.yawRad);
             dm.quaternion.copy(fpSlopeQ3D).multiply(fpYawQ3D);
-            dm.scale.set(dec.size * dec.side, 1, dec.size * 1.35);
+            var xf3 = (sInfo3 && sInfo3.flipX) ? -1 : 1;
+            dm.scale.set(dec.size * xf3, 1, dec.size * (dec.lengthScale || 1.35));
             dm.material.opacity = dec.opacity;
           }
         });
@@ -7744,6 +8277,10 @@ ${buildHtml5VegetationRuntimeScript()}
           }
         }
 
+        camera.updateMatrixWorld();
+        _cullProjMat3D.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        _cullFrustum3D.setFromProjectionMatrix(_cullProjMat3D);
+
         objs.forEach(function (o) {
           var mesh = meshBindings.get(o.id);
           var vis = isWorldVisible3D(o, objMapById3d);
@@ -7767,6 +8304,14 @@ ${buildHtml5VegetationRuntimeScript()}
             }
             var opt = o.source.optimization;
             var lodEnt = lodBindings3D.get(o.id);
+            var mShapeE = o.source && o.source.mesh3d && o.source.mesh3d.shape;
+            var skipFrustE = mShapeE === 'terrain' || mShapeE === 'water' || mShapeE === 'grass_field' || Boolean(mesh.userData.boneAttached) || Boolean(o.source && o.source.softBody && o.source.softBody.enabled) || (opt && opt.frustumCulling === false);
+            if (vis && !skipFrustE) {
+              var maxScE = Math.max(1.0, Math.abs(o.t3.sx || 1), Math.abs(o.t3.sy || 1), Math.abs(o.t3.sz || 1));
+              _cullSphere3D.center.set(o.t3.x, o.t3.y, o.t3.z);
+              _cullSphere3D.radius = maxScE * 1.65;
+              if (!_cullFrustum3D.intersectsSphere(_cullSphere3D)) vis = false;
+            }
             if (vis && opt) {
               var cDist = Math.hypot(o.t3.x - camera.position.x, o.t3.y - camera.position.y, o.t3.z - camera.position.z);
               var cullD = opt.cullDistance || (opt.lodEnabled && opt.lodDistance ? opt.lodDistance * 2.2 : 0);

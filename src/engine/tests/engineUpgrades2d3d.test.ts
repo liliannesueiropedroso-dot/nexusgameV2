@@ -15,12 +15,22 @@ import {
   computeParallaxLayerLayout,
   computeYSortZIndex,
 } from '../renderer2d/depthAndParallax2d';
+import * as THREE from 'three';
 import { computeVegetationVertexSwayWeight } from '../vegetation/vegetationShader';
+import { createUnifiedVegetationField } from '../vegetation/foliageMeshBuilder';
 import {
   createSoftBodySimulation,
+  normalizeSoftBodyKind,
   stepSoftBodySimulation,
   syncSoftBodyPinnedOrigin,
 } from '../physics/softBodyPhysics';
+import {
+  bindObjectToSoftBodyDeformer,
+  disposeSoftBodyDeformer,
+  measureRootSoftBodyBounds,
+  subdivideGeometryForSoftBody,
+  syncObjectToSoftBodyDeformer,
+} from '../three3d/softBodyMeshDeformer';
 import {
   evaluateWaterEntityInteractions,
   sampleWaterWaveHeightAt,
@@ -28,6 +38,7 @@ import {
 } from '../three3d/waterEffects';
 import {
   createFootprintTrailState,
+  resolveFootprintTextureAssetId,
   sampleGroundSurfaceKind3D,
   stepFootprintTrail,
 } from '../three3d/footprintTrail';
@@ -415,3 +426,216 @@ test('3D Water Interactions & Dynamic Footprints: splash trigger, snow surface f
   }
   assert.equal(fpState.decals.some((d) => d.active), false);
 });
+
+test('3D Footprints 2.0: yawOffsetDeg, quadruped 4-paw gait, vehicle 4-wheel & moto tracks, and per-slot PNG resolution', () => {
+  const bipedCfg = {
+    enabled: true,
+    mode: 'biped' as const,
+    strideDistance: 0.7,
+    size: 0.4,
+    yawOffsetDeg: 90,
+    alignToMovement: true,
+    leftTextureAssetId: 'tex_left_boot',
+    rightTextureAssetId: 'tex_right_boot',
+    rearLeftTextureAssetId: 'tex_rl',
+    rearRightTextureAssetId: 'tex_rr',
+  };
+  assert.equal(resolveFootprintTextureAssetId(bipedCfg, 'L'), 'tex_left_boot');
+  assert.equal(resolveFootprintTextureAssetId(bipedCfg, 'R'), 'tex_right_boot');
+  assert.equal(resolveFootprintTextureAssetId(bipedCfg, 'RL'), 'tex_rl');
+  assert.equal(resolveFootprintTextureAssetId(bipedCfg, 'RR'), 'tex_rr');
+
+  const quadState = createFootprintTrailState(16);
+  const quadCfg = {
+    enabled: true,
+    mode: 'quadruped' as const,
+    strideDistance: 1.0,
+    stanceWidth: 0.6,
+    wheelBase: 1.4,
+    yawOffsetDeg: -90,
+  };
+  // Initialize origin
+  stepFootprintTrail(
+    quadState,
+    { x: 0, y: 0, z: 0, vx: 0, vz: 2, yawDeg: 0, isGrounded: true, surfaceKind: 'other', groundY: 0, normal: [0, 1, 0] },
+    quadCfg,
+    0.016
+  );
+  const gaitOrder: string[] = [];
+  for (let s = 1; s <= 4; s++) {
+    const res = stepFootprintTrail(
+      quadState,
+      { x: 0, y: 0, z: s * 0.65, vx: 0, vz: 2, yawDeg: 0, isGrounded: true, surfaceKind: 'other', groundY: 0, normal: [0, 1, 0] },
+      quadCfg,
+      0.016
+    );
+    assert.equal(res.spawned, true);
+    gaitOrder.push(res.slotKey);
+  }
+  assert.deepEqual(gaitOrder, ['FL', 'RR', 'FR', 'RL']);
+  const firstDecal = quadState.decals.find((d) => d.active)!;
+  assert.ok(Math.abs(firstDecal.yawRad - (-Math.PI / 2)) < 1e-4, 'Respects -90° yawOffsetDeg relative to +Z movement');
+
+  // Vehicle 4-wheel
+  const carState = createFootprintTrailState(16);
+  const carCfg = {
+    enabled: true,
+    mode: 'vehicle' as const,
+    strideDistance: 0.5,
+    stanceWidth: 1.6,
+    wheelBase: 2.2,
+  };
+  stepFootprintTrail(
+    carState,
+    { x: 0, y: 0, z: 0, vx: 0, vz: 5, yawDeg: 0, isGrounded: true, surfaceKind: 'other', groundY: 0, normal: [0, 1, 0] },
+    carCfg,
+    0.016
+  );
+  const carStep = stepFootprintTrail(
+    carState,
+    { x: 0, y: 0, z: 0.7, vx: 0, vz: 5, yawDeg: 0, isGrounded: true, surfaceKind: 'other', groundY: 0, normal: [0, 1, 0] },
+    carCfg,
+    0.016
+  );
+  assert.equal(carStep.spawnedDecals.length, 4);
+
+  // Narrow motorcycle (stanceWidth <= 0.16) spawns 2 inline decals (front + rear)
+  const motoState = createFootprintTrailState(16);
+  stepFootprintTrail(
+    motoState,
+    { x: 0, y: 0, z: 0, vx: 0, vz: 5, yawDeg: 0, isGrounded: true, surfaceKind: 'other', groundY: 0, normal: [0, 1, 0] },
+    { ...carCfg, stanceWidth: 0.1 },
+    0.016
+  );
+  const motoStep = stepFootprintTrail(
+    motoState,
+    { x: 0, y: 0, z: 0.7, vx: 0, vz: 5, yawDeg: 0, isGrounded: true, surfaceKind: 'other', groundY: 0, normal: [0, 1, 0] },
+    { ...carCfg, stanceWidth: 0.1 },
+    0.016
+  );
+  assert.equal(motoStep.spawnedDecals.length, 2);
+});
+
+test('3D Soft-Body Real Mesh Deformer: normalizes kinds, subdivides real user geometry, and deforms mesh vertices directly', () => {
+  assert.equal(normalizeSoftBodyKind('cloth'), 'cloth');
+  assert.equal(normalizeSoftBodyKind('gel'), 'cloth');
+  assert.equal(normalizeSoftBodyKind('bridge'), 'rope');
+  assert.equal(normalizeSoftBodyKind('sand'), 'rope');
+  assert.equal(normalizeSoftBodyKind('chain'), 'chain');
+
+  // Subdivide low-segment PlaneGeometry (1x1 -> 2 triangles) into higher density for smooth cloth bending
+  const lowPlane = new THREE.PlaneGeometry(3, 2, 1, 1);
+  const subPlane = subdivideGeometryForSoftBody(lowPlane, 6, 'cloth', 'y', 'x', 'y');
+  const triCount = subPlane.index
+    ? subPlane.index.count / 3
+    : (subPlane.getAttribute('position') as THREE.BufferAttribute).count / 3;
+  assert.ok(triCount >= 24, `Expected >=24 triangles after subdividing 1x1 plane, got ${triCount}`);
+  lowPlane.dispose();
+  subPlane.dispose();
+
+  // Bind directly to user's Box/Cylinder mesh without creating any fake SphereGeometry chain
+  const ownerRoot = new THREE.Group();
+  ownerRoot.position.set(2, 5, 0);
+  const ropeMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.12, 0.12, 4, 8, 2),
+    new THREE.MeshStandardMaterial()
+  );
+  ownerRoot.add(ropeMesh);
+  ownerRoot.updateMatrixWorld(true);
+
+  const cfg = {
+    enabled: true,
+    kind: 'rope' as const,
+    segments: 10,
+    subdivisions: 10,
+    deformAxis: 'y' as const,
+    anchorPreset: 'start' as const,
+    length: 4,
+    stiffness: 0.9,
+    damping: 0.96,
+    gravity: -18,
+    anchorStart: true,
+    anchorEnd: false,
+    particleCount: 10,
+    radius: 0.12,
+    windStrength: 10,
+    windDirDeg: 0,
+    useDynamicSkeleton: true,
+  };
+  const bounds = measureRootSoftBodyBounds(ownerRoot);
+  const sim = createSoftBodySimulation(cfg, 2, 5, 0, bounds);
+  const handle = bindObjectToSoftBodyDeformer(ownerRoot, sim, cfg, bounds, { showAnchorMarkers: true });
+
+  // Verify no fake SphereGeometry was added directly as rope beads (only small anchor markers in anchorMarkersGroup)
+  assert.equal(handle.boundMeshes.length, 1);
+  assert.ok(handle.bones.length >= 3, 'Dynamic bone chain created along rope spine');
+
+  const posAttr = handle.boundMeshes[0].geometry.getAttribute('position') as THREE.BufferAttribute;
+  const beforeSample = new Float32Array(posAttr.array as Float32Array);
+
+  const rigidMat = new THREE.Matrix4().compose(
+    new THREE.Vector3(2, 5, 0),
+    new THREE.Quaternion(),
+    new THREE.Vector3(1, 1, 1)
+  );
+  syncSoftBodyPinnedOrigin(sim, 2, 5, 0, 0, rigidMat.elements);
+  for (let i = 0; i < 20; i++) {
+    stepSoftBodySimulation(sim, 1 / 60, () => -10);
+  }
+  syncObjectToSoftBodyDeformer(handle, sim);
+
+  const afterSample = posAttr.array as Float32Array;
+  let maxDelta = 0;
+  for (let i = 0; i < afterSample.length; i++) {
+    maxDelta = Math.max(maxDelta, Math.abs(afterSample[i] - beforeSample[i]));
+  }
+  assert.ok(maxDelta > 0.05, `Expected visible vertex deformation on user mesh, got maxDelta=${maxDelta}`);
+
+  disposeSoftBodyDeformer(handle);
+});
+
+test('3D Open-World Foliage Optimization: 18x18m chunk splitting + camera frustum & lodFar culling', () => {
+  // Spread 4 grass clumps widely across different 18x18m chunks
+  const field = createUnifiedVegetationField(
+    {
+      kind: 'grass',
+      colorBase: '#166534',
+      colorTip: '#4ade80',
+      lodFar: 30,
+      instances: [
+        { x: 0, y: 0, z: 0, scale: 1, rotY: 0 },
+        { x: 35, y: 0, z: 0, scale: 1, rotY: 0.4 },
+        { x: 0, y: 0, z: 45, scale: 1, rotY: 0.8 },
+        { x: -40, y: 0, z: -40, scale: 1, rotY: 1.2 },
+      ],
+    },
+    {}
+  );
+
+  const initialStats = field.getCullingStats();
+  assert.equal(initialStats.totalInstances, 4);
+  assert.equal(initialStats.totalChunks, 4, 'Spread instances should bucket into distinct 18x18m spatial chunks');
+
+  // Camera near origin looking straight at (0, 0, 0) along -Z: sees origin chunk, culls far/behind chunks
+  const cam = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 200);
+  cam.position.set(0, 2, 8);
+  cam.lookAt(0, 0, 0);
+  cam.updateMatrixWorld(true);
+
+  field.update(1.0, 0.016, cam.position, { x: 0, y: 0, z: 0 }, cam);
+  const nearOriginStats = field.getCullingStats();
+  assert.ok(nearOriginStats.visibleChunks >= 1 && nearOriginStats.visibleChunks < 4, `Expected partial culling, got ${nearOriginStats.visibleChunks}/${nearOriginStats.totalChunks}`);
+
+  // Camera far away (500m) looking away -> 0 visible chunks & 0 visible instances
+  cam.position.set(0, 50, 500);
+  cam.lookAt(0, 50, 600);
+  cam.updateMatrixWorld(true);
+  field.update(2.0, 0.016, cam.position, { x: 0, y: 0, z: 0 }, cam);
+  const farAwayStats = field.getCullingStats();
+  assert.equal(farAwayStats.visibleChunks, 0);
+  assert.equal(farAwayStats.visibleInstances, 0);
+
+  for (const g of field.disposableGeometries) g.dispose();
+  for (const m of field.disposableMaterials) m.dispose();
+});
+

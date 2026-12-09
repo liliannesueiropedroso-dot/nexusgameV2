@@ -44,7 +44,9 @@ import {
   type BoneSocketApplyPayload,
   type BoneSocketSourceSpec,
 } from '../three3d/BoneSocketStudioModal';
+import { SoftBodyStudioModal } from '../three3d/SoftBodyStudioModal';
 import { UvMaterialEditorModal } from '../three3d/UvMaterialEditorModal';
+import { normalizeSoftBodyKind } from '../../engine/physics/softBodyPhysics';
 import { extractModelBoneNames } from '../../engine/three3d/modelLoader';
 import { buildEquipmentTemplateSceneObjects } from '../../engine/three3d/equipmentTemplates';
 import { syncPhysicsColliderWithScale } from '../../engine/three3d/multiTransform';
@@ -62,6 +64,7 @@ import {
   type ArchetypeId,
   type Collider2D,
   type CollisionLayer,
+  type FootprintMode3D,
   type FootprintTrailConfig,
   type GameObjectData,
   type Mesh3DShape,
@@ -79,6 +82,7 @@ import {
   type SceneTransitionType,
   type SmartCamera2DMode,
   type SmartCameraMode,
+  type SoftBodyAnchorPreset,
   type SoftBodyConfig,
   type SpriteAnimationConfig,
   type SpriteFitMode,
@@ -273,6 +277,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [sceneScriptToAdd, setSceneScriptToAdd] = useState<string>('');
   const [animModalOpen, setAnimModalOpen] = useState(false);
   const [boneStudioOpen, setBoneStudioOpen] = useState(false);
+  const [softBodyStudioOpen, setSoftBodyStudioOpen] = useState(false);
   const [uvEditorOpen, setUvEditorOpen] = useState(false);
   const [spriteAnimModalOpen, setSpriteAnimModalOpen] = useState(false);
   const [imagePointsModalOpen, setImagePointsModalOpen] = useState(false);
@@ -5775,33 +5780,41 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </div>
             </InspectorSection>
 
-            <InspectorSection title="Soft-Body (Tela / Cuerdas / Gel / Arena)" defaultOpen={Boolean(obj.softBody?.enabled)}>
+            <InspectorSection title="Soft-Body (Tela / Soga / Cadena)" defaultOpen={Boolean(obj.softBody?.enabled)}>
               {(() => {
-                const sb: SoftBodyConfig = obj.softBody ?? {
-                  enabled: false,
-                  kind: 'rope',
-                  segments: 8,
-                  length: 5,
-                  stiffness: 0.9,
-                  damping: 0.97,
-                  gravity: -18,
-                  anchorStart: true,
-                  anchorEnd: false,
-                  particleCount: 18,
-                  radius: 0.18,
-                  color: '#d97706',
-                  cols: 10,
-                  rows: 8,
-                  windStrength: 8,
-                  windDirDeg: 25,
-                  useDynamicSkeleton: false,
-                  textureAssetId: null,
-                  modelAssetId: null,
+                const rawSb = obj.softBody;
+                const normKind = normalizeSoftBodyKind(rawSb?.kind);
+                const sb: SoftBodyConfig = {
+                  enabled: Boolean(rawSb?.enabled),
+                  kind: normKind,
+                  segments: rawSb?.segments ?? 10,
+                  length: rawSb?.length ?? 4,
+                  stiffness: rawSb?.stiffness ?? 0.9,
+                  damping: rawSb?.damping ?? 0.97,
+                  gravity: rawSb?.gravity ?? -18,
+                  anchorStart: rawSb?.anchorStart ?? true,
+                  anchorEnd: rawSb?.anchorEnd ?? false,
+                  particleCount: rawSb?.particleCount ?? 18,
+                  radius: rawSb?.radius ?? 0.16,
+                  color: rawSb?.color ?? '#d97706',
+                  cols: rawSb?.cols ?? 10,
+                  rows: rawSb?.rows ?? 8,
+                  windStrength: rawSb?.windStrength ?? 8,
+                  windDirDeg: rawSb?.windDirDeg ?? 25,
+                  useDynamicSkeleton: rawSb?.useDynamicSkeleton ?? false,
+                  textureAssetId: rawSb?.textureAssetId ?? null,
+                  modelAssetId: rawSb?.modelAssetId ?? null,
+                  subdivisions: rawSb?.subdivisions ?? 10,
+                  deformAxis: rawSb?.deformAxis ?? 'auto',
+                  anchorPreset: rawSb?.anchorPreset ?? (normKind === 'cloth' ? 'top_edge' : 'start'),
+                  customAnchors: rawSb?.customAnchors,
+                  shapePreset: rawSb?.shapePreset ?? 'custom_mesh',
+                  applyToOriginalMesh: rawSb?.applyToOriginalMesh ?? true,
                 };
                 const patchSb = (p: Partial<SoftBodyConfig>) =>
                   onUpdateObject(obj.id, (prev) => ({ ...prev, softBody: { ...sb, ...p } }));
                 return (
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     <label className="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
                       <input
                         type="checkbox"
@@ -5809,23 +5822,29 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         onChange={(e) => patchSb({ enabled: e.target.checked })}
                         className="accent-amber-500"
                       />
-                      <span>Activar simulación blanda Verlet</span>
+                      <span>Deformar malla real con física Verlet</span>
                     </label>
                     {sb.enabled && (
                       <>
+                        <div className="rounded border border-amber-500/25 bg-amber-950/15 px-2 py-1.5 text-[10px] leading-relaxed text-amber-200">
+                          Aplica física directamente sobre este plano, caja, cilindro o modelo GLB (subdivide y mueve sus vértices reales sin generar esferas).
+                        </div>
                         <div className="grid grid-cols-2 gap-1.5 items-center">
                           <select
                             aria-label="Tipo soft-body"
-                            value={sb.kind}
-                            onChange={(e) => patchSb({ kind: e.target.value as SoftBodyConfig['kind'] })}
+                            value={normKind}
+                            onChange={(e) => {
+                              const nextKind = e.target.value as 'cloth' | 'rope' | 'chain';
+                              patchSb({
+                                kind: nextKind,
+                                anchorPreset: nextKind === 'cloth' ? 'top_edge' : 'start',
+                              });
+                            }}
                             className="rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-xs text-zinc-100"
                           >
-                            <option value="rope">Cuerda</option>
+                            <option value="cloth">Tela / Bandera</option>
+                            <option value="rope">Soga / Cable</option>
                             <option value="chain">Cadena</option>
-                            <option value="bridge">Puente colgante</option>
-                            <option value="cloth">Tela / Bandera (Cloth)</option>
-                            <option value="gel">Gel elástico</option>
-                            <option value="sand">Arena granular</option>
                           </select>
                           <input
                             type="color"
@@ -5835,74 +5854,140 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             className="h-7 w-full rounded border border-[#32323c] bg-[#141416] p-0.5"
                           />
                         </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setSoftBodyStudioOpen(true)}
+                          className="flex w-full items-center justify-center gap-1.5 rounded border border-amber-500/45 bg-amber-500/20 px-2.5 py-1.5 text-xs font-semibold text-amber-100 hover:bg-amber-500/30"
+                        >
+                          <SlidersHorizontal className="h-3.5 w-3.5 text-amber-300" />
+                          <span>Estudio Visual Soft-Body y Anclas 3D</span>
+                        </button>
+
                         <div className="grid grid-cols-2 gap-1.5">
-                          <NumberField id="sb-segs" label="Segmentos" value={sb.segments} min={3} max={24} onChange={(segments) => patchSb({ segments })} />
-                          <NumberField id="sb-len" label={sb.kind === 'cloth' ? 'Ancho tela' : 'Longitud'} value={sb.length} min={1} max={30} step={0.5} onChange={(length) => patchSb({ length })} />
+                          <NumberField
+                            id="sb-subdiv"
+                            label="Subdivisiones"
+                            value={sb.subdivisions ?? 10}
+                            min={4}
+                            max={22}
+                            onChange={(subdivisions) => {
+                              const s = Math.max(4, Math.min(22, Math.round(subdivisions)));
+                              patchSb({ subdivisions: s, segments: s, cols: s, rows: Math.max(4, Math.round(s * 0.8)) });
+                            }}
+                          />
+                          <div>
+                            <label htmlFor="sb-axis" className="block text-[10px] text-zinc-400">Eje deformación</label>
+                            <select
+                              id="sb-axis"
+                              value={sb.deformAxis ?? 'auto'}
+                              onChange={(e) => patchSb({ deformAxis: e.target.value as SoftBodyConfig['deformAxis'] })}
+                              className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
+                            >
+                              <option value="auto">Auto (según malla)</option>
+                              <option value="y">Eje Y (vertical)</option>
+                              <option value="x">Eje X (horizontal)</option>
+                              <option value="z">Eje Z (profundidad)</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label htmlFor="sb-anchor-preset" className="block text-[10px] text-zinc-400">
+                            Puntos de anclaje fijos
+                          </label>
+                          <select
+                            id="sb-anchor-preset"
+                            value={sb.anchorPreset ?? (normKind === 'cloth' ? 'top_edge' : 'start')}
+                            onChange={(e) => patchSb({ anchorPreset: e.target.value as SoftBodyAnchorPreset })}
+                            className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-[11px] text-zinc-100"
+                          >
+                            {normKind === 'cloth' ? (
+                              <>
+                                <option value="top_edge">Borde superior (cortina / capa)</option>
+                                <option value="left_edge">Borde izquierdo (bandera en mástil)</option>
+                                <option value="top_corners">2 esquinas superiores (tendedera)</option>
+                                <option value="four_corners">4 esquinas (lona / toldo)</option>
+                                <option value="center">Centro fijo</option>
+                                <option value="custom">Personalizado (desde Estudio)</option>
+                              </>
+                            ) : (
+                              <>
+                                <option value="start">Anclar inicio</option>
+                                <option value="end">Anclar extremo final</option>
+                                <option value="both">Anclar ambos extremos (catenaria)</option>
+                                <option value="center">Anclar centro</option>
+                                <option value="custom">Personalizado (desde Estudio)</option>
+                              </>
+                            )}
+                          </select>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1.5">
                           <NumberField id="sb-stiff" label="Rigidez" value={sb.stiffness} min={0.1} max={1} step={0.05} onChange={(stiffness) => patchSb({ stiffness })} />
                           <NumberField id="sb-grav" label="Gravedad" value={sb.gravity} min={-40} max={10} step={1} onChange={(gravity) => patchSb({ gravity })} />
+                          <NumberField id="sb-wind" label="Viento" value={sb.windStrength ?? 8} min={0} max={40} step={0.5} onChange={(windStrength) => patchSb({ windStrength })} />
+                          <NumberField id="sb-dir" label="Dir. viento °" value={sb.windDirDeg ?? 25} min={0} max={360} step={5} onChange={(windDirDeg) => patchSb({ windDirDeg })} />
                         </div>
-                        {sb.kind === 'cloth' && (
-                          <div className="space-y-1.5 rounded border border-rose-500/25 bg-rose-950/15 p-2">
-                            <div className="text-[10px] font-semibold text-rose-300">
-                              Simulación de Tela + Viento + Esqueleto Dinámico
-                            </div>
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <NumberField id="sb-cloth-cols" label="Columnas" value={sb.cols ?? 10} min={4} max={24} onChange={(cols) => patchSb({ cols: Math.round(cols) })} />
-                              <NumberField id="sb-cloth-rows" label="Filas" value={sb.rows ?? 8} min={3} max={20} onChange={(rows) => patchSb({ rows: Math.round(rows) })} />
-                              <NumberField id="sb-cloth-wind" label="Fuerza viento" value={sb.windStrength ?? 8} min={0} max={40} step={0.5} onChange={(windStrength) => patchSb({ windStrength })} />
-                              <NumberField id="sb-cloth-dir" label="Dirección °" value={sb.windDirDeg ?? 25} min={0} max={360} step={5} onChange={(windDirDeg) => patchSb({ windDirDeg })} />
-                            </div>
-                            <div className="space-y-1">
-                              <label htmlFor="sb-cloth-tex" className="block text-[10px] text-zinc-400">
-                                Textura de Tela / Estandarte (opcional)
-                              </label>
-                              <select
-                                id="sb-cloth-tex"
-                                value={sb.textureAssetId ?? ''}
-                                onChange={(e) => patchSb({ textureAssetId: e.target.value || null })}
-                                className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-[11px] text-zinc-100"
-                              >
-                                <option value="">Color sólido</option>
-                                {imageAssets.map((a) => (
-                                  <option key={a.id} value={a.id}>
-                                    {a.name}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                            <label className="flex items-center gap-1.5 text-[11px] text-zinc-200 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(sb.useDynamicSkeleton)}
-                                onChange={(e) => patchSb({ useDynamicSkeleton: e.target.checked })}
-                                className="accent-rose-500"
-                              />
-                              <span>Esqueleto dinámico (Bones siguen la tela/GLB)</span>
-                            </label>
-                          </div>
-                        )}
-                        <div className="grid grid-cols-2 gap-1.5 text-xs text-zinc-300">
-                          <label className="flex items-center gap-1.5 cursor-pointer">
-                            <input type="checkbox" checked={sb.anchorStart} onChange={(e) => patchSb({ anchorStart: e.target.checked })} className="accent-amber-500" />
-                            <span>{sb.kind === 'cloth' ? 'Fijar borde sup.' : 'Anclar inicio'}</span>
+
+                        <div className="space-y-1">
+                          <label htmlFor="sb-cloth-tex" className="block text-[10px] text-zinc-400">
+                            Textura PNG opcional
                           </label>
-                          <label className="flex items-center gap-1.5 cursor-pointer">
-                            <input type="checkbox" checked={sb.anchorEnd} onChange={(e) => patchSb({ anchorEnd: e.target.checked })} className="accent-amber-500" />
-                            <span>{sb.kind === 'cloth' ? 'Fijar mástil/esquina' : 'Anclar fin'}</span>
-                          </label>
+                          <select
+                            id="sb-cloth-tex"
+                            value={sb.textureAssetId ?? ''}
+                            onChange={(e) => patchSb({ textureAssetId: e.target.value || null })}
+                            className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-[11px] text-zinc-100"
+                          >
+                            <option value="">Material original de la malla</option>
+                            {imageAssets.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name}
+                              </option>
+                            ))}
+                          </select>
                         </div>
+
+                        <label className="flex items-center gap-1.5 text-[11px] text-zinc-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(sb.useDynamicSkeleton)}
+                            onChange={(e) => patchSb({ useDynamicSkeleton: e.target.checked })}
+                            className="accent-amber-500"
+                          />
+                          <span>Esqueleto dinámico (Bones siguen la deformación)</span>
+                        </label>
                       </>
                     )}
+                    <SoftBodyStudioModal
+                      open={softBodyStudioOpen}
+                      onClose={() => setSoftBodyStudioOpen(false)}
+                      targetObject={obj}
+                      assets={assets}
+                      assetBlobs={assetBlobs ?? new Map()}
+                      onSave={(nextSb) =>
+                        onUpdateObject(obj.id, (prev) => ({
+                          ...prev,
+                          softBody: nextSb,
+                        }))
+                      }
+                    />
                   </div>
                 );
               })()}
             </InspectorSection>
 
-            <InspectorSection title="Huellas en Suelo / Nieve 3D (Footprints)" defaultOpen={Boolean(obj.footprintTrail?.enabled)}>
+            <InspectorSection title="Huellas 3D (Humanoide / Animal / Vehículo)" defaultOpen={Boolean(obj.footprintTrail?.enabled)}>
               {(() => {
                 const fp: FootprintTrailConfig = obj.footprintTrail ?? {
                   enabled: false,
+                  mode: 'biped',
                   textureAssetId: null,
+                  leftTextureAssetId: null,
+                  rightTextureAssetId: null,
+                  rearLeftTextureAssetId: null,
+                  rearRightTextureAssetId: null,
                   color: '#334155',
                   size: 0.42,
                   strideDistance: 0.9,
@@ -5911,11 +5996,32 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   surfaceFilter: 'all',
                   emitStepParticles: true,
                   particleColor: '#e2e8f0',
+                  yawOffsetDeg: 0,
+                  stanceWidth: 0.36,
+                  wheelBase: 1.25,
+                  alignToMovement: true,
                 };
+                const mode: FootprintMode3D = fp.mode ?? 'biped';
+                const yawOff = fp.yawOffsetDeg ?? 0;
+                const defaultStance = mode === 'vehicle' ? 1.55 : mode === 'quadruped' ? 0.56 : 0.36;
+                const defaultWheelBase = mode === 'vehicle' ? 2.3 : 1.25;
                 const patchFp = (p: Partial<FootprintTrailConfig>) =>
                   onUpdateObject(obj.id, (prev) => ({ ...prev, footprintTrail: { ...fp, ...p } }));
+                const updateDialFromPointer = (ev: React.PointerEvent<SVGSVGElement>) => {
+                  const rect = ev.currentTarget.getBoundingClientRect();
+                  const cx = rect.left + rect.width * 0.5;
+                  const cy = rect.top + rect.height * 0.5;
+                  const dx = ev.clientX - cx;
+                  const dy = ev.clientY - cy;
+                  if (dx * dx + dy * dy < 16) return;
+                  const deg = Math.round((Math.atan2(dx, -dy) * 180) / Math.PI);
+                  patchFp({ yawOffsetDeg: deg });
+                };
+                const rad = (yawOff * Math.PI) / 180;
+                const tipX = 48 + Math.sin(rad) * 32;
+                const tipY = 48 - Math.cos(rad) * 32;
                 return (
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     <label className="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
                       <input
                         type="checkbox"
@@ -5923,15 +6029,303 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         onChange={(e) => patchFp({ enabled: e.target.checked })}
                         className="accent-sky-400"
                       />
-                      <span>Dejar rastro de pisadas en el suelo / nieve</span>
+                      <span>Dejar rastro de huellas y polvo al moverse</span>
                     </label>
                     {fp.enabled && (
-                      <div className="space-y-1.5 rounded border border-sky-500/25 bg-sky-950/15 p-2">
+                      <div className="space-y-2 rounded border border-sky-500/25 bg-sky-950/15 p-2">
+                        <div>
+                          <label htmlFor="fp-mode" className="block text-[10px] text-zinc-400">
+                            Tipo de locomoción
+                          </label>
+                          <select
+                            id="fp-mode"
+                            value={mode}
+                            onChange={(e) => {
+                              const nextMode = e.target.value as FootprintMode3D;
+                              patchFp({
+                                mode: nextMode,
+                                stanceWidth: nextMode === 'vehicle' ? 1.55 : nextMode === 'quadruped' ? 0.56 : 0.36,
+                                wheelBase: nextMode === 'vehicle' ? 2.3 : 1.25,
+                                strideDistance: nextMode === 'vehicle' ? 0.52 : 0.9,
+                              });
+                            }}
+                            className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-xs text-zinc-100"
+                          >
+                            <option value="biped">Humanoide (Pie Izq. / Pie Der.)</option>
+                            <option value="quadruped">Animal (4 patas alternadas)</option>
+                            <option value="vehicle">Vehículo (Ruedas / Moto)</option>
+                          </select>
+                        </div>
+
+                        {/* Dirección visual interactiva */}
+                        <div className="rounded border border-[#2c2c38] bg-[#121216] p-2">
+                          <div className="mb-1.5 flex items-center justify-between">
+                            <span className="flex items-center gap-1 text-[10px] font-semibold text-sky-300">
+                              <Compass className="h-3 w-3" />
+                              Orientación visual de huella
+                            </span>
+                            <span className="font-mono text-[10px] text-zinc-300">{yawOff}°</span>
+                          </div>
+                          <div className="flex items-center gap-2.5">
+                            <svg
+                              width="96"
+                              height="96"
+                              viewBox="0 0 96 96"
+                              role="slider"
+                              aria-label="Brújula de dirección de huella"
+                              aria-valuemin={-180}
+                              aria-valuemax={180}
+                              aria-valuenow={yawOff}
+                              onPointerDown={(e) => {
+                                e.currentTarget.setPointerCapture(e.pointerId);
+                                updateDialFromPointer(e);
+                              }}
+                              onPointerMove={(e) => {
+                                if ((e.buttons & 1) === 1) updateDialFromPointer(e);
+                              }}
+                              className="shrink-0 cursor-crosshair select-none rounded bg-[#0c0c10]"
+                            >
+                              <circle cx="48" cy="48" r="40" fill="#141720" stroke="#2f3b52" strokeWidth="1.5" />
+                              <line x1="48" y1="8" x2="48" y2="88" stroke="#242938" strokeWidth="1" />
+                              <line x1="8" y1="48" x2="88" y2="48" stroke="#242938" strokeWidth="1" />
+                              <text x="48" y="16" textAnchor="middle" fill="#7dd3fc" fontSize="8" fontWeight="bold">FWD</text>
+                              <text x="82" y="51" textAnchor="middle" fill="#64748b" fontSize="7">+90</text>
+                              <text x="14" y="51" textAnchor="middle" fill="#64748b" fontSize="7">-90</text>
+                              <text x="48" y="85" textAnchor="middle" fill="#64748b" fontSize="7">180</text>
+                              {/* Silueta rotada según ángulo */}
+                              <g transform={`translate(48 48) rotate(${yawOff})`}>
+                                {mode === 'vehicle' ? (
+                                  <g fill="#38bdf8" fillOpacity="0.35" stroke="#38bdf8" strokeWidth="1.2">
+                                    <rect x="-7" y="-13" width="14" height="26" rx="3" />
+                                    <line x1="-5" y1="-6" x2="5" y2="-9" />
+                                    <line x1="-5" y1="2" x2="5" y2="-1" />
+                                    <line x1="-5" y1="10" x2="5" y2="7" />
+                                  </g>
+                                ) : mode === 'quadruped' ? (
+                                  <g fill="#38bdf8" fillOpacity="0.55">
+                                    <ellipse cx="0" cy="4" rx="7" ry="6" />
+                                    <ellipse cx="-8" cy="-5" rx="2.8" ry="4" />
+                                    <ellipse cx="-3" cy="-9" rx="2.8" ry="4" />
+                                    <ellipse cx="3" cy="-9" rx="2.8" ry="4" />
+                                    <ellipse cx="8" cy="-5" rx="2.8" ry="4" />
+                                  </g>
+                                ) : (
+                                  <g fill="#38bdf8" fillOpacity="0.5">
+                                    <ellipse cx="0" cy="-5" rx="6.5" ry="9" />
+                                    <ellipse cx="0" cy="9" rx="5" ry="5" />
+                                  </g>
+                                )}
+                              </g>
+                              <line x1="48" y1="48" x2={tipX} y2={tipY} stroke="#38bdf8" strokeWidth="2" strokeLinecap="round" />
+                              <circle cx={tipX} cy={tipY} r="4" fill="#38bdf8" stroke="#0c0c10" strokeWidth="1.5" />
+                            </svg>
+                            <div className="flex-1 space-y-1.5">
+                              <div className="grid grid-cols-2 gap-1">
+                                {[0, 90, -90, 180].map((ang) => (
+                                  <button
+                                    key={ang}
+                                    type="button"
+                                    onClick={() => patchFp({ yawOffsetDeg: ang })}
+                                    className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                      yawOff === ang
+                                        ? 'border-sky-400 bg-sky-500/25 text-sky-100'
+                                        : 'border-[#30303b] bg-[#17171d] text-zinc-300 hover:bg-[#22222b]'
+                                    }`}
+                                  >
+                                    {ang}°
+                                  </button>
+                                ))}
+                              </div>
+                              <NumberField
+                                id="fp-yaw-off"
+                                label="Giro °"
+                                value={yawOff}
+                                min={-180}
+                                max={180}
+                                step={5}
+                                onChange={(yawOffsetDeg) => patchFp({ yawOffsetDeg })}
+                              />
+                              <label className="flex items-center gap-1.5 text-[10px] text-zinc-300 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={fp.alignToMovement !== false}
+                                  onChange={(e) => patchFp({ alignToMovement: e.target.checked })}
+                                  className="accent-sky-400"
+                                />
+                                <span>Alinear al movimiento</span>
+                              </label>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Texturas PNG por pie / pata / rueda */}
+                        <div className="space-y-1.5 rounded border border-[#2c2c38] bg-[#121216] p-2">
+                          <div className="text-[10px] font-semibold text-zinc-300">
+                            {mode === 'biped'
+                              ? 'Imágenes PNG de Pie Izquierdo y Derecho'
+                              : mode === 'quadruped'
+                                ? 'Imágenes PNG por Pata (4 patas)'
+                                : 'Imágenes PNG de Rodadura / Neumático'}
+                          </div>
+                          {mode === 'biped' && (
+                            <div className="grid grid-cols-1 gap-1.5">
+                              <div>
+                                <label htmlFor="fp-tex-l" className="block text-[10px] text-zinc-400">
+                                  Pie Izquierdo (PNG)
+                                </label>
+                                <select
+                                  id="fp-tex-l"
+                                  value={fp.leftTextureAssetId ?? fp.textureAssetId ?? ''}
+                                  onChange={(e) => patchFp({ leftTextureAssetId: e.target.value || null })}
+                                  className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
+                                >
+                                  <option value="">Procedural (suela izquierda)</option>
+                                  {imageAssets.map((a) => (
+                                    <option key={a.id} value={a.id}>{a.name}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label htmlFor="fp-tex-r" className="block text-[10px] text-zinc-400">
+                                  Pie Derecho (PNG)
+                                </label>
+                                <select
+                                  id="fp-tex-r"
+                                  value={fp.rightTextureAssetId ?? fp.textureAssetId ?? ''}
+                                  onChange={(e) => patchFp({ rightTextureAssetId: e.target.value || null })}
+                                  className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
+                                >
+                                  <option value="">Procedural (suela derecha)</option>
+                                  {imageAssets.map((a) => (
+                                    <option key={a.id} value={a.id}>{a.name}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                          )}
+                          {mode === 'quadruped' && (
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <div>
+                                <label htmlFor="fp-tex-fl" className="block text-[10px] text-zinc-400">Del. Izq.</label>
+                                <select
+                                  id="fp-tex-fl"
+                                  value={fp.leftTextureAssetId ?? fp.textureAssetId ?? ''}
+                                  onChange={(e) => patchFp({ leftTextureAssetId: e.target.value || null })}
+                                  className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
+                                >
+                                  <option value="">Pata procedural</option>
+                                  {imageAssets.map((a) => (
+                                    <option key={a.id} value={a.id}>{a.name}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label htmlFor="fp-tex-fr" className="block text-[10px] text-zinc-400">Del. Der.</label>
+                                <select
+                                  id="fp-tex-fr"
+                                  value={fp.rightTextureAssetId ?? fp.textureAssetId ?? ''}
+                                  onChange={(e) => patchFp({ rightTextureAssetId: e.target.value || null })}
+                                  className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
+                                >
+                                  <option value="">Pata procedural</option>
+                                  {imageAssets.map((a) => (
+                                    <option key={a.id} value={a.id}>{a.name}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label htmlFor="fp-tex-rl" className="block text-[10px] text-zinc-400">Tras. Izq.</label>
+                                <select
+                                  id="fp-tex-rl"
+                                  value={fp.rearLeftTextureAssetId ?? ''}
+                                  onChange={(e) => patchFp({ rearLeftTextureAssetId: e.target.value || null })}
+                                  className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
+                                >
+                                  <option value="">Igual delantera</option>
+                                  {imageAssets.map((a) => (
+                                    <option key={a.id} value={a.id}>{a.name}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label htmlFor="fp-tex-rr" className="block text-[10px] text-zinc-400">Tras. Der.</label>
+                                <select
+                                  id="fp-tex-rr"
+                                  value={fp.rearRightTextureAssetId ?? ''}
+                                  onChange={(e) => patchFp({ rearRightTextureAssetId: e.target.value || null })}
+                                  className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
+                                >
+                                  <option value="">Igual delantera</option>
+                                  {imageAssets.map((a) => (
+                                    <option key={a.id} value={a.id}>{a.name}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                          )}
+                          {mode === 'vehicle' && (
+                            <div className="grid grid-cols-1 gap-1.5">
+                              <div>
+                                <label htmlFor="fp-tex-vf" className="block text-[10px] text-zinc-400">
+                                  Neumático Delantero / Único (PNG)
+                                </label>
+                                <select
+                                  id="fp-tex-vf"
+                                  value={fp.leftTextureAssetId ?? fp.textureAssetId ?? ''}
+                                  onChange={(e) => patchFp({ leftTextureAssetId: e.target.value || null })}
+                                  className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
+                                >
+                                  <option value="">Procedural (dibujo neumático)</option>
+                                  {imageAssets.map((a) => (
+                                    <option key={a.id} value={a.id}>{a.name}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label htmlFor="fp-tex-vr" className="block text-[10px] text-zinc-400">
+                                  Neumático Trasero (opcional)
+                                </label>
+                                <select
+                                  id="fp-tex-vr"
+                                  value={fp.rearLeftTextureAssetId ?? ''}
+                                  onChange={(e) => patchFp({ rearLeftTextureAssetId: e.target.value || null })}
+                                  className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
+                                >
+                                  <option value="">Igual neumático delantero</option>
+                                  {imageAssets.map((a) => (
+                                    <option key={a.id} value={a.id}>{a.name}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
                         <div className="grid grid-cols-2 gap-1.5">
-                          <NumberField id="fp-stride" label="Paso (m)" value={fp.strideDistance ?? 0.9} min={0.25} max={4} step={0.05} onChange={(strideDistance) => patchFp({ strideDistance })} />
+                          <NumberField
+                            id="fp-stance"
+                            label={mode === 'vehicle' ? 'Ancho ejes (m)' : 'Separación (m)'}
+                            value={fp.stanceWidth ?? defaultStance}
+                            min={0.05}
+                            max={6}
+                            step={0.05}
+                            onChange={(stanceWidth) => patchFp({ stanceWidth })}
+                          />
+                          {(mode === 'quadruped' || mode === 'vehicle') && (
+                            <NumberField
+                              id="fp-wheelbase"
+                              label="Largo ejes (m)"
+                              value={fp.wheelBase ?? defaultWheelBase}
+                              min={0.2}
+                              max={10}
+                              step={0.1}
+                              onChange={(wheelBase) => patchFp({ wheelBase })}
+                            />
+                          )}
+                          <NumberField id="fp-stride" label="Paso (m)" value={fp.strideDistance ?? (mode === 'vehicle' ? 0.52 : 0.9)} min={0.2} max={4} step={0.05} onChange={(strideDistance) => patchFp({ strideDistance })} />
                           <NumberField id="fp-size" label="Tamaño (m)" value={fp.size ?? 0.42} min={0.14} max={2.5} step={0.04} onChange={(size) => patchFp({ size })} />
                           <NumberField id="fp-life" label="Duración (s)" value={fp.lifetimeSec ?? 6} min={0.5} max={30} step={0.5} onChange={(lifetimeSec) => patchFp({ lifetimeSec })} />
-                          <NumberField id="fp-max" label="Máx. huellas" value={fp.maxDecals ?? 48} min={8} max={160} step={4} onChange={(maxDecals) => patchFp({ maxDecals: Math.round(maxDecals) })} />
+                          <NumberField id="fp-max" label="Máx. huellas" value={fp.maxDecals ?? 48} min={8} max={200} step={4} onChange={(maxDecals) => patchFp({ maxDecals: Math.round(maxDecals) })} />
                         </div>
                         <div className="grid grid-cols-2 gap-1.5 items-end">
                           <div>
@@ -5957,20 +6351,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                               className="h-7 w-full rounded border border-[#32323c] bg-[#141416] p-0.5"
                             />
                           </div>
-                        </div>
-                        <div>
-                          <label htmlFor="fp-tex" className="block text-[10px] text-zinc-400">Textura huella (PNG opcional)</label>
-                          <select
-                            id="fp-tex"
-                            value={fp.textureAssetId ?? ''}
-                            onChange={(e) => patchFp({ textureAssetId: e.target.value || null })}
-                            className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
-                          >
-                            <option value="">Procedural (suela/bota)</option>
-                            {imageAssets.map((a) => (
-                              <option key={a.id} value={a.id}>{a.name}</option>
-                            ))}
-                          </select>
                         </div>
                         <div className="flex items-center justify-between gap-2 pt-0.5">
                           <label className="flex items-center gap-1.5 text-[11px] text-zinc-200 cursor-pointer">
@@ -8005,16 +8385,28 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 aria-label="Perfil de optimización"
                 value={opt.preset ?? 'custom'}
                 onChange={(e) => {
-                  const preset = e.target.value as 'mobile' | 'pc' | 'custom';
+                  const preset = e.target.value as 'mobile' | 'pc' | 'open_world' | 'custom';
                   if (preset === 'mobile') {
                     patchOpt({
                       preset,
                       frustumCulling: true,
                       lodEnabled: true,
                       lodDistance: projectMode === '3d' ? 22 : 380,
+                      cullDistance: projectMode === '3d' ? 52 : 0,
                       fadeEnabled: true,
                       fadeStart: projectMode === '3d' ? 20 : 380,
                       fadeEnd: projectMode === '3d' ? 42 : 620,
+                    });
+                  } else if (preset === 'open_world') {
+                    patchOpt({
+                      preset,
+                      frustumCulling: true,
+                      lodEnabled: true,
+                      lodDistance: projectMode === '3d' ? 28 : 480,
+                      cullDistance: projectMode === '3d' ? 85 : 0,
+                      fadeEnabled: true,
+                      fadeStart: projectMode === '3d' ? 58 : 520,
+                      fadeEnd: projectMode === '3d' ? 85 : 780,
                     });
                   } else if (preset === 'pc') {
                     patchOpt({
@@ -8022,6 +8414,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       frustumCulling: true,
                       lodEnabled: false,
                       lodDistance: projectMode === '3d' ? 60 : 900,
+                      cullDistance: projectMode === '3d' ? 140 : 0,
                       fadeEnabled: false,
                       fadeStart: projectMode === '3d' ? 50 : 750,
                       fadeEnd: projectMode === '3d' ? 95 : 1100,
@@ -8032,6 +8425,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 }}
                 className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-xs text-zinc-100"
               >
+                <option value="open_world">Perfil: Mundo Abierto (60 FPS)</option>
                 <option value="mobile">Perfil: Móvil (Máximo FPS)</option>
                 <option value="pc">Perfil: PC / Escritorio</option>
                 <option value="custom">Perfil: Personalizado</option>
@@ -8050,6 +8444,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
             {projectMode === '3d' && (
               <>
+                <NumberField
+                  id={`opt-cull-${obj.id}`}
+                  label="Dist. desaparición (m)"
+                  value={opt.cullDistance ?? 0}
+                  min={0}
+                  max={1000}
+                  step={5}
+                  onChange={(cullDistance) => patchOpt({ preset: 'custom', cullDistance })}
+                />
                 <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
                   <input
                     type="checkbox"

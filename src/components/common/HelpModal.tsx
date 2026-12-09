@@ -19,6 +19,7 @@ import {
   EditorZonesDiagram,
   ExportPackageDiagram,
   GameFlow0To100Diagram,
+  Pro3dSystemsDiagram,
   RulesPipelineDiagram,
   UiCanvasPipelineDiagram,
 } from './HelpVisualDiagrams';
@@ -99,9 +100,9 @@ const HELP_TABS: HelpTabDef[] = [
   {
     id: 'pro3d',
     step: '90%',
-    label: 'Motor 3D, Terreno, VFX e IA',
-    keywords: '3d rotar alambre vista arriba lateral terreno agua csg soft body vehiculos navmesh ia vfx particulas lod',
-    summary: 'Cámara fluida, vista alambre/arriba/lateral, terreno, agua, vehículos 4R, NavMesh y VFX.',
+    label: 'Motor 3D, Terreno, Física y Mundo Abierto',
+    keywords: '3d rotar alambre vista arriba lateral terreno agua csg soft body tela soga cadena estudio anclas huellas brujula animal vehiculo polvo vehiculos navmesh ia vfx particulas lod mundo abierto chunks culling 60 fps',
+    summary: 'Cámara fluida, Huellas 2.0 con brújula, Estudio Soft-Body real y Mundo Abierto a 60 FPS.',
     icon: Box,
   },
   {
@@ -521,29 +522,47 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
               <div className="space-y-4">
                 <div>
                   <h3 className="text-base font-bold text-white">
-                    Motor 3D Pro: Cámara Fluida, Terreno, Física y VFX
+                    Motor 3D Pro: Huellas 2.0, Soft-Body Real y Mundo Abierto 60 FPS
                   </h3>
                   <p className="mt-1 text-zinc-400">
-                    Construye mundos 3D optimizados con herramientas de nivel profesional directamente desde el navegador.
+                    Construye mundos 3D con físicas deformables sobre tus propios objetos, rastros detallados y optimización automática por cámara y chunks.
                   </p>
                 </div>
 
+                <Pro3dSystemsDiagram />
+
                 <div className="grid gap-3 md:grid-cols-2">
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-sky-300">Visor 3D Fluido y Modos de Vista</h4>
+                    <h4 className="font-semibold text-emerald-300">Huellas 3D 2.0 (Humanoide, Animal y Vehículo)</h4>
                     <ul className="mt-2 list-disc space-y-1.5 pl-4">
-                      <li><strong>Rotación y desplazamiento fluidos:</strong> orbita con clic derecho/arrastre y haz zoom sin bloqueos.</li>
-                      <li><strong>Botones rápidos de vista:</strong> cambia al instante entre vista <strong>Perspectiva</strong>, <strong>Desde Arriba</strong> y <strong>Lateral</strong>; al volver a rotar regresa automáticamente a órbita libre.</li>
-                      <li><strong>Vista Alambre / Malla:</strong> activa el botón <em>Alambre</em> para inspeccionar polígonos, colisiones y optimizar el rendimiento.</li>
+                      <li><strong>Brújula visual y flecha 3D:</strong> orienta exactamente hacia dónde apuntan tus pisadas (<code>0°</code>, <code>90°</code>, <code>-90°</code>, <code>180°</code>) viendo la flecha en tiempo real sobre el suelo.</li>
+                      <li><strong>3 modos de locomoción:</strong> <em>Humanoide</em> (pie izquierdo y derecho con PNG independiente), <em>Animal 4 patas</em> (DI→TD→DD→TI) y <em>Vehículo</em> (4 ruedas o moto).</li>
+                      <li><strong>Polvo suave al pisar:</strong> activa <em>Polvo al pisar</em> para emitir nubes difuminadas de polvo con cada huella.</li>
                     </ul>
                   </div>
 
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-purple-300">Terreno, Agua, Vehículos, NavMesh y VFX</h4>
+                    <h4 className="font-semibold text-purple-300">Estudio Visual Soft-Body (Tela, Soga y Cadena)</h4>
                     <ul className="mt-2 list-disc space-y-1.5 pl-4">
-                      <li><strong>Terreno + Agua:</strong> esculpe elevaciones, pinta texturas (hierba/roca/arena), dispersa vegetación y coloca agua reactiva con ondas y espuma.</li>
-                      <li><strong>CSG, Soft-Body y Vehículos 4R:</strong> combina mallas, simula cuerpos blandos y configura coches de 4 ruedas con suspensión y giro Ackermann.</li>
-                      <li><strong>NavMesh IA y Estudio VFX:</strong> hornea rutas automáticas A* evitando obstáculos y combina capas de partículas sin código. Activa <em>Frustum Culling</em> y <em>LOD</em> para mantener 60 FPS.</li>
+                      <li><strong>Malla real del objeto:</strong> activa <em>Soft-Body</em> en tu plano, cilindro, bandera o modelo GLB y el motor subdivide y deforma su propia malla (sin esferas falsas).</li>
+                      <li><strong>Estudio interactivo:</strong> pulsa <em>Abrir Estudio Visual Soft-Body</em> para orbitar en 3D, probar ráfagas de viento, ver huesos dinámicos y elegir qué bordes o extremos quedan anclados.</li>
+                      <li><strong>Terreno, Agua y Vehículos 4R:</strong> esculpe terreno, pinta hierba con viento y configura coches con suspensión Ackermann.</li>
+                    </ul>
+                  </div>
+
+                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
+                    <h4 className="font-semibold text-sky-300">Optimización Mundo Abierto (60 FPS)</h4>
+                    <ul className="mt-2 list-disc space-y-1.5 pl-4">
+                      <li><strong>Chunks espaciales 18×18m:</strong> la hierba, flores, arbustos y árboles dispersados se dividen por sectores; todo lo que queda detrás de la cámara o lejos desaparece al instante sin coste de GPU.</li>
+                      <li><strong>Perfil Mundo Abierto (60 FPS):</strong> aplica en un clic <em>Frustum Culling</em>, <em>LOD</em> y <em>Dist. desaparición (m)</em> a cualquier edificio, árbol o enemigo del nivel.</li>
+                    </ul>
+                  </div>
+
+                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
+                    <h4 className="font-semibold text-amber-300">Visor 3D, NavMesh IA y Estudio VFX</h4>
+                    <ul className="mt-2 list-disc space-y-1.5 pl-4">
+                      <li><strong>Cámara fluida y vistas rápidas:</strong> cambia entre <em>Perspectiva</em>, <em>Desde Arriba</em>, <em>Lateral</em> y modo <em>Alambre</em> para revisar polígonos.</li>
+                      <li><strong>NavMesh IA y VFX:</strong> hornea rutas automáticas A* evitando obstáculos y combina partículas con paridad 1:1 al exportar a HTML5.</li>
                     </ul>
                   </div>
                 </div>
