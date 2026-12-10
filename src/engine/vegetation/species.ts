@@ -518,6 +518,8 @@ export interface ResolvedWindFoliageConfig {
   shakeVsBend: number;
   interactionRadius: number;
   trampleRecoverySec: number;
+  interactionMode: 'player_auto' | 'selected' | 'all_actors';
+  interactionTargetIds: string[];
   avoidRoads: boolean;
   avoidWater: boolean;
   maxSlopeDeg: number;
@@ -595,6 +597,13 @@ export function resolveWindFoliageConfig(
     shakeVsBend: Math.max(0, Math.min(1, cfg?.shakeVsBend ?? wind.shakeVsBend)),
     interactionRadius: cfg?.interactionRadius ?? preset.interactionRadius,
     trampleRecoverySec: Math.max(0, cfg?.trampleRecoverySec ?? wind.trampleRecoverySec),
+    interactionMode:
+      cfg?.interactionMode === 'selected' || cfg?.interactionMode === 'all_actors'
+        ? cfg.interactionMode
+        : 'player_auto',
+    interactionTargetIds: Array.isArray(cfg?.interactionTargetIds)
+      ? cfg!.interactionTargetIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
+      : [],
     avoidRoads: placement.avoidRoads,
     avoidWater: placement.avoidWater,
     maxSlopeDeg: placement.maxSlopeDeg,
@@ -613,4 +622,36 @@ export function resolveWindFoliageConfig(
     placement,
     instances: Array.isArray(cfg?.instances) ? cfg!.instances : [],
   };
+}
+
+export interface VegetationActorCandidate {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  radius?: number;
+  isPlayer?: boolean;
+  isDynamic?: boolean;
+}
+
+/**
+ * Filtra qué personajes/objetos de la escena interactúan realmente con este parche de vegetación.
+ * - 'player_auto': jugador principal + cualquier objeto añadido explícitamente en interactionTargetIds.
+ * - 'selected': únicamente los objetos elegidos con + en interactionTargetIds.
+ * - 'all_actors': todos los actores dinámicos (jugadores, NPCs, vehículos) + añadidos.
+ */
+export function resolveVegetationInteractingActors(
+  cfg: Pick<ResolvedWindFoliageConfig, 'interactionMode' | 'interactionTargetIds'>,
+  candidates: ReadonlyArray<VegetationActorCandidate>
+): VegetationActorCandidate[] {
+  const mode = cfg.interactionMode ?? 'player_auto';
+  const selectedSet = new Set(cfg.interactionTargetIds ?? []);
+  if (mode === 'selected') {
+    if (selectedSet.size === 0) return [];
+    return candidates.filter((c) => selectedSet.has(c.id));
+  }
+  if (mode === 'all_actors') {
+    return candidates.filter((c) => Boolean(c.isPlayer || c.isDynamic || selectedSet.has(c.id)));
+  }
+  return candidates.filter((c) => Boolean(c.isPlayer || selectedSet.has(c.id)));
 }

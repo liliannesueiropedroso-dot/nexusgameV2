@@ -38,8 +38,7 @@ import {
   getProceduralStepDustTexture,
   getProceduralTireTrackTexture,
   resolveFootprintTextureAssetId,
-  sampleGroundNormal3D,
-  sampleGroundSurfaceKind3D,
+  sampleFootprintGround3D,
   stepFootprintTrail,
   type FootprintSlotKey,
   type FootprintTrailState,
@@ -95,7 +94,13 @@ import {
   groundHeightAt,
 } from '../../engine/three3d/terrainSystem';
 import {
+  applyVegetationWindShader,
   createUnifiedVegetationField,
+  createVegetationWindUniforms,
+  resolveVegetationInteractingActors,
+  resolveWindFoliageConfig,
+  VegetationTrampleTracker,
+  type VegetationActorCandidate,
   type VegetationFieldHandle,
 } from '../../engine/vegetation';
 import {
@@ -1366,10 +1371,113 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     const scratchMat = new THREE.Matrix4();
     const objCullFrustum = new THREE.Frustum();
     const objCullSphere = new THREE.Sphere();
+    const cullLocalBox = new THREE.Box3();
+    const cullLocalChildBox = new THREE.Box3();
+    const cullLocalSphere = new THREE.Sphere();
+    const cullRelMat = new THREE.Matrix4();
+    const camFadeRaycaster = new THREE.Raycaster();
+    const camFadeOrigin = new THREE.Vector3();
+    const camFadeSampleTarget = new THREE.Vector3();
+    const camFadeDir = new THREE.Vector3();
+    const camFadeRight = new THREE.Vector3();
+    const camFadeUp = new THREE.Vector3();
+    const camFadeForward = new THREE.Vector3();
+    const camFadeWorldUp = new THREE.Vector3(0, 1, 0);
+    const interiorFadingMeshes = new Map<THREE.Mesh, number>();
     const sbSyncPos = new THREE.Vector3();
     const sbSyncQuat = new THREE.Quaternion();
     const sbSyncRigid = new THREE.Matrix4();
     const sbUnitOne = new THREE.Vector3(1, 1, 1);
+
+    const getLocalCullBounds = (rootNode: THREE.Object3D): { cx: number; cy: number; cz: number; r: number } => {
+      const cached = rootNode.userData.__nxLocalCullCache as
+        | { cx: number; cy: number; cz: number; r: number }
+        | undefined;
+      if (cached) return cached;
+      cullLocalBox.makeEmpty();
+      let foundMesh = false;
+      rootNode.traverse((ch) => {
+        const m = ch as THREE.Mesh;
+        if (!m.isMesh || !m.geometry) return;
+        foundMesh = true;
+        if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+        if (!m.geometry.boundingBox) return;
+        cullLocalChildBox.copy(m.geometry.boundingBox);
+        if (m !== rootNode) {
+          cullRelMat.identity();
+          let cur: THREE.Object3D | null = m;
+          const chain: THREE.Object3D[] = [];
+          while (cur && cur !== rootNode) {
+            chain.push(cur);
+            cur = cur.parent;
+          }
+          for (let i = chain.length - 1; i >= 0; i--) {
+            chain[i].updateMatrix();
+            cullRelMat.multiply(chain[i].matrix);
+          }
+          cullLocalChildBox.applyMatrix4(cullRelMat);
+        }
+        cullLocalBox.union(cullLocalChildBox);
+      });
+      if (!foundMesh || cullLocalBox.isEmpty()) {
+        return { cx: 0, cy: 0, cz: 0, r: 2.2 };
+      }
+      cullLocalBox.getBoundingSphere(cullLocalSphere);
+      const res = {
+        cx: cullLocalSphere.center.x,
+        cy: cullLocalSphere.center.y,
+        cz: cullLocalSphere.center.z,
+        r: Math.max(1.5, cullLocalSphere.radius),
+      };
+      rootNode.userData.__nxLocalCullCache = res;
+      return res;
+    };
+
+    const applyInteriorFadeToMesh = (meshNode: THREE.Mesh, alpha: number, restoreOriginal: boolean) => {
+      if (!meshNode.material) return;
+      if (!meshNode.userData.__nxFadeCloned) {
+        if (Array.isArray(meshNode.material)) {
+          meshNode.material = meshNode.material.map((m) => {
+            const cl = m.clone();
+            disposer.trackMaterial(cl);
+            return cl;
+          });
+        } else {
+          const cl = meshNode.material.clone();
+          disposer.trackMaterial(cl);
+          meshNode.material = cl;
+        }
+        meshNode.userData.__nxFadeCloned = true;
+      }
+      const mats = Array.isArray(meshNode.material) ? meshNode.material : [meshNode.material];
+      for (const m of mats) {
+        if (!m || typeof m.opacity !== 'number') continue;
+        if (!m.userData.__nxOrigFadeSaved) {
+          m.userData.__nxOrigOpacity = m.opacity;
+          m.userData.__nxOrigTransparent = m.transparent;
+          m.userData.__nxOrigDepthWrite = m.depthWrite;
+          m.userData.__nxOrigFadeSaved = true;
+        }
+        const origOpacity = Number(m.userData.__nxOrigOpacity ?? 1);
+        const origTransparent = Boolean(m.userData.__nxOrigTransparent ?? false);
+        const origDepthWrite = Boolean(m.userData.__nxOrigDepthWrite ?? true);
+        if (restoreOriginal) {
+          const changedTrans = m.transparent !== origTransparent;
+          m.opacity = origOpacity;
+          m.transparent = origTransparent;
+          m.depthWrite = origDepthWrite;
+          if (changedTrans) m.needsUpdate = true;
+        } else {
+          const targetOp = Math.min(origOpacity, Math.max(0, Math.min(1, alpha)));
+          const needTrans = origTransparent || targetOp < 0.995;
+          const changedTrans = m.transparent !== needTrans;
+          m.transparent = needTrans;
+          m.opacity = targetOp;
+          m.depthWrite = targetOp > 0.92 ? origDepthWrite : false;
+          if (changedTrans) m.needsUpdate = true;
+        }
+      }
+    };
 
     // GPU Particle buffer (hasta 2000 partículas)
     const MAX_GPU_PARTICLES = 2000;
@@ -2150,8 +2258,36 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                     }
                   });
                   if (!srcGeo || !srcMat) return;
-                  disposer.trackGeometry(srcGeo);
-                  disposer.trackMaterial(srcMat);
+                  const geo3d = srcGeo as THREE.BufferGeometry;
+                  const mat3d = srcMat as THREE.Material;
+                  disposer.trackGeometry(geo3d);
+                  disposer.trackMaterial(mat3d);
+                  const resolvedFCfg = resolveWindFoliageConfig(fCfg);
+                  const isTreeScatter = resolvedFCfg.kind === 'tree';
+                  if (!geo3d.boundingBox) geo3d.computeBoundingBox();
+                  const glbBb = geo3d.boundingBox;
+                  const glbBaseY = glbBb ? glbBb.min.y : 0;
+                  const glbRefH = glbBb ? Math.max(0.25, glbBb.max.y - glbBb.min.y) : 1.0;
+                  const glbPosAttr = geo3d.getAttribute('position');
+                  const glbLeafMask = geo3d.getAttribute('aLeafMask')
+                    ? null
+                    : new THREE.BufferAttribute(new Float32Array(glbPosAttr ? glbPosAttr.count : 0), 1);
+                  const glbUniforms = !isTreeScatter
+                    ? createVegetationWindUniforms(resolvedFCfg, {
+                        baseY: glbBaseY,
+                        refHeight: glbRefH,
+                        trunkAnchorFrac: 0.0,
+                      })
+                    : null;
+                  const glbTrample = !isTreeScatter ? new VegetationTrampleTracker() : null;
+                  const vegMat: THREE.Material = !isTreeScatter && glbUniforms
+                    ? (() => {
+                        const cloned = mat3d.clone();
+                        applyVegetationWindShader(cloned, glbUniforms, `prev_glb_${obj.id}`);
+                        return disposer.trackMaterial(cloned);
+                      })()
+                    : mat3d;
+
                   const CHUNK_SZ = 18;
                   const chunkMap = new Map<string, typeof fCfg.instances>();
                   for (const inst of fCfg.instances) {
@@ -2163,7 +2299,18 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                   const farD = Math.max(20, fCfg.lodFar ?? 95);
                   const scatterChunks: Array<{ instMesh: THREE.InstancedMesh; center: THREE.Vector3; radius: number }> = [];
                   for (const chunkInsts of chunkMap.values()) {
-                    const instMesh = new THREE.InstancedMesh(srcGeo, srcMat, chunkInsts.length);
+                    const cGeom = new THREE.BufferGeometry();
+                    cGeom.index = geo3d.index;
+                    cGeom.attributes = { ...geo3d.attributes };
+                    if (glbLeafMask) cGeom.setAttribute('aLeafMask', glbLeafMask);
+                    const varArr = new Float32Array(chunkInsts.length);
+                    for (let vi = 0; vi < chunkInsts.length; vi++) {
+                      varArr[vi] = ((chunkInsts[vi].seed ?? vi * 17) % 997) / 997;
+                    }
+                    cGeom.setAttribute('aVariant', new THREE.InstancedBufferAttribute(varArr, 1));
+                    disposer.trackGeometry(cGeom);
+
+                    const instMesh = new THREE.InstancedMesh(cGeom, vegMat, chunkInsts.length);
                     instMesh.castShadow = !software;
                     instMesh.receiveShadow = !software;
                     instMesh.frustumCulled = true;
@@ -2208,21 +2355,49 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                   const cProj = new THREE.Matrix4();
                   const cFrust = new THREE.Frustum();
                   const cSph = new THREE.Sphere();
-                  const glbFolHandle = {
+                  const glbFolHandle: VegetationFieldHandle = {
                     mesh: scatterGroup,
-                    uniforms: {} as VegetationFieldHandle['uniforms'],
-                    uniformsList: [],
+                    uniforms: glbUniforms ?? ({} as VegetationFieldHandle['uniforms']),
+                    uniformsList: glbUniforms ? [glbUniforms] : [],
                     disposableGeometries: [],
                     disposableMaterials: [],
-                    resolvedConfig: {} as VegetationFieldHandle['resolvedConfig'],
-                    trampleTracker: null as unknown as VegetationFieldHandle['trampleTracker'],
+                    resolvedConfig: resolvedFCfg,
+                    trampleTracker: (glbTrample ?? null) as unknown as VegetationFieldHandle['trampleTracker'],
                     getCullingStats: () => ({
                       totalInstances: fCfg.instances.length,
                       visibleInstances: scatterChunks.reduce((acc, c) => acc + (c.instMesh.visible ? c.instMesh.count : 0), 0),
                       totalChunks: scatterChunks.length,
                       visibleChunks: scatterChunks.filter((c) => c.instMesh.visible).length,
                     }),
-                    update: (_t: number, _dt: number, camPos?: { x: number; y: number; z: number } | null, _p?: { x: number; y: number; z: number } | null, cam?: THREE.Camera | null) => {
+                    update: (
+                      t: number,
+                      dt: number,
+                      camPos?: { x: number; y: number; z: number } | null,
+                      pPos?:
+                        | { x: number; y: number; z: number }
+                        | ReadonlyArray<{ x: number; y: number; z: number; radius?: number }>
+                        | null,
+                      cam?: THREE.Camera | null
+                    ) => {
+                      if (glbUniforms) {
+                        glbUniforms.uTime.value = t;
+                        const actors = Array.isArray(pPos) ? pPos : pPos ? [pPos] : [];
+                        const primaryP = actors[0] ?? null;
+                        if (primaryP) {
+                          glbUniforms.uPlayerPos.value.set(primaryP.x, primaryP.y, primaryP.z);
+                        } else {
+                          glbUniforms.uPlayerPos.value.set(9999, -999, 9999);
+                        }
+                        if (glbTrample && resolvedFCfg.trampleRecoverySec > 0) {
+                          if (actors.length > 0) {
+                            glbTrample.recordActorPositions(actors, resolvedFCfg.interactionRadius * 0.72, 0.85);
+                          }
+                          glbTrample.step(dt, resolvedFCfg.trampleRecoverySec);
+                        }
+                        if (glbTrample) {
+                          glbTrample.writeToVector4Array(glbUniforms.uTramplePoints.value);
+                        }
+                      }
                       if (cam) {
                         cam.updateMatrixWorld();
                         cProj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
@@ -2450,6 +2625,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                     hasSkelOnly = mCnt === 0 && bCnt > 0;
                   }
                   holder.add(loaded.root);
+                  delete holder.userData.__nxLocalCullCache;
                   mountedRoot = loaded.root;
                   loadedRoots.set(targetObj.id, loaded.root);
                   if (!cancelled && targetObj.softBody?.enabled) {
@@ -2505,13 +2681,16 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                     ((targetObj.physics3d?.bodyType ?? 'static') !== 'dynamic' &&
                       targetObj.physics3d?.cameraCollision !== 'never');
                   if (needsExactOrCamTri) {
-                    holder.position.set(targetState.t3.x, targetState.t3.y, targetState.t3.z);
+                    const worldTrPose = targetObj.parentId
+                      ? getWorldTransform3D(targetObj, buildObjectMap(currentScene3d.objects))
+                      : targetState.t3;
+                    holder.position.set(worldTrPose.x, worldTrPose.y, worldTrPose.z);
                     holder.rotation.set(
-                      THREE.MathUtils.degToRad(targetState.t3.rx),
-                      THREE.MathUtils.degToRad(targetState.t3.ry),
-                      THREE.MathUtils.degToRad(targetState.t3.rz)
+                      THREE.MathUtils.degToRad(worldTrPose.rx),
+                      THREE.MathUtils.degToRad(worldTrPose.ry),
+                      THREE.MathUtils.degToRad(worldTrPose.rz)
                     );
-                    holder.scale.set(targetState.t3.sx, targetState.t3.sy, targetState.t3.sz);
+                    holder.scale.set(worldTrPose.sx, worldTrPose.sy, worldTrPose.sz);
                     sim3d.registerObjectTrimesh(targetObj.id, extractWorldTrimeshFromObject3D(holder));
                     if (targetObj.physics3d?.shape === 'mesh_exact' || m3.shape === 'arch') {
                       addPreviewColWireframe(targetObj, holder);
@@ -2919,7 +3098,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         const nextSim = createSoftBodySimulation(sbCfg, sbSyncPos.x, sbSyncPos.y, sbSyncPos.z, bounds);
         syncSoftBodyPinnedOrigin(nextSim, sbSyncPos.x, sbSyncPos.y, sbSyncPos.z, sbOwner.t3.ry, sbSyncRigid.elements);
         for (let wi = 0; wi < 12; wi++) {
-          stepSoftBodySimulation(nextSim, 0.016, () => -999);
+          stepSoftBodySimulation(nextSim, 0.016, (wx, wz) => groundHeightAt(targetScene, wx, wz));
         }
         sim3d.softBodySims.set(sbId, nextSim);
 
@@ -3316,9 +3495,39 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           }
         }
 
-        const playerWorldVeg = playerActor ? playerActor.t3 : null;
+        const vegCandidates: VegetationActorCandidate[] = [];
+        for (const o of sim3d.objects) {
+          if (!o.visible) continue;
+          const isPlayer = Boolean(playerActor && o.id === playerActor.id);
+          const isDyn = Boolean(
+            isPlayer ||
+              o.source.vehicle?.enabled ||
+              o.source.aiAgent?.enabled ||
+              o.source.physics3d?.bodyType === 'dynamic' ||
+              o.source.components.some(
+                (c) =>
+                  c.enabled &&
+                  (c.type === 'chase_player' ||
+                    c.type === 'patrol' ||
+                    c.type === 'wander' ||
+                    c.type === 'ai.enemy_chaser')
+              )
+          );
+          const sx = Math.abs(o.t3.sx ?? 1);
+          const sz = Math.abs(o.t3.sz ?? 1);
+          vegCandidates.push({
+            id: o.id,
+            x: o.t3.x,
+            y: o.t3.y,
+            z: o.t3.z,
+            radius: Math.max(0.55, Math.min(3.5, Math.max(sx, sz) * 0.75)),
+            isPlayer,
+            isDynamic: isDyn,
+          });
+        }
         for (const fh of activeFoliageHandles) {
-          fh.update(simElapsed, dt, camera.position, playerWorldVeg, camera);
+          const interacting = resolveVegetationInteractingActors(fh.resolvedConfig, vegCandidates);
+          fh.update(simElapsed, dt, camera.position, interacting, camera);
         }
 
         const simObjById = new Map(sim3d.objects.map((o) => [o.id, o]));
@@ -3402,10 +3611,8 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           }
         }
 
-        // Actualizar Huellas 3D / Nieve / Arena por objeto configurado
+        // Actualizar Huellas 3D / Nieve / Arena por objeto configurado (excluyendo Soft-Body y respetando filtro de superficies)
         if (footprintSystems.size > 0) {
-          const groundSceneProxy = { ...currentScene3d, objects: sim3d.objects.filter((o) => o.visible).map((o) => o.source) };
-          const groundFn = (wx: number, wz: number) => groundHeightAt(groundSceneProxy, wx, wz);
           for (const [fpId, fpSys] of footprintSystems.entries()) {
             const fpOwner = simObjById.get(fpId);
             const fpCfg = fpOwner?.source.footprintTrail;
@@ -3413,9 +3620,10 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               for (const m of fpSys.meshes) m.visible = false;
               continue;
             }
-            const gY = groundFn(fpOwner.t3.x, fpOwner.t3.z);
-            const gNorm = sampleGroundNormal3D(groundFn, fpOwner.t3.x, fpOwner.t3.z);
-            const surfKind = sampleGroundSurfaceKind3D(sim3d.objects, fpOwner.t3.x, fpOwner.t3.z);
+            const sampledG = sampleFootprintGround3D(sim3d.objects, fpOwner.t3.x, fpOwner.t3.z, fpOwner.t3.y, fpId);
+            const gY = sampledG.groundY;
+            const gNorm = sampledG.normal;
+            const surfKind = sampledG.surfaceKind;
             const fpRes = stepFootprintTrail(
               fpSys.state,
               {
@@ -3425,8 +3633,12 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                 vx: fpOwner.vx,
                 vz: fpOwner.vz,
                 yawDeg: fpOwner.t3.ry,
-                isGrounded: fpOwner.isGrounded || Math.abs(fpOwner.t3.y - gY) <= Math.max(0.65, Math.abs(fpOwner.t3.sy) * 0.65),
+                isGrounded:
+                  fpOwner.isGrounded ||
+                  (sampledG.surfaceObjectId !== null && Math.abs(fpOwner.t3.y - gY) <= Math.max(0.65, Math.abs(fpOwner.t3.sy) * 0.65)),
                 surfaceKind: surfKind,
+                surfaceObjectId: sampledG.surfaceObjectId,
+                onSoftBody: false,
                 groundY: gY,
                 normal: gNorm,
               },
@@ -3792,15 +4004,28 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               opt?.frustumCulling === false;
 
             if (showObj && !skipFrustumObj) {
+              const cBounds = getLocalCullBounds(mesh);
+              const wPose = objState.source.parentId ? getWorldTransform3D(objState.source, buildObjectMap(currentScene3d.objects)) : objState.t3;
               const maxSc = Math.max(
                 1.0,
-                Math.abs(objState.t3.sx || 1),
-                Math.abs(objState.t3.sy || 1),
-                Math.abs(objState.t3.sz || 1)
+                Math.abs(wPose.sx || 1),
+                Math.abs(wPose.sy || 1),
+                Math.abs(wPose.sz || 1)
               );
-              objCullSphere.center.set(objState.t3.x, objState.t3.y, objState.t3.z);
-              objCullSphere.radius = maxSc * 1.65;
-              if (!objCullFrustum.intersectsSphere(objCullSphere)) {
+              const worldRadius = Math.max(2.5, cBounds.r * maxSc * 1.35 + 1.5);
+              objCullSphere.center.set(
+                wPose.x + cBounds.cx * (wPose.sx || 1),
+                wPose.y + cBounds.cy * (wPose.sy || 1),
+                wPose.z + cBounds.cz * (wPose.sz || 1)
+              );
+              objCullSphere.radius = worldRadius;
+              const distToCamCull = Math.hypot(
+                objCullSphere.center.x - camPos.posX,
+                objCullSphere.center.y - camPos.posY,
+                objCullSphere.center.z - camPos.posZ
+              );
+              // Evitar que casas, interiores o elementos grandes desaparezcan cerca o alrededor de la cámara
+              if (distToCamCull > worldRadius + 8.0 && !objCullFrustum.intersectsSphere(objCullSphere)) {
                 showObj = false;
               }
             }
@@ -4051,6 +4276,125 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         }
         camera.lookAt(cs.lookAtX, cs.lookAtY, cs.lookAtZ);
         sharedAudioEngine.updateListener3D(cs.posX, cs.posY, cs.posZ);
+
+        // Raycasting de oclusión en interiores: desvanece gradualmente techos y paredes entre cámara y jugador
+        {
+          const activeCamObjFade =
+            sim3d.objects.find((o) => o.id === sim3d.cameraState.activeCameraId) ??
+            sim3d.objects.find((o) => o.type === 'camera_3d') ??
+            null;
+          const activeCamCfgFade = activeCamObjFade?.source.camera3d ?? currentScene3d.cameraConfig?.smartCamera;
+          const fadeEnabled = activeCamCfgFade?.interiorFadeEnabled !== false;
+          const fadeMode = activeCamCfgFade?.mode ?? 'smooth_follow';
+          const fadeTargetAlpha = Math.max(0, Math.min(1, activeCamCfgFade?.interiorFadeOpacity ?? 0.25));
+          const occludedThisFrame = new Set<THREE.Mesh>();
+
+          if (fadeEnabled && fadeMode !== 'first_person' && fadeTargetAlpha < 0.99) {
+            const fadeTgtRef = activeCamCfgFade?.targetObjectId;
+            const fadeTgtObj =
+              (fadeTgtRef
+                ? sim3d.objects.find((o) => o.id === fadeTgtRef || o.name === fadeTgtRef)
+                : null) ?? playerActor;
+            const mountedVehId = sim3d.getMountedActorId?.() ?? null;
+            const tgtMinY = fadeTgtObj ? fadeTgtObj.t3.y + 0.25 : cs.lookAtY - 0.55;
+            if (fadeTgtObj) {
+              camFadeOrigin.set(fadeTgtObj.t3.x, fadeTgtObj.t3.y + 0.95, fadeTgtObj.t3.z);
+            } else {
+              camFadeOrigin.set(cs.lookAtX, cs.lookAtY, cs.lookAtZ);
+            }
+
+            const candidateRoots: THREE.Object3D[] = [];
+            for (const cand of sim3d.objects) {
+              if (!cand.visible || cand.type !== 'mesh_3d') continue;
+              if (fadeTgtObj && cand.id === fadeTgtObj.id) continue;
+              if (mountedVehId && cand.id === mountedVehId) continue;
+              const cm3 = cand.source.mesh3d;
+              if (cm3?.shape === 'terrain' || cm3?.shape === 'water' || cm3?.shape === 'grass_field') continue;
+              if (cand.source.softBody?.enabled) continue;
+              const cp3 = cand.source.physics3d;
+              if (cp3?.isTrigger || cp3?.bodyType === 'dynamic' || cp3?.cameraCollision === 'never') continue;
+              if (cand.source.optimization?.fadeEnabled) continue;
+              const cMesh = meshBindings.get(cand.id);
+              if (cMesh && cMesh.visible) candidateRoots.push(cMesh);
+            }
+
+            if (candidateRoots.length > 0) {
+              camera.updateMatrixWorld(true);
+              camFadeForward.subVectors(camera.position, camFadeOrigin);
+              const baseDist = camFadeForward.length();
+              if (baseDist > 0.25) {
+                camFadeForward.multiplyScalar(1 / baseDist);
+                camFadeRight.crossVectors(camFadeForward, camFadeWorldUp);
+                if (camFadeRight.lengthSq() < 1e-4) camFadeRight.set(1, 0, 0);
+                else camFadeRight.normalize();
+                camFadeUp.crossVectors(camFadeRight, camFadeForward).normalize();
+
+                const rayOffsets: Array<[number, number]> = [
+                  [0, 0],
+                  [0.36, 0],
+                  [-0.36, 0],
+                  [0, 0.28],
+                  [0, -0.22],
+                ];
+                for (let ri = 0; ri < rayOffsets.length; ri++) {
+                  const [oxR, oyU] = rayOffsets[ri];
+                  camFadeSampleTarget
+                    .copy(camera.position)
+                    .addScaledVector(camFadeRight, oxR)
+                    .addScaledVector(camFadeUp, oyU);
+                  camFadeDir.subVectors(camFadeSampleTarget, camFadeOrigin);
+                  const segLen = camFadeDir.length();
+                  if (segLen < 0.2) continue;
+                  camFadeDir.multiplyScalar(1 / segLen);
+                  camFadeRaycaster.set(camFadeOrigin, camFadeDir);
+                  camFadeRaycaster.near = 0.08;
+                  camFadeRaycaster.far = Math.max(0.15, segLen - 0.12);
+                  const hits = camFadeRaycaster.intersectObjects(candidateRoots, true);
+                  for (let hi = 0; hi < hits.length; hi++) {
+                    const hitObj = hits[hi].object as THREE.Mesh;
+                    if (!hitObj?.isMesh) continue;
+                    if (hits[hi].point.y < tgtMinY) continue;
+                    occludedThisFrame.add(hitObj);
+                  }
+                }
+
+                // Rayo vertical corto sobre la cabeza solo cuando la cámara está por encima de ese techo
+                if (camera.position.y > camFadeOrigin.y + 0.35) {
+                  camFadeRaycaster.set(camFadeOrigin, camFadeWorldUp);
+                  camFadeRaycaster.near = 0.15;
+                  camFadeRaycaster.far = 5.5;
+                  const roofHits = camFadeRaycaster.intersectObjects(candidateRoots, true);
+                  for (let rhi = 0; rhi < roofHits.length; rhi++) {
+                    const rMesh = roofHits[rhi].object as THREE.Mesh;
+                    if (rMesh?.isMesh && roofHits[rhi].point.y < camera.position.y - 0.12) {
+                      occludedThisFrame.add(rMesh);
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          occludedThisFrame.forEach((m) => {
+            if (!interiorFadingMeshes.has(m)) {
+              interiorFadingMeshes.set(m, 1);
+            }
+          });
+          for (const [fMesh, curA] of interiorFadingMeshes.entries()) {
+            const isOcc = occludedThisFrame.has(fMesh);
+            const tgtA = isOcc ? fadeTargetAlpha : 1;
+            const speed = isOcc ? 12 : 9;
+            const nextA = curA + (tgtA - curA) * Math.min(1, dt * speed);
+            if (!isOcc && nextA >= 0.995) {
+              applyInteriorFadeToMesh(fMesh, 1, true);
+              interiorFadingMeshes.delete(fMesh);
+            } else {
+              const clampedA = Math.max(0, Math.min(1, nextA));
+              interiorFadingMeshes.set(fMesh, clampedA);
+              applyInteriorFadeToMesh(fMesh, clampedA, false);
+            }
+          }
+        }
 
         // Sincronizar multijugador 3D y avatares remotos
         if (mpClient3d && mpClient3d.isConnected()) {

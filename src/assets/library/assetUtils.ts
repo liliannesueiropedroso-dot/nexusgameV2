@@ -102,6 +102,15 @@ export function findUnusedAssetIds(
       if (obj.type === 'ui_button' && obj.uiButton?.clickSoundAssetId) {
         referencedIds.add(obj.uiButton.clickSoundAssetId);
       }
+      const uiSkins = [obj.uiPanel?.skin, obj.uiButton?.skin, obj.uiProgressBar?.skin];
+      for (const sk of uiSkins) {
+        if (!sk) continue;
+        if (sk.background?.assetId) referencedIds.add(sk.background.assetId);
+        if (sk.hover?.assetId) referencedIds.add(sk.hover.assetId);
+        if (sk.pressed?.assetId) referencedIds.add(sk.pressed.assetId);
+        if (sk.disabled?.assetId) referencedIds.add(sk.disabled.assetId);
+        if (sk.icon?.assetId) referencedIds.add(sk.icon.assetId);
+      }
       for (const comp of obj.components ?? []) {
         const cfg = comp.config ?? {};
         for (const k of audioConfigKeys) {

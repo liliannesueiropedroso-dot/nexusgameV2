@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Archive, Check, CheckCircle2, Code2, Download, Globe, X } from 'lucide-react';
+import { AlertTriangle, Archive, Check, CheckCircle2, Code2, Download, Globe, Upload, X } from 'lucide-react';
 import { validateScriptSyntax } from '../../engine/scripting/scriptRuntime';
 import {
   PORTAL_TARGETS,
@@ -17,12 +17,14 @@ interface ExportModalProps {
   defaultTouchControls?: boolean;
   onClose: () => void;
   onCompileHtml5: (options: Html5CompileOptions) => void;
+  onPublishPlayboost?: (options: Html5CompileOptions) => void;
   onExportEditableZip: () => void;
 }
 
 type ExportTab = 'html5' | 'editable';
 
 const PORTAL_MAX_MB: Record<string, number> = {
+  playboost: 250,
   crazygames: 50,
   poki: 100,
   playgama: 100,
@@ -43,12 +45,21 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   defaultTouchControls = true,
   onClose,
   onCompileHtml5,
+  onPublishPlayboost,
   onExportEditableZip,
 }) => {
   const [tab, setTab] = useState<ExportTab>('html5');
   const [portal, setPortal] = useState<PortalTargetId>('web');
   const [customSdkUrl, setCustomSdkUrl] = useState('');
   const [gameDistributionId, setGameDistributionId] = useState('');
+  const [playboostGameId, setPlayboostGameId] = useState('');
+  const [playboostStudioUrl, setPlayboostStudioUrl] = useState(() => {
+    try {
+      return window.localStorage.getItem('nexus_playboost_url') || '';
+    } catch {
+      return '';
+    }
+  });
   const [scaleMode, setScaleMode] = useState<'letterbox' | 'cover'>('letterbox');
   const [touchControls, setTouchControls] = useState(defaultTouchControls);
   const [showFullscreenButton, setShowFullscreenButton] = useState(false);
@@ -58,8 +69,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   useEffect(() => {
     if (open) {
       setTouchControls(defaultTouchControls);
+      const slug = (projectName || 'nexus-game')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'nexus-game';
+      setPlayboostGameId((prev) => prev || slug);
     }
-  }, [open, defaultTouchControls]);
+  }, [open, defaultTouchControls, projectName]);
 
   const preCheck = useMemo(() => {
     if (!project) return null;
@@ -240,6 +257,42 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     &lt;script src=&quot;{selectedSpec.sdkScriptUrl}&quot;&gt;&lt;/script&gt;
                   </div>
                 )}
+                {portal === 'playboost' && (
+                  <div className="space-y-2 pt-1">
+                    <div>
+                      <label htmlFor="pb-game-id" className="mb-1 block text-[11px] text-zinc-300">
+                        Slug / Game ID en Playboost
+                      </label>
+                      <input
+                        id="pb-game-id"
+                        type="text"
+                        value={playboostGameId}
+                        onChange={(e) => setPlayboostGameId(e.target.value)}
+                        placeholder="mi-juego-3d"
+                        className="w-full rounded border border-[#383844] bg-[#222228] px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-blue-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="pb-studio-url" className="mb-1 block text-[11px] text-zinc-300">
+                        Endpoint de publicación Playboost (opcional, si no está embebido)
+                      </label>
+                      <input
+                        id="pb-studio-url"
+                        type="url"
+                        value={playboostStudioUrl}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setPlayboostStudioUrl(v);
+                          try {
+                            window.localStorage.setItem('nexus_playboost_url', v);
+                          } catch {}
+                        }}
+                        placeholder="https://playboost.tudominio.com/api/publish"
+                        className="w-full rounded border border-[#383844] bg-[#222228] px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-blue-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
                 {portal === 'gamedistribution' && (
                   <div className="pt-1">
                     <label htmlFor="gd-game-id" className="mb-1 block text-[11px] text-zinc-300">
@@ -399,7 +452,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-[#303038] bg-[#1b1b1f] px-5 py-3">
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#303038] bg-[#1b1b1f] px-5 py-3">
               <button
                 type="button"
                 onClick={onClose}
@@ -407,12 +460,36 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               >
                 Cancelar
               </button>
+              {portal === 'playboost' && onPublishPlayboost && (
+                <button
+                  type="button"
+                  disabled={compiling}
+                  onClick={() =>
+                    onPublishPlayboost({
+                      portal: 'playboost',
+                      playboostGameId: playboostGameId.trim() || undefined,
+                      playboostStudioUrl: playboostStudioUrl.trim() || undefined,
+                      scaleMode,
+                      touchControls,
+                      showFullscreenButton,
+                      showPauseButton,
+                      offlineAssets,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {compiling ? 'Publicando...' : 'Publicar en Playboost'}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={compiling}
                 onClick={() =>
                   onCompileHtml5({
                     portal,
+                    playboostGameId: portal === 'playboost' ? playboostGameId.trim() || undefined : undefined,
+                    playboostStudioUrl: portal === 'playboost' ? playboostStudioUrl.trim() || undefined : undefined,
                     customSdkUrl: portal === 'custom' ? customSdkUrl : undefined,
                     gameDistributionId: portal === 'gamedistribution' ? gameDistributionId : undefined,
                     scaleMode,

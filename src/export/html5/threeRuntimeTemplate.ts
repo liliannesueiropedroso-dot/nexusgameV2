@@ -350,6 +350,7 @@ ${buildHtml5RulesRuntimeScript()}
     for (var i = 0; i < simObjs.length; i++) {
       var o = simObjs[i];
       if (!o.visible || o.type !== 'mesh_3d') continue;
+      if (o.source && o.source.softBody && o.source.softBody.enabled) continue;
       var m3 = o.source && o.source.mesh3d;
       if (m3 && m3.shape === 'terrain') {
         var th = sampleTerrainHeightAt(o, worldX, worldZ);
@@ -637,6 +638,7 @@ ${buildHtml5RulesRuntimeScript()}
     for (var i = 0; i < objs.length; i++) {
       var o = objs[i];
       if (!o.visible || o.type !== 'mesh_3d') continue;
+      if (o.source && o.source.softBody && o.source.softBody.enabled) continue;
       var m3 = o.source && o.source.mesh3d;
       if (!m3) continue;
       var t = o.t3 || { x: 0, y: 0, z: 0, sx: 1, sz: 1 };
@@ -669,6 +671,62 @@ ${buildHtml5RulesRuntimeScript()}
     }
     return 'other';
   }
+  function sampleFootprintGround3D(simObjs, wx, wz, actorY, excludeId) {
+    var bestY = null, bestId = null, bestSurf = 'other', bestNorm = [0, 1, 0];
+    var maxReachY = actorY + 1.05;
+    for (var i = 0; i < simObjs.length; i++) {
+      var o = simObjs[i];
+      if (!o.visible || o.type !== 'mesh_3d') continue;
+      if (excludeId && o.id === excludeId) continue;
+      var src = o.source || {};
+      if (src.softBody && src.softBody.enabled) continue;
+      var m3 = src.mesh3d;
+      if (!m3) continue;
+      if (m3.shape === 'water' || m3.shape === 'grass_field') continue;
+      if (src.navRole === 'ignore' || src.navRole === 'obstacle') continue;
+      if (src.physics3d && src.physics3d.bodyType === 'dynamic') continue;
+      var t = o.t3 || { x: 0, y: 0, z: 0, sx: 1, sy: 1, sz: 1 };
+      var nm = (o.name || '') + ' ' + ((o.tags || []).join(' '));
+      if (m3.shape === 'terrain' && m3.terrainData) {
+        var th = sampleTerrainHeightAt(o, wx, wz);
+        if (th !== null && th <= maxReachY && (bestY === null || th > bestY)) {
+          bestY = th; bestId = o.id;
+          var eps = 0.3;
+          var hL = sampleTerrainHeightAt(o, wx - eps, wz); if (hL === null) hL = th;
+          var hR = sampleTerrainHeightAt(o, wx + eps, wz); if (hR === null) hR = th;
+          var hD = sampleTerrainHeightAt(o, wx, wz - eps); if (hD === null) hD = th;
+          var hU = sampleTerrainHeightAt(o, wx, wz + eps); if (hU === null) hU = th;
+          var nx = hL - hR, ny = 2 * eps, nz = hD - hU, nLen = Math.hypot(nx, ny, nz) || 1;
+          bestNorm = [nx / nLen, ny / nLen, nz / nLen];
+          if (/nieve|snow|glaciar|hielo/i.test(nm)) bestSurf = 'snow';
+          else {
+            var td = m3.terrainData;
+            var sx = Math.max(0.05, Math.abs(t.sx || 1)), sz = Math.max(0.05, Math.abs(t.sz || 1));
+            var u = Math.max(0, Math.min(1, ((wx - t.x) / sx + td.width * 0.5) / td.width));
+            var v = Math.max(0, Math.min(1, ((wz - t.z) / sz + td.depth * 0.5) / td.depth));
+            var seg = Math.max(1, td.segments), cx = Math.min(seg, Math.max(0, Math.round(u * seg))), rz = Math.min(seg, Math.max(0, Math.round(v * seg)));
+            var si = (rz * (seg + 1) + cx) * 4;
+            var wg = td.splatWeights[si] !== undefined ? td.splatWeights[si] : 1;
+            var wd = td.splatWeights[si + 1] || 0, wr = td.splatWeights[si + 2] || 0, ws = td.splatWeights[si + 3] || 0;
+            bestSurf = (ws + wd >= wg && ws + wd >= wr) ? 'sand_dirt' : (wr > wg ? 'rock' : 'grass');
+          }
+        }
+        continue;
+      }
+      var phw = Math.max(0.1, Math.abs(t.sx || 1) * 0.5), phd = Math.max(0.1, Math.abs(t.sz || 1) * 0.5);
+      if (Math.abs(wx - t.x) <= phw && Math.abs(wz - t.z) <= phd) {
+        var topY = t.y + Math.abs(t.sy || 1) * 0.5;
+        if (topY <= maxReachY && (bestY === null || topY > bestY)) {
+          bestY = topY; bestId = o.id; bestNorm = [0, 1, 0];
+          var hx = m3.color || '';
+          if (/nieve|snow|ice|hielo/i.test(nm) || (hx.indexOf('#') === 0 && hx.length >= 7 && parseInt(hx.slice(1, 3), 16) >= 185 && parseInt(hx.slice(3, 5), 16) >= 195 && parseInt(hx.slice(5, 7), 16) >= 205)) bestSurf = 'snow';
+          else if (/arena|sand|tierra|dirt|lodo|mud/i.test(nm)) bestSurf = 'sand_dirt';
+          else bestSurf = 'other';
+        }
+      }
+    }
+    return { groundY: bestY !== null ? bestY : 0, surfaceKind: bestSurf, surfaceObjectId: bestId, normal: bestNorm };
+  }
   var QUADRUPED_GAIT_3D = [
     { slotKey: 'FL', sideSign: -1, fwdSign: 1 },
     { slotKey: 'RR', sideSign: 1, fwdSign: -1 },
@@ -696,8 +754,16 @@ ${buildHtml5RulesRuntimeScript()}
     if (!state.initialized) { state.initialized = true; state.lastX = input.x; state.lastZ = input.z; return noSpawn; }
     var dx = input.x - state.lastX, dz = input.z - state.lastZ, moved = Math.hypot(dx, dz);
     state.lastX = input.x; state.lastZ = input.z;
+    if (input.onSoftBody) return noSpawn;
     var filter = cfg.surfaceFilter || 'all';
-    var okSurf = filter === 'all' || (filter === 'snow' && input.surfaceKind === 'snow') || (filter === 'sand_dirt' && input.surfaceKind === 'sand_dirt');
+    var allowIds = cfg.allowedSurfaceObjectIds;
+    var okObject = true;
+    if (filter === 'selected_objects') {
+      okObject = Boolean(allowIds && allowIds.length > 0 && input.surfaceObjectId && allowIds.indexOf(input.surfaceObjectId) >= 0);
+    } else if (allowIds && allowIds.length > 0) {
+      okObject = Boolean(input.surfaceObjectId && allowIds.indexOf(input.surfaceObjectId) >= 0);
+    }
+    var okSurf = okObject && (filter === 'all' || filter === 'selected_objects' || (filter === 'snow' && input.surfaceKind === 'snow') || (filter === 'sand_dirt' && input.surfaceKind === 'sand_dirt'));
     if (!input.isGrounded || !okSurf || moved < 0.002) return noSpawn;
     var mode = cfg.mode || 'biped';
     var baseStride = Math.max(0.2, cfg.strideDistance || (mode === 'vehicle' ? 0.52 : 0.9));
@@ -1120,6 +1186,160 @@ ${buildHtml5VegetationRuntimeScript()}
     };
   }
 
+  function getDynamicHalfExtents3D(o) {
+    var p3 = o.source && o.source.physics3d;
+    if (p3 && p3.shape === 'sphere' && typeof p3.radius === 'number' && p3.radius > 0) {
+      var r = Math.max(0.1, p3.radius);
+      return { x: r, y: r, z: r };
+    }
+    if (p3 && p3.halfExtents) return p3.halfExtents;
+    return {
+      x: Math.max(0.2, Math.abs(o.t3.sx || 1) * 0.5),
+      y: Math.max(0.1, Math.abs(o.t3.sy || 1) * 0.5),
+      z: Math.max(0.2, Math.abs(o.t3.sz || 1) * 0.5)
+    };
+  }
+
+  function isDynamicSphereBody3D(o) {
+    var pShp = o.source && o.source.physics3d && o.source.physics3d.shape;
+    if (pShp === 'sphere') return true;
+    if (pShp === 'box' || pShp === 'capsule' || pShp === 'mesh_exact') return false;
+    return Boolean(o.source && o.source.mesh3d && o.source.mesh3d.shape === 'sphere');
+  }
+
+  function isControlledActorBody3D(o, primaryPlayerId, mountedVehicleId) {
+    if (o.id === primaryPlayerId || o.id === mountedVehicleId) return true;
+    if (o.source && o.source.vehicle && o.source.vehicle.enabled) return true;
+    if (o.source && o.source.aiAgent && o.source.aiAgent.enabled && o.source.aiAgent.mode !== 'idle') return true;
+    return ((o.source && o.source.components) || []).some(function (c) {
+      return c.enabled && (
+        c.type === 'player_3d' || c.type === 'player_platformer' || c.type === 'player_topdown' ||
+        c.type === 'movement.platformer_pro' || c.type === 'movement.topdown_8dir' ||
+        c.type === 'chase_player' || c.type === 'ai.enemy_chaser'
+      );
+    });
+  }
+
+  function detectDynamicPairContact3D(a, b, heA, heB) {
+    var offA = getColliderOffset3D(a.t3, a.source && a.source.physics3d && a.source.physics3d.offset);
+    var offB = getColliderOffset3D(b.t3, b.source && b.source.physics3d && b.source.physics3d.offset);
+    var ax = a.t3.x + offA.x, ay = a.t3.y + offA.y, az = a.t3.z + offA.z;
+    var bx = b.t3.x + offB.x, by = b.t3.y + offB.y, bz = b.t3.z + offB.z;
+    var sphA = isDynamicSphereBody3D(a), sphB = isDynamicSphereBody3D(b);
+
+    if (sphA && sphB) {
+      var rA = Math.max(0.1, heA.x), rB = Math.max(0.1, heB.x);
+      var dx = bx - ax, dy = by - ay, dz = bz - az;
+      var d2 = dx * dx + dy * dy + dz * dz, rSum = rA + rB;
+      if (d2 >= rSum * rSum) return null;
+      var d = Math.sqrt(d2);
+      return d > 1e-5 ? { nx: dx / d, ny: dy / d, nz: dz / d, depth: rSum - d } : { nx: 1, ny: 0, nz: 0, depth: rSum };
+    }
+    if (sphA && !sphB) {
+      var r1 = Math.max(0.1, heA.x);
+      var qx1 = Math.max(bx - heB.x, Math.min(bx + heB.x, ax));
+      var qy1 = Math.max(by - heB.y, Math.min(by + heB.y, ay));
+      var qz1 = Math.max(bz - heB.z, Math.min(bz + heB.z, az));
+      var dx1 = qx1 - ax, dy1 = qy1 - ay, dz1 = qz1 - az, d21 = dx1 * dx1 + dy1 * dy1 + dz1 * dz1;
+      if (d21 > 1e-8) {
+        if (d21 >= r1 * r1) return null;
+        var d1 = Math.sqrt(d21);
+        return { nx: dx1 / d1, ny: dy1 / d1, nz: dz1 / d1, depth: r1 - d1 };
+      }
+      var px1 = heB.x + r1 - Math.abs(bx - ax), py1 = heB.y + r1 - Math.abs(by - ay), pz1 = heB.z + r1 - Math.abs(bz - az);
+      if (px1 <= py1 && px1 <= pz1) return { nx: bx >= ax ? 1 : -1, ny: 0, nz: 0, depth: px1 };
+      if (py1 <= pz1) return { nx: 0, ny: by >= ay ? 1 : -1, nz: 0, depth: py1 };
+      return { nx: 0, ny: 0, nz: bz >= az ? 1 : -1, depth: pz1 };
+    }
+    if (!sphA && sphB) {
+      var r2 = Math.max(0.1, heB.x);
+      var qx2 = Math.max(ax - heA.x, Math.min(ax + heA.x, bx));
+      var qy2 = Math.max(ay - heA.y, Math.min(ay + heA.y, by));
+      var qz2 = Math.max(az - heA.z, Math.min(az + heA.z, bz));
+      var dx2 = bx - qx2, dy2 = by - qy2, dz2 = bz - qz2, d22 = dx2 * dx2 + dy2 * dy2 + dz2 * dz2;
+      if (d22 > 1e-8) {
+        if (d22 >= r2 * r2) return null;
+        var d2v = Math.sqrt(d22);
+        return { nx: dx2 / d2v, ny: dy2 / d2v, nz: dz2 / d2v, depth: r2 - d2v };
+      }
+      var px2 = heA.x + r2 - Math.abs(bx - ax), py2 = heA.y + r2 - Math.abs(by - ay), pz2 = heA.z + r2 - Math.abs(bz - az);
+      if (px2 <= py2 && px2 <= pz2) return { nx: bx >= ax ? 1 : -1, ny: 0, nz: 0, depth: px2 };
+      if (py2 <= pz2) return { nx: 0, ny: by >= ay ? 1 : -1, nz: 0, depth: py2 };
+      return { nx: 0, ny: 0, nz: bz >= az ? 1 : -1, depth: pz2 };
+    }
+    var ox = heA.x + heB.x - Math.abs(bx - ax);
+    var oy = heA.y + heB.y - Math.abs(by - ay);
+    var oz = heA.z + heB.z - Math.abs(bz - az);
+    if (ox <= 0 || oy <= 0 || oz <= 0) return null;
+    if (ox <= oy && ox <= oz) return { nx: bx >= ax ? 1 : -1, ny: 0, nz: 0, depth: ox };
+    if (oy <= oz) return { nx: 0, ny: by >= ay ? 1 : -1, nz: 0, depth: oy };
+    return { nx: 0, ny: 0, nz: bz >= az ? 1 : -1, depth: oz };
+  }
+
+  function resolveDynamicPair3D(a, b, primaryPlayerId, mountedVehicleId, applyImpulse) {
+    var heA = getDynamicHalfExtents3D(a), heB = getDynamicHalfExtents3D(b);
+    var contact = detectDynamicPairContact3D(a, b, heA, heB);
+    if (!contact) return false;
+    if ((a.source.physics3d && a.source.physics3d.isTrigger) || (b.source.physics3d && b.source.physics3d.isTrigger)) return true;
+
+    var nx = contact.nx, ny = contact.ny, nz = contact.nz, depth = contact.depth;
+    var ctrlA = isControlledActorBody3D(a, primaryPlayerId, mountedVehicleId);
+    var ctrlB = isControlledActorBody3D(b, primaryPlayerId, mountedVehicleId);
+    var rawMassA = Math.max(0.1, Number((a.source.physics3d && a.source.physics3d.mass) !== undefined ? a.source.physics3d.mass : 1));
+    var rawMassB = Math.max(0.1, Number((b.source.physics3d && b.source.physics3d.mass) !== undefined ? b.source.physics3d.mass : 1));
+    var effMassA = ctrlA && !ctrlB ? Math.max(rawMassA, 1.5) : rawMassA;
+    var effMassB = ctrlB && !ctrlA ? Math.max(rawMassB, 1.5) : rawMassB;
+    var invA = 1 / effMassA, invB = 1 / effMassB, invSum = invA + invB;
+    var wA = invA / invSum, wB = invB / invSum;
+    var sep = Math.max(0, depth * 0.96);
+
+    a.t3.x -= nx * sep * wA; a.t3.y -= ny * sep * wA; a.t3.z -= nz * sep * wA;
+    b.t3.x += nx * sep * wB; b.t3.y += ny * sep * wB; b.t3.z += nz * sep * wB;
+    if (ny < -0.55 && a.vy <= 0) a.isGrounded = true;
+    else if (ny > 0.55 && b.vy <= 0) b.isGrounded = true;
+
+    if (applyImpulse) {
+      var rvx = b.vx - a.vx, rvy = b.vy - a.vy, rvz = b.vz - a.vz;
+      var velN = rvx * nx + rvy * ny + rvz * nz;
+      if (velN < 0) {
+        var rA = Math.max(0, Math.min(0.95, Number((a.source.physics3d && a.source.physics3d.restitution) !== undefined ? a.source.physics3d.restitution : 0.1)));
+        var rB = Math.max(0, Math.min(0.95, Number((b.source.physics3d && b.source.physics3d.restitution) !== undefined ? b.source.physics3d.restitution : 0.1)));
+        var isRestV = Math.abs(velN) < 0.85 && Math.abs(ny) > 0.65;
+        var e = isRestV ? 0 : Math.max(0.15, Math.max(rA, rB));
+        var j = (-(1 + e) * velN) / invSum;
+        a.vx -= nx * j * invA; a.vy -= ny * j * invA; a.vz -= nz * j * invA;
+        b.vx += nx * j * invB; b.vy += ny * j * invB; b.vz += nz * j * invB;
+      }
+      if (Math.abs(ny) < 0.6) {
+        if (ctrlA && !ctrlB && Math.hypot(a.vx, a.vz) > 0.2) {
+          b.vx += a.vx * 0.16 * wB; b.vz += a.vz * 0.16 * wB;
+        } else if (ctrlB && !ctrlA && Math.hypot(b.vx, b.vz) > 0.2) {
+          a.vx += b.vx * 0.16 * wA; a.vz += b.vz * 0.16 * wA;
+        }
+      }
+    }
+    return true;
+  }
+
+  function applyDynamicRollingAndDamping3D(body, dt, primaryPlayerId, mountedVehicleId) {
+    if (isControlledActorBody3D(body, primaryPlayerId, mountedVehicleId)) return;
+    var isSph = isDynamicSphereBody3D(body);
+    var fric = Math.max(0.02, Math.min(1, Number((body.source.physics3d && body.source.physics3d.friction) !== undefined ? body.source.physics3d.friction : 0.6)));
+    if (body.isGrounded) {
+      var dampRate = isSph ? 0.65 + fric * 1.45 : 4.2 + fric * 6.5;
+      var fac = Math.max(0, 1 - dampRate * dt);
+      body.vx *= fac; body.vz *= fac;
+      if (Math.hypot(body.vx, body.vz) < 0.025) { body.vx = 0; body.vz = 0; }
+    }
+    if (isSph) {
+      var heS = getDynamicHalfExtents3D(body);
+      var radS = Math.max(0.12, heS.x);
+      var r2d = 180 / Math.PI;
+      body.t3.rx = (body.t3.rx + ((body.vz * dt) / radS) * r2d) % 360;
+      body.t3.rz = (body.t3.rz - ((body.vx * dt) / radS) * r2d) % 360;
+    }
+  }
+
   // ---- Verlet Soft-Body (Tela / Soga / Cadena sobre malla real) ----
   function normalizeSoftBodyKind3D(kind) {
     if (kind === 'cloth' || kind === 'gel') return 'cloth';
@@ -1286,7 +1506,115 @@ ${buildHtml5VegetationRuntimeScript()}
     }
   }
 
-  function stepSoftBody(sim, dt, sampleFloorY, actorPush) {
+  function eulerDegToOrthoBasis3D(rxDeg, ryDeg, rzDeg) {
+    var rad = Math.PI / 180, x = rxDeg * rad, y = ryDeg * rad, z = rzDeg * rad;
+    var cx = Math.cos(x), sx = Math.sin(x), cy = Math.cos(y), sy = Math.sin(y), cz = Math.cos(z), sz = Math.sin(z);
+    return {
+      axX: [cy * cz, sx * sy * cz + cx * sz, -cx * sy * cz + sx * sz],
+      axY: [cy * -sz, -sx * sy * sz + cx * cz, cx * sy * sz + sx * cz],
+      axZ: [sy, -sx * cy, cx * cy]
+    };
+  }
+  function resolveSoftBodyNodeVsObstacle3D(n, rNode, obs) {
+    var axX = obs.axX || [1, 0, 0], axY = obs.axY || [0, 1, 0], axZ = obs.axZ || [0, 0, 1];
+    var relX = n.x - obs.x, relY = n.y - obs.y, relZ = n.z - obs.z;
+    var boundR = obs.shape === 'sphere' ? obs.radius + rNode : Math.hypot(obs.hx, obs.hy, obs.hz) + rNode + 0.05;
+    if (relX * relX + relY * relY + relZ * relZ > boundR * boundR) return;
+    var lx = relX * axX[0] + relY * axX[1] + relZ * axX[2];
+    var ly = relX * axY[0] + relY * axY[1] + relZ * axY[2];
+    var lz = relX * axZ[0] + relY * axZ[1] + relZ * axZ[2];
+    var pushLx = 0, pushLy = 0, pushLz = 0, hit = false;
+    if (obs.shape === 'sphere') {
+      var minR = Math.max(0.05, obs.radius) + rNode, d2 = lx * lx + ly * ly + lz * lz;
+      if (d2 < minR * minR) {
+        var d = Math.sqrt(d2);
+        if (d > 1e-5) { var p = minR - d; pushLx = (lx / d) * p; pushLy = (ly / d) * p; pushLz = (lz / d) * p; }
+        else { pushLy = minR; }
+        hit = true;
+      }
+    } else if (obs.shape === 'capsule') {
+      var cr = Math.max(0.05, obs.radius), segH = Math.max(0, obs.halfHeight - cr);
+      var ccy = Math.max(-segH, Math.min(segH, ly)), dyC = ly - ccy, mRc = cr + rNode, d2c = lx * lx + dyC * dyC + lz * lz;
+      if (d2c < mRc * mRc) {
+        var dc = Math.sqrt(d2c);
+        if (dc > 1e-5) { var pc = mRc - dc; pushLx = (lx / dc) * pc; pushLy = (dyC / dc) * pc; pushLz = (lz / dc) * pc; }
+        else { pushLx = mRc; }
+        hit = true;
+      }
+    } else if (obs.shape === 'cylinder') {
+      var rCyl = Math.max(0.05, obs.radius), hH = Math.max(0.05, obs.halfHeight);
+      var rXZ = Math.hypot(lx, lz), mRCyl = rCyl + rNode, mYCyl = hH + rNode;
+      if (rXZ < mRCyl && Math.abs(ly) < mYCyl) {
+        var penR = mRCyl - rXZ, penY = mYCyl - Math.abs(ly);
+        if (penY < penR) pushLy = ly >= 0 ? penY : -penY;
+        else if (rXZ > 1e-5) { pushLx = (lx / rXZ) * penR; pushLz = (lz / rXZ) * penR; }
+        else { pushLx = penR; }
+        hit = true;
+      }
+    } else {
+      var hx = Math.max(0.04, obs.hx), hy = Math.max(0.04, obs.hy), hz = Math.max(0.04, obs.hz);
+      var cxB = Math.max(-hx, Math.min(hx, lx)), cyB = Math.max(-hy, Math.min(hy, ly)), czB = Math.max(-hz, Math.min(hz, lz));
+      var dxB = lx - cxB, dyB = ly - cyB, dzB = lz - czB, d2B = dxB * dxB + dyB * dyB + dzB * dzB;
+      if (d2B > 1e-8) {
+        if (d2B < rNode * rNode) {
+          var dB = Math.sqrt(d2B), pB = rNode - dB;
+          pushLx = (dxB / dB) * pB; pushLy = (dyB / dB) * pB; pushLz = (dzB / dB) * pB; hit = true;
+        }
+      } else {
+        var px = hx + rNode - Math.abs(lx), py = hy + rNode - Math.abs(ly), pz = hz + rNode - Math.abs(lz);
+        if (py <= px && py <= pz) pushLy = ly >= 0 ? py : -py;
+        else if (px <= pz) pushLx = lx >= 0 ? px : -px;
+        else pushLz = lz >= 0 ? pz : -pz;
+        hit = true;
+      }
+    }
+    if (!hit) return;
+    n.x += axX[0] * pushLx + axY[0] * pushLy + axZ[0] * pushLz;
+    n.y += axX[1] * pushLx + axY[1] * pushLy + axZ[1] * pushLz;
+    n.z += axX[2] * pushLx + axY[2] * pushLy + axZ[2] * pushLz;
+    n.oldX += (n.x - n.oldX) * 0.18;
+    n.oldZ += (n.z - n.oldZ) * 0.18;
+  }
+  function buildSoftBodyObstacles3D(sbOwner, sbCfg, simObjs, excludeId) {
+    var targetIds = (sbCfg && sbCfg.collisionTargetIds) || [];
+    var colMode = (sbCfg && sbCfg.collisionMode) || (targetIds.length > 0 ? 'selected' : 'all_solids');
+    if (colMode === 'floor_only') return [];
+    var targetSet = colMode === 'selected' ? new Set(targetIds) : null;
+    var out = [];
+    for (var i = 0; i < simObjs.length; i++) {
+      var cand = simObjs[i];
+      if (!cand.visible || cand.id === sbOwner.id || (excludeId && cand.id === excludeId)) continue;
+      var src = cand.source || {};
+      if (cand.type !== 'mesh_3d' && !(src.vehicle && src.vehicle.enabled)) continue;
+      var cm3 = src.mesh3d;
+      if (cm3 && (cm3.shape === 'water' || cm3.shape === 'grass_field' || cm3.shape === 'terrain')) continue;
+      if (targetSet) { if (!targetSet.has(cand.id)) continue; }
+      else {
+        if (src.softBody && src.softBody.enabled) continue;
+        if (src.navRole === 'ignore') continue;
+      }
+      var ph3 = src.physics3d;
+      var hx = (ph3 && ph3.halfExtents && ph3.halfExtents.x) || Math.max(0.1, Math.abs(cand.t3.sx || 1) * 0.5);
+      var hy = (ph3 && ph3.halfExtents && ph3.halfExtents.y) || Math.max(0.1, Math.abs(cand.t3.sy || 1) * 0.5);
+      var hz = (ph3 && ph3.halfExtents && ph3.halfExtents.z) || Math.max(0.1, Math.abs(cand.t3.sz || 1) * 0.5);
+      var rawShape = ph3 && ph3.shape;
+      var oShape = (rawShape === 'sphere' || (cm3 && cm3.shape === 'sphere')) ? 'sphere'
+        : (rawShape === 'capsule' || (cm3 && cm3.shape === 'capsule')) ? 'capsule'
+        : (cm3 && cm3.shape === 'cylinder') ? 'cylinder' : 'box';
+      var obsRad = oShape === 'sphere' ? Math.max(hx, hy, hz) : Math.max(hx, hz);
+      var basis = eulerDegToOrthoBasis3D(cand.t3.rx || 0, cand.t3.ry || 0, cand.t3.rz || 0);
+      out.push({
+        id: cand.id, shape: oShape,
+        x: cand.t3.x, y: cand.t3.y, z: cand.t3.z,
+        hx: hx, hy: hy, hz: hz,
+        radius: obsRad, halfHeight: oShape === 'sphere' ? obsRad : hy,
+        axX: basis.axX, axY: basis.axY, axZ: basis.axZ
+      });
+    }
+    return out;
+  }
+
+  function stepSoftBody(sim, dt, sampleFloorY, actorPush, obstacles) {
     var sdt = Math.min(0.033, Math.max(0.001, dt)), dt2 = sdt * sdt;
     sim.time = (sim.time || 0) + sdt;
     var isCloth = sim.kind === 'cloth';
@@ -1341,10 +1669,40 @@ ${buildHtml5VegetationRuntimeScript()}
         var fy = sampleFloorY(nd.x, nd.z) + sim.radius * 0.5;
         if (nd.y < fy) { nd.y = fy; nd.oldX += (nd.x - nd.oldX) * 0.2; nd.oldZ += (nd.z - nd.oldZ) * 0.2; }
         if (actorPush) {
-          var pdx = nd.x - actorPush.x, pdy = nd.y - actorPush.y, pdz = nd.z - actorPush.z;
-          var minR = sim.radius + actorPush.radius, pdist = Math.hypot(pdx, pdy, pdz) || 0.0001;
+          var actR = Math.max(0.2, actorPush.radius || 0.55);
+          var actSegHalf = Math.max(0, (actorPush.halfHeight || actR) - actR * 0.5);
+          var actClampY = Math.max(actorPush.y - actSegHalf, Math.min(actorPush.y + actSegHalf, nd.y));
+          var pdx = nd.x - actorPush.x, pdy = nd.y - actClampY, pdz = nd.z - actorPush.z;
+          var minR = sim.radius + actR, pdist = Math.hypot(pdx, pdy, pdz) || 0.0001;
           if (pdist < minR) { var pp = minR - pdist; nd.x += (pdx / pdist) * pp; nd.y += (pdy / pdist) * pp; nd.z += (pdz / pdist) * pp; }
         }
+        if (obstacles && obstacles.length > 0) {
+          for (var oi = 0; oi < obstacles.length; oi++) {
+            resolveSoftBodyNodeVsObstacle3D(nd, Math.max(0.06, sim.radius * 0.75), obstacles[oi]);
+          }
+        }
+      }
+    }
+    if ((obstacles && obstacles.length > 0) || actorPush) {
+      var finalR = Math.max(0.06, sim.radius * 0.75);
+      for (var fni = 0; fni < sim.nodes.length; fni++) {
+        var fnd = sim.nodes[fni];
+        if (fnd.pinned) continue;
+        if (obstacles) {
+          for (var foi = 0; foi < obstacles.length; foi++) {
+            resolveSoftBodyNodeVsObstacle3D(fnd, finalR, obstacles[foi]);
+          }
+        }
+        if (actorPush) {
+          var fActR = Math.max(0.2, actorPush.radius || 0.55);
+          var fSegH = Math.max(0, (actorPush.halfHeight || fActR) - fActR * 0.5);
+          var fClampY = Math.max(actorPush.y - fSegH, Math.min(actorPush.y + fSegH, fnd.y));
+          var fdx = fnd.x - actorPush.x, fdy = fnd.y - fClampY, fdz = fnd.z - actorPush.z;
+          var fMinR = sim.radius + fActR, fDist = Math.hypot(fdx, fdy, fdz) || 0.0001;
+          if (fDist < fMinR) { var fPp = fMinR - fDist; fnd.x += (fdx / fDist) * fPp; fnd.y += (fdy / fDist) * fPp; fnd.z += (fdz / fDist) * fPp; }
+        }
+        var fFloorY = sampleFloorY(fnd.x, fnd.z) + sim.radius;
+        if (fnd.y < fFloorY) fnd.y = fFloorY;
       }
     }
   }
@@ -2799,7 +3157,93 @@ ${buildHtml5VegetationRuntimeScript()}
     var _cullProjMat3D = new THREE.Matrix4();
     var _cullFrustum3D = new THREE.Frustum();
     var _cullSphere3D = new THREE.Sphere();
+    var _cullLocalBox3D = new THREE.Box3();
+    var _cullLocalChildBox3D = new THREE.Box3();
+    var _cullLocalSphere3D = new THREE.Sphere();
+    var _cullRelMat3D = new THREE.Matrix4();
+    var _camFadeRay3D = new THREE.Raycaster();
+    var _camFadeOrigin3D = new THREE.Vector3();
+    var _camFadeSample3D = new THREE.Vector3();
+    var _camFadeDir3D = new THREE.Vector3();
+    var _camFadeRight3D = new THREE.Vector3();
+    var _camFadeUp3D = new THREE.Vector3();
+    var _camFadeFwd3D = new THREE.Vector3();
+    var _camFadeWorldUp3D = new THREE.Vector3(0, 1, 0);
+    var interiorFadingMeshes3D = new Map();
     var _sbSyncPos3D = new THREE.Vector3(), _sbSyncQuat3D = new THREE.Quaternion(), _sbSyncRigid3D = new THREE.Matrix4(), _sbUnitOne3D = new THREE.Vector3(1, 1, 1);
+
+    function getLocalCullBounds3D(rootNode) {
+      var cached = rootNode.userData.__nxLocalCullCache;
+      if (cached) return cached;
+      _cullLocalBox3D.makeEmpty();
+      var foundMesh = false;
+      rootNode.traverse(function (ch) {
+        if (!ch.isMesh || !ch.geometry) return;
+        foundMesh = true;
+        if (!ch.geometry.boundingBox) ch.geometry.computeBoundingBox();
+        if (!ch.geometry.boundingBox) return;
+        _cullLocalChildBox3D.copy(ch.geometry.boundingBox);
+        if (ch !== rootNode) {
+          _cullRelMat3D.identity();
+          var cur = ch;
+          var chain = [];
+          while (cur && cur !== rootNode) { chain.push(cur); cur = cur.parent; }
+          for (var ci = chain.length - 1; ci >= 0; ci--) {
+            chain[ci].updateMatrix();
+            _cullRelMat3D.multiply(chain[ci].matrix);
+          }
+          _cullLocalChildBox3D.applyMatrix4(_cullRelMat3D);
+        }
+        _cullLocalBox3D.union(_cullLocalChildBox3D);
+      });
+      if (!foundMesh || _cullLocalBox3D.isEmpty()) {
+        return { cx: 0, cy: 0, cz: 0, r: 2.2 };
+      }
+      _cullLocalBox3D.getBoundingSphere(_cullLocalSphere3D);
+      var resB = {
+        cx: _cullLocalSphere3D.center.x,
+        cy: _cullLocalSphere3D.center.y,
+        cz: _cullLocalSphere3D.center.z,
+        r: Math.max(1.5, _cullLocalSphere3D.radius)
+      };
+      rootNode.userData.__nxLocalCullCache = resB;
+      return resB;
+    }
+
+    function applyInteriorFadeToMesh3D(meshNode, alpha, restoreOriginal) {
+      if (!meshNode.material) return;
+      if (!meshNode.userData.__nxFadeCloned) {
+        meshNode.material = Array.isArray(meshNode.material)
+          ? meshNode.material.map(function (m) { return m.clone(); })
+          : meshNode.material.clone();
+        meshNode.userData.__nxFadeCloned = true;
+      }
+      var mats = Array.isArray(meshNode.material) ? meshNode.material : [meshNode.material];
+      for (var mi = 0; mi < mats.length; mi++) {
+        var m = mats[mi];
+        if (!m || typeof m.opacity !== 'number') continue;
+        if (!m.userData.__nxOrigFadeSaved) {
+          m.userData.__nxOrigOpacity = m.opacity;
+          m.userData.__nxOrigTransparent = m.transparent;
+          m.userData.__nxOrigDepthWrite = m.depthWrite;
+          m.userData.__nxOrigFadeSaved = true;
+        }
+        var origOp = Number(m.userData.__nxOrigOpacity !== undefined ? m.userData.__nxOrigOpacity : 1);
+        var origTr = Boolean(m.userData.__nxOrigTransparent);
+        var origDw = m.userData.__nxOrigDepthWrite !== undefined ? Boolean(m.userData.__nxOrigDepthWrite) : true;
+        if (restoreOriginal) {
+          var chTr = m.transparent !== origTr;
+          m.opacity = origOp; m.transparent = origTr; m.depthWrite = origDw;
+          if (chTr) m.needsUpdate = true;
+        } else {
+          var tgtOp = Math.min(origOp, Math.max(0, Math.min(1, alpha)));
+          var needTr = origTr || tgtOp < 0.995;
+          var chTr2 = m.transparent !== needTr;
+          m.transparent = needTr; m.opacity = tgtOp; m.depthWrite = tgtOp > 0.92 ? origDw : false;
+          if (chTr2) m.needsUpdate = true;
+        }
+      }
+    }
     var softBodyMeshes = new Map();
     var vehicleWheelMeshes = new Map();
     var trimeshCache = new Map();
@@ -4353,6 +4797,19 @@ ${buildHtml5VegetationRuntimeScript()}
                 var protoMesh = null;
                 loadedF.root.traverse(function (ch) { if (!protoMesh && ch.isMesh) protoMesh = ch; });
                 if (!protoMesh) return;
+                var srcGeoG = protoMesh.geometry;
+                var rawMatG = Array.isArray(protoMesh.material) ? protoMesh.material[0] : protoMesh.material;
+                var resGlbCfg = nxResolveVegConfig(fCfg);
+                var isTreeGlb = resGlbCfg.kind === 'tree';
+                if (!srcGeoG.boundingBox) srcGeoG.computeBoundingBox();
+                var glbBb = srcGeoG.boundingBox;
+                var glbBaseY = glbBb ? glbBb.min.y : 0;
+                var glbRefH = glbBb ? Math.max(0.25, glbBb.max.y - glbBb.min.y) : 1.0;
+                var glbPosAttr = srcGeoG.getAttribute('position');
+                var glbLeafMask = srcGeoG.getAttribute('aLeafMask') ? null : new THREE.BufferAttribute(new Float32Array(glbPosAttr ? glbPosAttr.count : 0), 1);
+                var glbU = !isTreeGlb ? nxCreateVegUniforms(resGlbCfg, { baseY: glbBaseY, refHeight: glbRefH, trunkAnchorFrac: 0.0 }) : null;
+                var glbTrample = !isTreeGlb ? nxCreateTrampleTracker() : null;
+                var vegMatG = (!isTreeGlb && glbU && rawMatG) ? (function () { var cm = rawMatG.clone(); nxApplyVegShader(cm, glbU, 'exp_glb_' + src.id); return cm; })() : rawMatG;
                 var CHUNK_SZ = 18;
                 var chunkMap = new Map();
                 for (var fi = 0; fi < fCfg.instances.length; fi++) {
@@ -4367,7 +4824,16 @@ ${buildHtml5VegetationRuntimeScript()}
                 var farD = Math.max(20, fCfg.lodFar || 95);
                 var scChunks = [];
                 chunkMap.forEach(function (cInsts) {
-                  var instMesh = new THREE.InstancedMesh(protoMesh.geometry, protoMesh.material, cInsts.length);
+                  var cGeom = new THREE.BufferGeometry();
+                  cGeom.index = srcGeoG.index;
+                  cGeom.attributes = Object.assign({}, srcGeoG.attributes);
+                  if (glbLeafMask) cGeom.setAttribute('aLeafMask', glbLeafMask);
+                  var varArr = new Float32Array(cInsts.length);
+                  for (var vi = 0; vi < cInsts.length; vi++) {
+                    varArr[vi] = ((cInsts[vi].seed !== undefined ? cInsts[vi].seed : vi * 17) % 997) / 997;
+                  }
+                  cGeom.setAttribute('aVariant', new THREE.InstancedBufferAttribute(varArr, 1));
+                  var instMesh = new THREE.InstancedMesh(cGeom, vegMatG, cInsts.length);
                   instMesh.castShadow = m3.castShadow !== false && !software;
                   instMesh.receiveShadow = m3.receiveShadow !== false && !software;
                   instMesh.frustumCulled = true;
@@ -4406,7 +4872,23 @@ ${buildHtml5VegetationRuntimeScript()}
                 var cProjG = new THREE.Matrix4(), cFrustG = new THREE.Frustum(), cSphG = new THREE.Sphere();
                 var glbFb = {
                   mesh: folHolder,
-                  update: function (_t, _dt, camPos, _p, cam) {
+                  resolvedConfig: resGlbCfg,
+                  update: function (t, dt, camPos, pPos, cam) {
+                    if (glbU) {
+                      glbU.uTime.value = t;
+                      var actors = Array.isArray(pPos) ? pPos : (pPos ? [pPos] : []);
+                      var primaryP = actors[0] || null;
+                      if (primaryP) {
+                        glbU.uPlayerPos.value.set(primaryP.x, primaryP.y, primaryP.z);
+                      } else {
+                        glbU.uPlayerPos.value.set(9999, -999, 9999);
+                      }
+                      if (glbTrample && resGlbCfg.trampleRecoverySec > 0) {
+                        if (actors.length > 0) glbTrample.recordActorPositions(actors, resGlbCfg.interactionRadius * 0.72, 0.85);
+                        glbTrample.step(dt, resGlbCfg.trampleRecoverySec);
+                      }
+                      if (glbTrample) glbTrample.writeUniforms(glbU.uTramplePoints.value);
+                    }
                     if (cam) { cam.updateMatrixWorld(); cProjG.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse); cFrustG.setFromProjectionMatrix(cProjG); }
                     folHolder.updateMatrixWorld(true);
                     for (var si = 0; si < scChunks.length; si++) {
@@ -4543,6 +5025,7 @@ ${buildHtml5VegetationRuntimeScript()}
                   if (m3.emissiveAssetId && m3.emissiveMapEnabled !== false) bindUnpackedTex(m3.emissiveAssetId, 'emissiveMap', true);
                   mountedRootRef = nodeWrapper;
                   grp.add(nodeWrapper);
+                  delete grp.userData.__nxLocalCullCache;
                   loadedRoots3D.set(src.id, nodeWrapper);
                   var p3SrcU = src.physics3d;
                   if ((p3SrcU && p3SrcU.shape === 'mesh_exact') || ((!p3SrcU || p3SrcU.bodyType !== 'dynamic') && (!p3SrcU || p3SrcU.cameraCollision !== 'never'))) {
@@ -4589,6 +5072,7 @@ ${buildHtml5VegetationRuntimeScript()}
                   }
                 });
                 grp.add(loaded.root);
+                delete grp.userData.__nxLocalCullCache;
                 loadedRoots3D.set(src.id, loaded.root);
                 if (!cancelledGlb && src.softBody && src.softBody.enabled && typeof activeSim !== 'undefined' && activeSim && activeSim.bindSoftBodyVisual3D) {
                   activeSim.bindSoftBodyVisual3D(src.id);
@@ -4917,7 +5401,7 @@ ${buildHtml5VegetationRuntimeScript()}
         var nextSim = createSoftBodySimulation(sbCfg, _sbSyncPos3D.x, _sbSyncPos3D.y, _sbSyncPos3D.z, bounds);
         syncSoftBodyPinnedOrigin(nextSim, _sbSyncPos3D.x, _sbSyncPos3D.y, _sbSyncPos3D.z, sbOwner.t3.ry || 0, _sbSyncRigid3D.elements);
         for (var wi = 0; wi < 12; wi++) {
-          stepSoftBody(nextSim, 0.016, function () { return -999; });
+          stepSoftBody(nextSim, 0.016, function (wx, wz) { return groundHeightAt(simObjs, wx, wz); });
         }
         softBodySims.set(sbId, nextSim);
 
@@ -7702,11 +8186,19 @@ ${buildHtml5VegetationRuntimeScript()}
                     var tres = resolveBodyVsTrimesh(bCx, bCy, bCz, ax, ay, az, tri);
                     if (tres.collided) {
                       b.t3.x += tres.dx; b.t3.y += tres.dy; b.t3.z += tres.dz;
-                      if (tres.hitFloor) { if (b.vy < 0) b.vy = 0; b.isGrounded = true; }
+                      var isPasTri = !isControlledActorBody3D(b, primaryPlayer3d ? primaryPlayer3d.id : null, activeSim.mountedVehicleId);
+                      var restTri = Math.max(0, Math.min(0.92, Number(bP3d.restitution !== undefined ? bP3d.restitution : 0)));
+                      if (tres.hitFloor) {
+                        if (b.vy < 0) b.vy = isPasTri && Math.abs(b.vy) > 0.9 && restTri > 0.05 ? -b.vy * restTri : 0;
+                        b.isGrounded = true;
+                      }
                       if (tres.hitCeiling && b.vy > 0) b.vy = 0;
                       if (tres.hitWall && (tres.wallNx || tres.wallNz)) {
                         var vnT = b.vx * tres.wallNx + b.vz * tres.wallNz;
-                        if (vnT < 0) { b.vx -= vnT * tres.wallNx; b.vz -= vnT * tres.wallNz; }
+                        if (vnT < 0) {
+                          var bncT = isPasTri && Math.abs(vnT) > 0.6 ? restTri : 0;
+                          b.vx -= (1 + bncT) * vnT * tres.wallNx; b.vz -= (1 + bncT) * vnT * tres.wallNz;
+                        }
                       }
                       curCollisions.add([b.id, s.id].sort().join('|'));
                     }
@@ -7729,11 +8221,19 @@ ${buildHtml5VegetationRuntimeScript()}
                 var ores = resolveBodyVsOBB3D(bCx, bCy, bCz, ax, ay, az, sCx, sCy, sCz, bx, by, bz, sw.rx || 0, sw.ry || 0, sw.rz || 0, (b.source.physics3d && b.source.physics3d.shape) || 'capsule');
                 if (ores.collided) {
                   b.t3.x += ores.dx; b.t3.y += ores.dy; b.t3.z += ores.dz;
-                  if (ores.hitFloor) { if (b.vy < 0) b.vy = 0; b.isGrounded = true; }
+                  var isPasObb = !isControlledActorBody3D(b, primaryPlayer3d ? primaryPlayer3d.id : null, activeSim.mountedVehicleId);
+                  var restObb = Math.max(0, Math.min(0.92, Number(bP3d.restitution !== undefined ? bP3d.restitution : 0)));
+                  if (ores.hitFloor) {
+                    if (b.vy < 0) b.vy = isPasObb && Math.abs(b.vy) > 0.9 && restObb > 0.05 ? -b.vy * restObb : 0;
+                    b.isGrounded = true;
+                  }
                   if (ores.hitCeiling && b.vy > 0) b.vy = 0;
                   if (ores.hitWall && (ores.wallNx || ores.wallNz)) {
                     var vnO = b.vx * ores.wallNx + b.vz * ores.wallNz;
-                    if (vnO < 0) { b.vx -= vnO * ores.wallNx; b.vz -= vnO * ores.wallNz; }
+                    if (vnO < 0) {
+                      var bncO = isPasObb && Math.abs(vnO) > 0.6 ? restObb : 0;
+                      b.vx -= (1 + bncO) * vnO * ores.wallNx; b.vz -= (1 + bncO) * vnO * ores.wallNz;
+                    }
                   }
                   curCollisions.add([b.id, s.id].sort().join('|'));
                 }
@@ -7758,8 +8258,34 @@ ${buildHtml5VegetationRuntimeScript()}
                 }
               }
             }
+            applyDynamicRollingAndDamping3D(b, stepDt, primaryPlayer3d ? primaryPlayer3d.id : null, activeSim.mountedVehicleId);
             if (b.t3.y < -35) { b.t3.y = 4; b.vy = 0; }
           });
+
+          var pIdDyn = primaryPlayer3d ? primaryPlayer3d.id : null;
+          for (var dynIter = 0; dynIter < 2; dynIter++) {
+            for (var diA = 0; diA < dynamicBodies.length; diA++) {
+              var bodyA3 = dynamicBodies[diA];
+              for (var diB = diA + 1; diB < dynamicBodies.length; diB++) {
+                var bodyB3 = dynamicBodies[diB];
+                if (resolveDynamicPair3D(bodyA3, bodyB3, pIdDyn, activeSim.mountedVehicleId, dynIter === 0)) {
+                  curCollisions.add([bodyA3.id, bodyB3.id].sort().join('|'));
+                }
+              }
+            }
+          }
+          for (var dcI = 0; dcI < dynamicBodies.length; dcI++) {
+            var dBodyC = dynamicBodies[dcI];
+            if (isControlledActorBody3D(dBodyC, pIdDyn, activeSim.mountedVehicleId)) continue;
+            var heC = getDynamicHalfExtents3D(dBodyC);
+            var offC = getColliderOffset3D(dBodyC.t3, dBodyC.source.physics3d && dBodyC.source.physics3d.offset);
+            var gHC = groundHeightAt(objs, dBodyC.t3.x + offC.x, dBodyC.t3.z + offC.z);
+            if (gHC !== null && Number.isFinite(gHC) && dBodyC.t3.y + offC.y - heC.y < gHC) {
+              dBodyC.t3.y = gHC + heC.y - offC.y;
+              if (dBodyC.vy < 0) dBodyC.vy = 0;
+              dBodyC.isGrounded = true;
+            }
+          }
 
           for (var oi = 0; oi < objs.length; oi++) {
             var oa = objs[oi];
@@ -7926,8 +8452,21 @@ ${buildHtml5VegetationRuntimeScript()}
 
         var player = primaryPlayer3d || objs[0];
         var playerWorld = player ? getWorldT3(player, objs) : null;
+        var vegCands = [];
+        for (var vci = 0; vci < objs.length; vci++) {
+          var vo = objs[vci];
+          if (!isWorldVisible3D(vo, objMapById3d)) continue;
+          var vw = getWorldT3(vo, objs);
+          var vSrc = vo.source || {};
+          var isVPlr = Boolean(player && vo.id === player.id);
+          var isVDyn = Boolean(isVPlr || (vSrc.vehicle && vSrc.vehicle.enabled) || (vSrc.aiAgent && vSrc.aiAgent.enabled) || (vSrc.physics3d && vSrc.physics3d.bodyType === 'dynamic') || (vSrc.components && vSrc.components.some(function (c) { return c.enabled && (c.type === 'chase_player' || c.type === 'patrol' || c.type === 'wander' || c.type === 'ai.enemy_chaser'); })));
+          var vsx = Math.abs(vw.sx || 1), vsz = Math.abs(vw.sz || 1);
+          vegCands.push({ id: vo.id, x: vw.x, y: vw.y, z: vw.z, radius: Math.max(0.55, Math.min(3.5, Math.max(vsx, vsz) * 0.75)), isPlayer: isVPlr, isDynamic: isVDyn });
+        }
         foliageBindings.forEach(function (fb) {
-          fb.update(activeSim.elapsedTime, dt, camera.position, playerWorld, camera);
+          var fResCfg = fb.resolvedConfig || { interactionMode: 'player_auto', interactionTargetIds: [] };
+          var fActors = nxResolveVegInteractingActors(fResCfg, vegCands);
+          fb.update(activeSim.elapsedTime, dt, camera.position, fActors, camera);
         });
         if (playerWorld) {
           waterBindings.forEach(function (wb) { wb.uniforms.uTime.value = activeSim.elapsedTime; wb.uniforms.uPlayerPos.value.set(playerWorld.x, playerWorld.y, playerWorld.z); });
@@ -7947,7 +8486,9 @@ ${buildHtml5VegetationRuntimeScript()}
           }
         }
 
-        var actorPush = playerWorld ? { x: playerWorld.x, y: playerWorld.y, z: playerWorld.z, radius: 0.75 } : null;
+        var actorRad = player ? Math.max(0.45, Math.max(Math.abs(playerWorld.sx || 1), Math.abs(playerWorld.sz || 1)) * 0.5) : 0.75;
+        var actorHH = player ? Math.max(0.75, Math.abs(playerWorld.sy || 1.6) * 0.5) : 0.95;
+        var baseActorPush = playerWorld ? { x: playerWorld.x, y: playerWorld.y, z: playerWorld.z, radius: actorRad, halfHeight: actorHH } : null;
         activeSim.softBodySims.forEach(function (sbSim, id) {
           var sbOwner = objMapById3d.get(id);
           var sbVis = sbOwner ? isWorldVisible3D(sbOwner, objMapById3d) : true;
@@ -7968,7 +8509,15 @@ ${buildHtml5VegetationRuntimeScript()}
           } else if (sbOwner) {
             syncSoftBodyPinnedOrigin(sbSim, sbOwner.t3.x, sbOwner.t3.y, sbOwner.t3.z, sbOwner.t3.ry || 0);
           }
-          stepSoftBody(sbSim, dt, function (wx, wz) { return groundHeightAt(objs, wx, wz); }, actorPush);
+          var sbCfgEx = sbOwner && sbOwner.source && sbOwner.source.softBody;
+          var sbTIds = (sbCfgEx && sbCfgEx.collisionTargetIds) || [];
+          var sbCMode = (sbCfgEx && sbCfgEx.collisionMode) || (sbTIds.length > 0 ? 'selected' : 'all_solids');
+          var sbActPush = sbCMode === 'floor_only' ? null : baseActorPush;
+          if (sbCMode === 'selected' && sbTIds.length > 0 && player) {
+            sbActPush = sbTIds.indexOf(player.id) >= 0 ? baseActorPush : null;
+          }
+          var sbObstacles = sbOwner ? buildSoftBodyObstacles3D(sbOwner, sbCfgEx, objs, player ? player.id : null) : [];
+          stepSoftBody(sbSim, dt, function (wx, wz) { return groundHeightAt(objs, wx, wz); }, sbActPush, sbObstacles);
           syncObjectToSoftBodyDeformer3D(sbEntry.deformer, sbSim);
         });
 
@@ -8093,14 +8642,15 @@ ${buildHtml5VegetationRuntimeScript()}
             fpSys.meshes.forEach(function (m) { m.visible = false; });
             return;
           }
-          var gY = groundHeightAt(objs, fpOwner.t3.x, fpOwner.t3.z);
-          var gNorm = sampleGroundNormal3D(objs, fpOwner.t3.x, fpOwner.t3.z);
-          var surfKind = sampleGroundSurfaceKind3D(objs, fpOwner.t3.x, fpOwner.t3.z);
+          var sampledG3 = sampleFootprintGround3D(objs, fpOwner.t3.x, fpOwner.t3.z, fpOwner.t3.y, fpId);
+          var gY = sampledG3.groundY;
+          var gNorm = sampledG3.normal;
+          var surfKind = sampledG3.surfaceKind;
           var fpRes = stepFootprintTrail3D(fpSys.state, {
             x: fpOwner.t3.x, y: fpOwner.t3.y, z: fpOwner.t3.z,
             vx: fpOwner.vx || 0, vz: fpOwner.vz || 0, yawDeg: fpOwner.t3.ry || 0,
-            isGrounded: Boolean(fpOwner.isGrounded) || Math.abs(fpOwner.t3.y - gY) <= Math.max(0.65, Math.abs(fpOwner.t3.sy || 1) * 0.65),
-            surfaceKind: surfKind, groundY: gY, normal: gNorm
+            isGrounded: Boolean(fpOwner.isGrounded) || (sampledG3.surfaceObjectId !== null && Math.abs(fpOwner.t3.y - gY) <= Math.max(0.65, Math.abs(fpOwner.t3.sy || 1) * 0.65)),
+            surfaceKind: surfKind, surfaceObjectId: sampledG3.surfaceObjectId, onSoftBody: false, groundY: gY, normal: gNorm
           }, fpCfg, dt);
           if (fpRes.spawned && fpCfg.emitStepParticles !== false) {
             var pColF = fpCfg.particleColor || (surfKind === 'snow' ? '#f8fafc' : '#cbd5e1');
@@ -8307,10 +8857,18 @@ ${buildHtml5VegetationRuntimeScript()}
             var mShapeE = o.source && o.source.mesh3d && o.source.mesh3d.shape;
             var skipFrustE = mShapeE === 'terrain' || mShapeE === 'water' || mShapeE === 'grass_field' || Boolean(mesh.userData.boneAttached) || Boolean(o.source && o.source.softBody && o.source.softBody.enabled) || (opt && opt.frustumCulling === false);
             if (vis && !skipFrustE) {
-              var maxScE = Math.max(1.0, Math.abs(o.t3.sx || 1), Math.abs(o.t3.sy || 1), Math.abs(o.t3.sz || 1));
-              _cullSphere3D.center.set(o.t3.x, o.t3.y, o.t3.z);
-              _cullSphere3D.radius = maxScE * 1.65;
-              if (!_cullFrustum3D.intersectsSphere(_cullSphere3D)) vis = false;
+              var cBoundsE = getLocalCullBounds3D(mesh);
+              var wPoseE = hasParentInScene3d(o) ? getWorldT3(o, objs) : o.t3;
+              var maxScE = Math.max(1.0, Math.abs(wPoseE.sx || 1), Math.abs(wPoseE.sy || 1), Math.abs(wPoseE.sz || 1));
+              var worldRadiusE = Math.max(2.5, cBoundsE.r * maxScE * 1.35 + 1.5);
+              _cullSphere3D.center.set(
+                wPoseE.x + cBoundsE.cx * (wPoseE.sx || 1),
+                wPoseE.y + cBoundsE.cy * (wPoseE.sy || 1),
+                wPoseE.z + cBoundsE.cz * (wPoseE.sz || 1)
+              );
+              _cullSphere3D.radius = worldRadiusE;
+              var distCamCullE = Math.hypot(_cullSphere3D.center.x - camera.position.x, _cullSphere3D.center.y - camera.position.y, _cullSphere3D.center.z - camera.position.z);
+              if (distCamCullE > worldRadiusE + 8.0 && !_cullFrustum3D.intersectsSphere(_cullSphere3D)) vis = false;
             }
             if (vis && opt) {
               var cDist = Math.hypot(o.t3.x - camera.position.x, o.t3.y - camera.position.y, o.t3.z - camera.position.z);
@@ -8564,7 +9122,7 @@ ${buildHtml5VegetationRuntimeScript()}
             return raycastSegmentAabb3DDetailed(rx0 * csY - rz0 * snY, oy, rx0 * snY + rz0 * csY, dx * csY - dz * snY, dy, dx * snY + dz * csY, -hx, hx, bx.minY - inf, bx.maxY + inf, -hz, hz);
           }
 
-          function raycastSegmentTrimesh3D(ox, oy, oz, dx, dy, dz, bx, tris) {
+          function raycastSegmentTrimesh3D(ox, oy, oz, dx, dy, dz, bx, tris, ignoreOverhead) {
             var seg = raycastSegmentAabb3DDetailed(ox, oy, oz, dx, dy, dz, bx.minX - 0.1, bx.maxX + 0.1, bx.minY - 0.1, bx.maxY + 0.1, bx.minZ - 0.1, bx.maxZ + 0.1);
             if (!seg) return null;
             var best = null;
@@ -8585,12 +9143,19 @@ ${buildHtml5VegetationRuntimeScript()}
               var v = (dx * qx + dy * qy + dz * qz) * inv;
               if (v < -0.001 || u + v > 1.001) continue;
               var t = (e2x * qx + e2y * qy + e2z * qz) * inv;
-              if (t >= 0.002 && t <= 1 && (best === null || t < best)) best = t;
+              if (t >= 0.002 && t <= 1) {
+                if (ignoreOverhead && bx.cameraCollision !== 'always') {
+                  var ntx = e1y * e2z - e1z * e2y, nty = e1z * e2x - e1x * e2z, ntz = e1x * e2y - e1y * e2x;
+                  var nL = Math.hypot(ntx, nty, ntz);
+                  if (nL > 1e-6 && Math.abs(nty) / nL > 0.62 && oy + dy * t > oy + 0.85) continue;
+                }
+                if (best === null || t < best) best = t;
+              }
             }
             return best;
           }
 
-          function findSafeCamFraction3D(ox, oy, oz, dx, dy, dz, occs, useW) {
+          function findSafeCamFraction3D(ox, oy, oz, dx, dy, dz, occs, useW, ignoreOverhead) {
             var rLen = Math.hypot(dx, dy, dz);
             if (rLen < 0.02) return 1;
             var safeT = 1;
@@ -8604,24 +9169,26 @@ ${buildHtml5VegetationRuntimeScript()}
                 var bestTriT = 1;
                 for (var wi = 0; wi < offs.length; wi++) {
                   var wf = offs[wi];
-                  var ht = raycastSegmentTrimesh3D(ox + wf[0], oy + wf[1], oz + wf[2], dx, dy, dz, b, b.triangles);
+                  var ht = raycastSegmentTrimesh3D(ox + wf[0], oy + wf[1], oz + wf[2], dx, dy, dz, b, b.triangles, ignoreOverhead);
                   if (ht !== null && ht < bestTriT) bestTriT = ht;
                 }
                 if (bestTriT < 1) {
-                  var clTri = Math.max(0.06, bestTriT - Math.min(0.32, 0.42 / rLen));
+                  var clTri = Math.max(0, Math.min(bestTriT * 0.85, bestTriT - Math.min(0.32, 0.42 / rLen)));
                   if (clTri < safeT) safeT = clTri;
                 }
                 continue;
               }
+              if (ignoreOverhead && b.cameraCollision !== 'always' && b.minY > oy + 0.85) continue;
               var exH = raycastSegmentObb3DDetailed(ox, oy, oz, dx, dy, dz, b, 0);
               var bw = b.maxX - b.minX, bh = b.maxY - b.minY, bd = b.maxZ - b.minZ;
               if (exH && exH.inside && b.cameraCollision !== 'always' && Math.min(bw, bd) >= 8 && bh >= 5) continue;
               var infH = raycastSegmentObb3DDetailed(ox, oy, oz, dx, dy, dz, b, 0.34);
               if (infH && !infH.inside) {
-                if (infH.t < safeT) safeT = Math.max(0.06, infH.t);
+                var infCl = exH && !exH.inside ? Math.min(exH.t * 0.85, Math.max(0.02, infH.t)) : Math.max(0.04, infH.t);
+                if (infCl < safeT) safeT = infCl;
               } else if (exH) {
                 if (!exH.inside) {
-                  var clEx = Math.max(0.05, exH.t - Math.min(0.35, 0.24 / rLen));
+                  var clEx = Math.max(0, Math.min(exH.t * 0.85, exH.t - Math.min(0.35, 0.24 / rLen)));
                   if (clEx < safeT) safeT = clEx;
                 } else if (b.cameraCollision === 'always') {
                   var endIn = raycastSegmentObb3DDetailed(ox + dx, oy + dy, oz + dz, -dx, -dy, -dz, b, 0);
@@ -8632,7 +9199,10 @@ ${buildHtml5VegetationRuntimeScript()}
                 for (var wi2 = 1; wi2 < offs.length; wi2++) {
                   var wf2 = offs[wi2];
                   var wh = raycastSegmentObb3DDetailed(ox + wf2[0], oy + wf2[1], oz + wf2[2], dx, dy, dz, b, 0.14);
-                  if (wh && !wh.inside && wh.t < safeT) safeT = Math.max(0.06, wh.t);
+                  if (wh && !wh.inside) {
+                    var whCl = exH && !exH.inside ? Math.min(exH.t * 0.85, Math.max(0.02, wh.t)) : Math.max(0.04, wh.t);
+                    if (whCl < safeT) safeT = whCl;
+                  }
                 }
               }
             }
@@ -8648,34 +9218,40 @@ ${buildHtml5VegetationRuntimeScript()}
               if (p3W && p3W.isTrigger) continue;
               var camColW = (p3W && p3W.cameraCollision) || 'auto';
               if (camColW === 'never') continue;
+              var whS = getWorldT3AndHe(sW, objs);
+              var isTiltedW = Math.abs(whS.w.rx || 0) > 2 || Math.abs(whS.w.rz || 0) > 2;
               var sShp = sW.source.mesh3d && sW.source.mesh3d.shape;
               if (camColW === 'auto') {
                 if (p3W && p3W.enabled === false) continue;
                 if (p3W && p3W.bodyType === 'dynamic') continue;
-                if (sShp === 'plane' || sShp === 'terrain' || sShp === 'grass_field' || sShp === 'water') continue;
+                if (sShp === 'terrain' || sShp === 'grass_field' || sShp === 'water' || (sShp === 'plane' && !isTiltedW && whS.w.y <= 0.65)) continue;
               } else {
                 if (sShp === 'grass_field') continue;
               }
               var triW = trimeshCache.get(sW.id);
-              if (triW === undefined && ((p3W && p3W.shape === 'mesh_exact') || sShp === 'arch' || sShp === 'stairs' || sShp === 'csg')) {
+              if (triW === undefined && ((p3W && p3W.shape === 'mesh_exact') || sShp === 'arch' || sShp === 'stairs' || sShp === 'csg' || isTiltedW)) {
                 triW = buildWorldTrimeshForObject(sW);
                 trimeshCache.set(sW.id, triW);
               }
-              var useTriW = Boolean(triW && triW.triangles && triW.triangles.length >= 9 && triW.triangles.length <= 72000 && ((p3W && p3W.shape === 'mesh_exact') || sShp === 'arch' || sShp === 'stairs' || sShp === 'csg' || sShp === 'glb'));
+              var useTriW = Boolean(triW && triW.triangles && triW.triangles.length >= 9 && triW.triangles.length <= 216000 && ((p3W && p3W.shape === 'mesh_exact') || sShp === 'arch' || sShp === 'stairs' || sShp === 'csg' || sShp === 'glb' || isTiltedW));
               if (triW && triW.triangles && triW.triangles.length >= 9 && (useTriW || sShp === 'glb')) {
                 var bwT = triW.maxX - triW.minX, bhT = triW.maxY - triW.minY, bdT = triW.maxZ - triW.minZ;
-                var smTri = camColW !== 'always' && (bhT < 1.25 || (bwT < 0.7 && bdT < 0.7 && bhT < 2.0) || Math.max(bwT, bdT) < 0.85);
+                var wideTri = Math.max(bwT, bdT) >= 2.0 && Math.min(bwT, bdT) >= 1.5;
+                var elevTri = triW.minY >= 1.35 && Math.max(bwT, bdT) >= 1.5;
+                var smTri = camColW !== 'always' && !wideTri && !elevTri && (bhT < 1.25 || (bwT < 0.7 && bdT < 0.7 && bhT < 2.0) || Math.max(bwT, bdT) < 0.85);
                 camOccluders3D.push({ minX: triW.minX, maxX: triW.maxX, minY: triW.minY, maxY: triW.maxY, minZ: triW.minZ, maxZ: triW.maxZ, yawDeg: 0, isSmallProp: smTri, cameraCollision: camColW, triangles: useTriW ? triW.triangles : null });
                 continue;
               }
-              var whS = getWorldT3AndHe(sW, objs);
               var bwS = whS.hx * 2, bhS = whS.hy * 2, bdS = whS.hz * 2;
-              var smBox = camColW !== 'always' && (bhS < 1.25 || (bwS < 0.7 && bdS < 0.7 && bhS < 2.0) || Math.max(bwS, bdS) < 0.85);
-              camOccluders3D.push({ minX: whS.w.x - whS.hx, maxX: whS.w.x + whS.hx, minY: whS.w.y - whS.hy, maxY: whS.w.y + whS.hy, minZ: whS.w.z - whS.hz, maxZ: whS.w.z + whS.hz, yawDeg: whS.w.ry || 0, isSmallProp: smBox, cameraCollision: camColW });
+              var minYS = whS.w.y - whS.hy;
+              var wideBox = Math.max(bwS, bdS) >= 2.0 && Math.min(bwS, bdS) >= 1.5;
+              var elevBox = minYS >= 1.35 && Math.max(bwS, bdS) >= 1.5;
+              var smBox = camColW !== 'always' && !wideBox && !elevBox && (bhS < 1.25 || (bwS < 0.7 && bdS < 0.7 && bhS < 2.0) || Math.max(bwS, bdS) < 0.85);
+              camOccluders3D.push({ minX: whS.w.x - whS.hx, maxX: whS.w.x + whS.hx, minY: minYS, maxY: whS.w.y + whS.hy, minZ: whS.w.z - whS.hz, maxZ: whS.w.z + whS.hz, yawDeg: whS.w.ry || 0, isSmallProp: smBox, cameraCollision: camColW });
             }
             var ldxC = dLookX - safeAnchorX, ldyC = dLookY - safeAnchorY, ldzC = dLookZ - safeAnchorZ;
             if (Math.hypot(ldxC, ldyC, ldzC) > 0.15) {
-              var lookSafeT = findSafeCamFraction3D(safeAnchorX, safeAnchorY, safeAnchorZ, ldxC, ldyC, ldzC, camOccluders3D, false);
+              var lookSafeT = findSafeCamFraction3D(safeAnchorX, safeAnchorY, safeAnchorZ, ldxC, ldyC, ldzC, camOccluders3D, false, false);
               if (lookSafeT < 1) {
                 dLookX = safeAnchorX + ldxC * lookSafeT;
                 dLookY = safeAnchorY + ldyC * lookSafeT;
@@ -8683,7 +9259,7 @@ ${buildHtml5VegetationRuntimeScript()}
               }
             }
             var rdx = dPosX - safeAnchorX, rdy = dPosY - safeAnchorY, rdz = dPosZ - safeAnchorZ;
-            var targetWallT = findSafeCamFraction3D(safeAnchorX, safeAnchorY, safeAnchorZ, rdx, rdy, rdz, camOccluders3D, true);
+            var targetWallT = findSafeCamFraction3D(safeAnchorX, safeAnchorY, safeAnchorZ, rdx, rdy, rdz, camOccluders3D, true, false);
             var curWT = cs.smoothWallT !== undefined ? cs.smoothWallT : 1;
             cs.smoothWallT = targetWallT <= curWT ? targetWallT : curWT + (targetWallT - curWT) * Math.min(1, dt * 7.5);
             if (cs.smoothWallT < 0.999) {
@@ -8714,20 +9290,24 @@ ${buildHtml5VegetationRuntimeScript()}
             cs.posX = npX; cs.posY = npY; cs.posZ = npZ; cs.lookAtX = nlX; cs.lookAtY = nlY; cs.lookAtZ = nlZ; cs.fov = nFov;
           }
 
-          // Post-lerp clamp para que la inercia nunca deje la cámara detrás de un muro o bajo el terreno
+          if ((cCfg.terrainMinClearance || 0) > 0 && cCfg.mode !== 'fixed' && cCfg.mode !== 'first_person') {
+            var gHCam = groundHeightAt(objs, cs.posX, cs.posZ);
+            if (gHCam !== null && Number.isFinite(gHCam)) {
+              cs.posY = Math.max(cs.posY, gHCam + cCfg.terrainMinClearance);
+            }
+          }
+          // Post-lerp clamp (tras ajuste de suelo) para que jamás atraviese muros ni techos interiores
           if (cCfg.collideWithWalls && camOccluders3D.length > 0) {
             var pdx = cs.posX - safeAnchorX, pdy = cs.posY - safeAnchorY, pdz = cs.posZ - safeAnchorZ;
-            var pSafeT = findSafeCamFraction3D(safeAnchorX, safeAnchorY, safeAnchorZ, pdx, pdy, pdz, camOccluders3D, true);
+            var pSafeT = findSafeCamFraction3D(safeAnchorX, safeAnchorY, safeAnchorZ, pdx, pdy, pdz, camOccluders3D, true, false);
             if (pSafeT < 1) {
               cs.posX = safeAnchorX + pdx * pSafeT;
               cs.posY = safeAnchorY + pdy * pSafeT;
               cs.posZ = safeAnchorZ + pdz * pSafeT;
             }
-          }
-          if ((cCfg.terrainMinClearance || 0) > 0 && cCfg.mode !== 'fixed' && cCfg.mode !== 'first_person') {
-            var gHCam = groundHeightAt(objs, cs.posX, cs.posZ);
-            if (gHCam !== null && Number.isFinite(gHCam)) {
-              cs.posY = Math.max(cs.posY, gHCam + cCfg.terrainMinClearance);
+            var headSafeE = findSafeCamFraction3D(cs.posX, cs.posY, cs.posZ, 0, 0.26, 0, camOccluders3D, false, false);
+            if (headSafeE < 0.999) {
+              cs.posY -= (1 - headSafeE) * 0.26;
             }
           }
         }
@@ -8760,6 +9340,96 @@ ${buildHtml5VegetationRuntimeScript()}
         }
         camera.lookAt(cLookX, cLookY, cLookZ);
         updateAudioListener3D(camera.position.x, camera.position.y, camera.position.z);
+
+        // Raycasting de oclusión en interiores: desvanece gradualmente techos y paredes entre cámara y jugador
+        (function () {
+          var fadeOnE = cCfg.interiorFadeEnabled !== false;
+          var fadeModeE = cCfg.mode || 'smooth_follow';
+          var fadeTgtAlphaE = Math.max(0, Math.min(1, Number(cCfg.interiorFadeOpacity !== undefined ? cCfg.interiorFadeOpacity : 0.25)));
+          var occSetE = new Set();
+          if (fadeOnE && fadeModeE !== 'first_person' && fadeTgtAlphaE < 0.99) {
+            var tgtMinYE = camTgtW ? camTgtW.y + 0.25 : cLookY - 0.55;
+            if (camTgtW) _camFadeOrigin3D.set(camTgtW.x, camTgtW.y + 0.95, camTgtW.z);
+            else _camFadeOrigin3D.set(cLookX, cLookY, cLookZ);
+
+            var candRootsE = [];
+            for (var cfi = 0; cfi < objs.length; cfi++) {
+              var co = objs[cfi];
+              if (!co.visible || co.type !== 'mesh_3d') continue;
+              if (camTgtObj && co.id === camTgtObj.id) continue;
+              if (activeSim.mountedVehicleId && co.id === activeSim.mountedVehicleId) continue;
+              var cm3f = co.source.mesh3d;
+              if (cm3f && (cm3f.shape === 'terrain' || cm3f.shape === 'water' || cm3f.shape === 'grass_field')) continue;
+              if (co.source.softBody && co.source.softBody.enabled) continue;
+              var cp3f = co.source.physics3d;
+              if (cp3f && (cp3f.isTrigger || cp3f.bodyType === 'dynamic' || cp3f.cameraCollision === 'never')) continue;
+              if (co.source.optimization && co.source.optimization.fadeEnabled) continue;
+              var cMeshE = meshBindings.get(co.id);
+              if (cMeshE && cMeshE.visible) candRootsE.push(cMeshE);
+            }
+
+            if (candRootsE.length > 0) {
+              camera.updateMatrixWorld(true);
+              _camFadeFwd3D.subVectors(camera.position, _camFadeOrigin3D);
+              var baseDistE = _camFadeFwd3D.length();
+              if (baseDistE > 0.25) {
+                _camFadeFwd3D.multiplyScalar(1 / baseDistE);
+                _camFadeRight3D.crossVectors(_camFadeFwd3D, _camFadeWorldUp3D);
+                if (_camFadeRight3D.lengthSq() < 1e-4) _camFadeRight3D.set(1, 0, 0);
+                else _camFadeRight3D.normalize();
+                _camFadeUp3D.crossVectors(_camFadeRight3D, _camFadeFwd3D).normalize();
+
+                var rOffsE = [[0, 0], [0.36, 0], [-0.36, 0], [0, 0.28], [0, -0.22]];
+                for (var roi = 0; roi < rOffsE.length; roi++) {
+                  _camFadeSample3D.copy(camera.position).addScaledVector(_camFadeRight3D, rOffsE[roi][0]).addScaledVector(_camFadeUp3D, rOffsE[roi][1]);
+                  _camFadeDir3D.subVectors(_camFadeSample3D, _camFadeOrigin3D);
+                  var segLenE = _camFadeDir3D.length();
+                  if (segLenE < 0.2) continue;
+                  _camFadeDir3D.multiplyScalar(1 / segLenE);
+                  _camFadeRay3D.set(_camFadeOrigin3D, _camFadeDir3D);
+                  _camFadeRay3D.near = 0.08;
+                  _camFadeRay3D.far = Math.max(0.15, segLenE - 0.12);
+                  var hitsE = _camFadeRay3D.intersectObjects(candRootsE, true);
+                  for (var hiE = 0; hiE < hitsE.length; hiE++) {
+                    var hoE = hitsE[hiE].object;
+                    if (!hoE || !hoE.isMesh) continue;
+                    if (hitsE[hiE].point.y < tgtMinYE) continue;
+                    occSetE.add(hoE);
+                  }
+                }
+
+                if (camera.position.y > _camFadeOrigin3D.y + 0.35) {
+                  _camFadeRay3D.set(_camFadeOrigin3D, _camFadeWorldUp3D);
+                  _camFadeRay3D.near = 0.15;
+                  _camFadeRay3D.far = 5.5;
+                  var rHitsE = _camFadeRay3D.intersectObjects(candRootsE, true);
+                  for (var rhiE = 0; rhiE < rHitsE.length; rhiE++) {
+                    var rME = rHitsE[rhiE].object;
+                    if (rME && rME.isMesh && rHitsE[rhiE].point.y < camera.position.y - 0.12) occSetE.add(rME);
+                  }
+                }
+              }
+            }
+          }
+
+          occSetE.forEach(function (m) {
+            if (!interiorFadingMeshes3D.has(m)) interiorFadingMeshes3D.set(m, 1);
+          });
+          interiorFadingMeshes3D.forEach(function (curA, fMesh) {
+            var isOcc = occSetE.has(fMesh);
+            var tgtA = isOcc ? fadeTgtAlphaE : 1;
+            var spd = isOcc ? 12 : 9;
+            var nxtA = curA + (tgtA - curA) * Math.min(1, dt * spd);
+            if (!isOcc && nxtA >= 0.995) {
+              applyInteriorFadeToMesh3D(fMesh, 1, true);
+              interiorFadingMeshes3D.delete(fMesh);
+            } else {
+              var clA = Math.max(0, Math.min(1, nxtA));
+              interiorFadingMeshes3D.set(fMesh, clA);
+              applyInteriorFadeToMesh3D(fMesh, clA, false);
+            }
+          });
+        })();
 
         // Barras de vida flotantes proyectadas en DOM
         if (hpBarsHost3D) {

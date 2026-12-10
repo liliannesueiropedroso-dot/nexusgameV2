@@ -135,6 +135,8 @@ import type {
 } from '../../project/models/project';
 import { clamp, roundTo } from '../../utils/format';
 import { createId } from '../../utils/id';
+import { UISkinInspector } from './UISkinInspector';
+import { applySkinToUIObjects } from '../../engine/ui/skin';
 
 interface InspectorPanelProps {
   scene: SceneData;
@@ -291,6 +293,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [pbrGenMetalBase, setPbrGenMetalBase] = useState(0.35);
   const [pbrGenAoStrength, setPbrGenAoStrength] = useState(1.2);
   const [waterObjToAdd, setWaterObjToAdd] = useState<string>('');
+  const [vegActorToAdd, setVegActorToAdd] = useState<string>('');
+  const [sbObjToAdd, setSbObjToAdd] = useState<string>('');
   const [polyDrawStatus, setPolyDrawStatus] = useState<{
     active: boolean;
     objectId: string;
@@ -3274,6 +3278,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </select>
             )}
           </div>
+
+          <UISkinInspector
+            skin={obj.uiButton.skin}
+            assets={assets}
+            elementLabel="Botón"
+            elementRect={{ width: obj.transform.width, height: obj.transform.height }}
+            onImportFiles={onImportFiles}
+            onApplyToScene={(scope, nextSkin, visual) =>
+              onUpdateScene((prevScene) => ({
+                ...prevScene,
+                objects: applySkinToUIObjects(prevScene.objects, scope, nextSkin, visual),
+              }))
+            }
+            onChange={(skin) =>
+              onUpdateObject(obj.id, (prev) => ({
+                ...prev,
+                uiButton: { ...prev.uiButton!, skin },
+              }))
+            }
+          />
         </InspectorSection>
       )}
 
@@ -3339,6 +3363,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               }
             />
           </div>
+
+          <UISkinInspector
+            skin={obj.uiPanel.skin}
+            assets={assets}
+            elementLabel="Panel"
+            elementRect={{ width: obj.transform.width, height: obj.transform.height }}
+            onImportFiles={onImportFiles}
+            onApplyToScene={(scope, nextSkin, visual) =>
+              onUpdateScene((prevScene) => ({
+                ...prevScene,
+                objects: applySkinToUIObjects(prevScene.objects, scope, nextSkin, visual),
+              }))
+            }
+            onChange={(skin) =>
+              onUpdateObject(obj.id, (prev) => ({
+                ...prev,
+                uiPanel: { ...prev.uiPanel!, skin },
+              }))
+            }
+          />
         </InspectorSection>
       )}
 
@@ -3426,6 +3470,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             />
             <span>Mostrar etiqueta numérica</span>
           </label>
+
+          <UISkinInspector
+            skin={obj.uiProgressBar.skin}
+            assets={assets}
+            elementLabel="Barra"
+            elementRect={{ width: obj.transform.width, height: obj.transform.height }}
+            onImportFiles={onImportFiles}
+            onApplyToScene={(scope, nextSkin, visual) =>
+              onUpdateScene((prevScene) => ({
+                ...prevScene,
+                objects: applySkinToUIObjects(prevScene.objects, scope, nextSkin, visual),
+              }))
+            }
+            onChange={(skin) =>
+              onUpdateObject(obj.id, (prev) => ({
+                ...prev,
+                uiProgressBar: { ...prev.uiProgressBar!, skin },
+              }))
+            }
+          />
         </InspectorSection>
       )}
 
@@ -4750,6 +4814,106 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       </div>
                     </div>
 
+                    {(() => {
+                      const vegTargets = rFc.interactionTargetIds ?? [];
+                      const vegCandidates = scene.objects.filter(
+                        (cand) =>
+                          cand.id !== obj.id &&
+                          (cand.type === 'mesh_3d' || cand.type === 'container' || Boolean(cand.vehicle?.enabled)) &&
+                          cand.mesh3d?.shape !== 'water' &&
+                          cand.mesh3d?.shape !== 'grass_field' &&
+                          cand.mesh3d?.shape !== 'terrain' &&
+                          !vegTargets.includes(cand.id)
+                      );
+                      return (
+                        <div className="space-y-1.5 rounded border border-emerald-500/25 bg-[#111715] p-2">
+                          <label htmlFor="veg-interact-mode" className="block text-[10px] font-semibold text-emerald-300">
+                            Personajes / Objetos que interactúan con esta vegetación
+                          </label>
+                          <select
+                            id="veg-interact-mode"
+                            value={rFc.interactionMode}
+                            onChange={(e) =>
+                              patchFol({
+                                interactionMode: e.target.value as 'player_auto' | 'selected' | 'all_actors',
+                              })
+                            }
+                            className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-[11px] text-zinc-100"
+                          >
+                            <option value="player_auto">Jugador principal + añadidos (+)</option>
+                            <option value="selected">Solo personajes/objetos elegidos (+)</option>
+                            <option value="all_actors">Todos los actores dinámicos</option>
+                          </select>
+                          <div className="flex gap-1">
+                            <select
+                              aria-label="Seleccionar personaje u objeto para vegetación"
+                              value={vegActorToAdd}
+                              onChange={(e) => setVegActorToAdd(e.target.value)}
+                              className="min-w-0 flex-1 rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
+                            >
+                              <option value="">Elegir personaje / vehículo / objeto...</option>
+                              {vegCandidates.map((cand) => (
+                                <option key={cand.id} value={cand.id}>
+                                  {cand.name}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              aria-label="Añadir objeto a vegetación"
+                              onClick={() => {
+                                const nextId = vegActorToAdd || vegCandidates[0]?.id;
+                                if (!nextId) return;
+                                if (!vegTargets.includes(nextId)) {
+                                  patchFol({
+                                    interactionTargetIds: [...vegTargets, nextId],
+                                  });
+                                }
+                                setVegActorToAdd('');
+                              }}
+                              className="rounded bg-emerald-600/85 px-2 py-1 text-[10px] font-semibold text-white hover:bg-emerald-500"
+                            >
+                              + Añadir
+                            </button>
+                          </div>
+                          {vegTargets.length > 0 ? (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {vegTargets.map((tid) => {
+                                const match = scene.objects.find((x) => x.id === tid);
+                                const lbl = match?.name ?? tid;
+                                return (
+                                  <span
+                                    key={tid}
+                                    className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-950/40 px-1.5 py-0.5 text-[10px] text-emerald-100"
+                                  >
+                                    <span className="max-w-[140px] truncate">{lbl}</span>
+                                    <button
+                                      type="button"
+                                      aria-label={`Quitar interacción vegetación de ${lbl}`}
+                                      onClick={() =>
+                                        patchFol({
+                                          interactionTargetIds: vegTargets.filter((x) => x !== tid),
+                                        })
+                                      }
+                                      className="text-emerald-300 hover:text-white"
+                                    >
+                                      ×
+                                    </button>
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <p className="text-[10px] text-zinc-400">
+                              {rFc.interactionMode === 'selected'
+                                ? 'Añade personajes u objetos con + para que aparten esta hierba.'
+                                : 'Solo calculará el empuje con el jugador y los añadidos.'}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     <div className="space-y-1 rounded border border-amber-500/20 bg-[#161511] p-2">
                       <div className="text-[10px] font-semibold text-amber-300">
                         Máscara de Terreno (Splat / Agua / Pendiente)
@@ -5783,7 +5947,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <InspectorSection title="Soft-Body (Tela / Soga / Cadena)" defaultOpen={Boolean(obj.softBody?.enabled)}>
               {(() => {
                 const rawSb = obj.softBody;
-                const normKind = normalizeSoftBodyKind(rawSb?.kind);
+                const normKind = normalizeSoftBodyKind(
+                  rawSb?.kind ?? (obj.mesh3d?.shape === 'plane' ? 'cloth' : 'rope')
+                );
                 const sb: SoftBodyConfig = {
                   enabled: Boolean(rawSb?.enabled),
                   kind: normKind,
@@ -5810,7 +5976,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   customAnchors: rawSb?.customAnchors,
                   shapePreset: rawSb?.shapePreset ?? 'custom_mesh',
                   applyToOriginalMesh: rawSb?.applyToOriginalMesh ?? true,
+                  collisionMode:
+                    rawSb?.collisionMode ??
+                    ((rawSb?.collisionTargetIds?.length ?? 0) > 0 ? 'selected' : 'all_solids'),
+                  collisionTargetIds: rawSb?.collisionTargetIds ?? [],
                 };
+                const sbTargetIds = sb.collisionTargetIds ?? [];
+                const sbColMode = sb.collisionMode ?? 'all_solids';
+                const sbCandidates = scene.objects.filter(
+                  (cand) =>
+                    cand.id !== obj.id &&
+                    (cand.type === 'mesh_3d' || cand.type === 'container' || Boolean(cand.vehicle?.enabled)) &&
+                    cand.mesh3d?.shape !== 'water' &&
+                    cand.mesh3d?.shape !== 'grass_field' &&
+                    cand.mesh3d?.shape !== 'terrain' &&
+                    !sbTargetIds.includes(cand.id)
+                );
                 const patchSb = (p: Partial<SoftBodyConfig>) =>
                   onUpdateObject(obj.id, (prev) => ({ ...prev, softBody: { ...sb, ...p } }));
                 return (
@@ -5958,6 +6139,95 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           />
                           <span>Esqueleto dinámico (Bones siguen la deformación)</span>
                         </label>
+
+                        <div className="space-y-1.5 rounded border border-[#2c2c38] bg-[#121216] p-2">
+                          <label htmlFor="sb-col-mode" className="block text-[10px] font-semibold text-amber-300">
+                            Colisión con objetos de la escena
+                          </label>
+                          <select
+                            id="sb-col-mode"
+                            value={sbColMode}
+                            onChange={(e) =>
+                              patchSb({
+                                collisionMode: e.target.value as SoftBodyConfig['collisionMode'],
+                              })
+                            }
+                            className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-[11px] text-zinc-100"
+                          >
+                            <option value="selected">Suelo + objetos elegidos</option>
+                            <option value="all_solids">Todos los sólidos del nivel</option>
+                            <option value="floor_only">Solo suelo</option>
+                          </select>
+                          {sbColMode === 'selected' && (
+                            <div className="space-y-1.5 pt-0.5">
+                              <div className="flex gap-1">
+                                <select
+                                  aria-label="Seleccionar objeto con el que colisiona soft-body"
+                                  value={sbObjToAdd}
+                                  onChange={(e) => setSbObjToAdd(e.target.value)}
+                                  className="min-w-0 flex-1 rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
+                                >
+                                  <option value="">Elegir objeto sólido o jugador...</option>
+                                  {sbCandidates.map((cand) => (
+                                    <option key={cand.id} value={cand.id}>
+                                      {cand.name}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  aria-label="Añadir objeto colisión soft-body"
+                                  onClick={() => {
+                                    const nextId = sbObjToAdd || sbCandidates[0]?.id;
+                                    if (!nextId) return;
+                                    if (!sbTargetIds.includes(nextId)) {
+                                      patchSb({
+                                        collisionMode: 'selected',
+                                        collisionTargetIds: [...sbTargetIds, nextId],
+                                      });
+                                    }
+                                    setSbObjToAdd('');
+                                  }}
+                                  className="rounded bg-amber-600/85 px-2 py-1 text-[10px] font-semibold text-white hover:bg-amber-500"
+                                >
+                                  + Añadir
+                                </button>
+                              </div>
+                              {sbTargetIds.length > 0 ? (
+                                <div className="flex flex-wrap gap-1">
+                                  {sbTargetIds.map((tid) => {
+                                    const tObj = scene.objects.find((x) => x.id === tid);
+                                    const label = tObj?.name ?? tid;
+                                    return (
+                                      <span
+                                        key={tid}
+                                        className="inline-flex items-center gap-1 rounded border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-100"
+                                      >
+                                        <span className="max-w-[140px] truncate">{label}</span>
+                                        <button
+                                          type="button"
+                                          aria-label={`Quitar colisión con ${label}`}
+                                          onClick={() =>
+                                            patchSb({
+                                              collisionTargetIds: sbTargetIds.filter((x) => x !== tid),
+                                            })
+                                          }
+                                          className="text-amber-300 hover:text-white"
+                                        >
+                                          ×
+                                        </button>
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <p className="text-[10px] text-zinc-400">
+                                  Sin objetos añadidos: colisionará con el suelo y el jugador. Añade cajas, pilares o muebles con +.
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       </>
                     )}
                     <SoftBodyStudioModal
@@ -6000,11 +6270,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   stanceWidth: 0.36,
                   wheelBase: 1.25,
                   alignToMovement: true,
+                  allowedSurfaceObjectIds: [],
                 };
                 const mode: FootprintMode3D = fp.mode ?? 'biped';
                 const yawOff = fp.yawOffsetDeg ?? 0;
                 const defaultStance = mode === 'vehicle' ? 1.55 : mode === 'quadruped' ? 0.56 : 0.36;
                 const defaultWheelBase = mode === 'vehicle' ? 2.3 : 1.25;
+                const fpAllowedIds = fp.allowedSurfaceObjectIds ?? [];
+                const fpSurfaceCandidates = scene.objects.filter(
+                  (cand) =>
+                    cand.id !== obj.id &&
+                    cand.type === 'mesh_3d' &&
+                    !cand.softBody?.enabled &&
+                    cand.mesh3d?.shape !== 'water' &&
+                    cand.mesh3d?.shape !== 'grass_field' &&
+                    !fpAllowedIds.includes(cand.id)
+                );
                 const patchFp = (p: Partial<FootprintTrailConfig>) =>
                   onUpdateObject(obj.id, (prev) => ({ ...prev, footprintTrail: { ...fp, ...p } }));
                 const updateDialFromPointer = (ev: React.PointerEvent<SVGSVGElement>) => {
@@ -6039,6 +6320,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           </label>
                           <select
                             id="fp-mode"
+                            aria-label="Tipo de locomoción de huellas"
                             value={mode}
                             onChange={(e) => {
                               const nextMode = e.target.value as FootprintMode3D;
@@ -6336,9 +6618,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                               onChange={(e) => patchFp({ surfaceFilter: e.target.value as FootprintTrailConfig['surfaceFilter'] })}
                               className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[11px] text-zinc-100"
                             >
-                              <option value="all">Todo suelo</option>
+                              <option value="all">Todo suelo sólido</option>
                               <option value="snow">Solo Nieve / Hielo</option>
                               <option value="sand_dirt">Solo Arena / Tierra</option>
+                              <option value="selected_objects">Solo superficies elegidas</option>
                             </select>
                           </div>
                           <div>
@@ -6351,6 +6634,66 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                               className="h-7 w-full rounded border border-[#32323c] bg-[#141416] p-0.5"
                             />
                           </div>
+                        </div>
+
+                        <div className="space-y-1.5 rounded border border-[#2c2c38] bg-[#121216] p-2">
+                          <div className="text-[10px] font-semibold text-sky-300">
+                            Superficies / Objetos donde aparecen huellas
+                          </div>
+                          <select
+                            aria-label="Añadir superficie u objeto donde aparecen huellas"
+                            value=""
+                            onChange={(e) => {
+                              const nextId = e.target.value;
+                              if (!nextId) return;
+                              patchFp({
+                                surfaceFilter: 'selected_objects',
+                                allowedSurfaceObjectIds: [...fpAllowedIds, nextId],
+                              });
+                            }}
+                            className="w-full rounded border border-[#32323c] bg-[#141416] px-2 py-1 text-[11px] text-zinc-100"
+                          >
+                            <option value="">+ Añadir superficie u objeto...</option>
+                            {fpSurfaceCandidates.map((cand) => (
+                              <option key={cand.id} value={cand.id}>
+                                {cand.name}
+                              </option>
+                            ))}
+                          </select>
+                          {fpAllowedIds.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {fpAllowedIds.map((sid) => {
+                                const sObj = scene.objects.find((x) => x.id === sid);
+                                const label = sObj?.name ?? sid;
+                                return (
+                                  <span
+                                    key={sid}
+                                    className="inline-flex items-center gap-1 rounded border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-100"
+                                  >
+                                    <span className="max-w-[140px] truncate">{label}</span>
+                                    <button
+                                      type="button"
+                                      aria-label={`Quitar superficie ${label}`}
+                                      onClick={() =>
+                                        patchFp({
+                                          allowedSurfaceObjectIds: fpAllowedIds.filter((x) => x !== sid),
+                                        })
+                                      }
+                                      className="text-sky-300 hover:text-white"
+                                    >
+                                      ×
+                                    </button>
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <p className="text-[10px] text-zinc-400">
+                              {fp.surfaceFilter === 'selected_objects'
+                                ? 'Ninguna superficie elegida: añade terrenos o plataformas arriba.'
+                                : 'Los objetos Soft-Body quedan excluidos automáticamente.'}
+                            </p>
+                          )}
                         </div>
                         <div className="flex items-center justify-between gap-2 pt-0.5">
                           <label className="flex items-center gap-1.5 text-[11px] text-zinc-200 cursor-pointer">
@@ -6993,6 +7336,65 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 />
                 <span>Límites de zona</span>
               </label>
+              <label
+                className="col-span-2 flex items-center gap-1.5 cursor-pointer"
+                title="Raycast contra techos y paredes entre cámara y jugador para desvanecerlos gradualmente sin hacer desaparecer la casa"
+              >
+                <input
+                  type="checkbox"
+                  checked={c3.interiorFadeEnabled !== false}
+                  onChange={(e) => patchC3({ interiorFadeEnabled: e.target.checked })}
+                  className="accent-sky-500"
+                />
+                <span>Desvanecer techos/paredes en interiores (Raycast)</span>
+              </label>
+              {c3.interiorFadeEnabled !== false && (() => {
+                const fadeVal = Math.max(0, Math.min(1, c3.interiorFadeOpacity ?? 0.25));
+                const fadePct = Math.round(fadeVal * 100);
+                const presetValues = ['0', '0.15', '0.25', '0.45', '0.7'];
+                const matchedPreset = presetValues.find((p) => Math.abs(Number(p) - fadeVal) < 0.015) ?? 'custom';
+                return (
+                  <div className="col-span-2 rounded border border-[#2c2c36] bg-[#141418] p-2 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="c3-interior-fade-preset" className="text-[11px] text-zinc-300">
+                        Opacidad obstáculos
+                      </label>
+                      <select
+                        id="c3-interior-fade-preset"
+                        aria-label="Opacidad de obstáculos en interiores"
+                        value={matchedPreset}
+                        onChange={(e) => {
+                          if (e.target.value !== 'custom') {
+                            patchC3({ interiorFadeOpacity: Number(e.target.value) });
+                          }
+                        }}
+                        className="rounded border border-[#32323c] bg-[#1b1b22] px-1.5 py-0.5 text-[11px] text-zinc-100"
+                      >
+                        <option value="0">Ninguna (0%)</option>
+                        <option value="0.15">Muy tenue (15%)</option>
+                        <option value="0.25">Media (25%)</option>
+                        <option value="0.45">Translúcida (45%)</option>
+                        <option value="0.7">Sutil (70%)</option>
+                        {matchedPreset === 'custom' && <option value="custom">Personalizada ({fadePct}%)</option>}
+                      </select>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="c3-interior-fade-range"
+                        aria-label="Escala de opacidad en interiores"
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={fadeVal}
+                        onChange={(e) => patchC3({ interiorFadeOpacity: Number(e.target.value) })}
+                        className="flex-1 accent-sky-500"
+                      />
+                      <span className="w-10 text-right font-mono text-[11px] text-sky-300">{fadePct}%</span>
+                    </div>
+                  </div>
+                );
+              })()}
               <label className="col-span-2 flex items-center gap-1.5 cursor-pointer">
                 <input
                   type="checkbox"

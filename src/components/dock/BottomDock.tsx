@@ -190,6 +190,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       {/* Barra de pestañas del dock */}
       <div className="flex h-8 items-center justify-between gap-2 px-2">
         <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto" role="tablist">
+
           <button
             type="button"
             role="tab"

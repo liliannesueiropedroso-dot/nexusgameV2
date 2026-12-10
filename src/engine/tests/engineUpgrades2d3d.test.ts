@@ -16,13 +16,16 @@ import {
   computeYSortZIndex,
 } from '../renderer2d/depthAndParallax2d';
 import * as THREE from 'three';
-import { computeVegetationVertexSwayWeight } from '../vegetation/vegetationShader';
+import { computeVegetationVertexSwayWeight, VEGETATION_WIND_VERTEX_GLSL } from '../vegetation/vegetationShader';
 import { createUnifiedVegetationField } from '../vegetation/foliageMeshBuilder';
+import { buildHtml5VegetationRuntimeScript } from '../vegetation/exportRuntimeGenerator';
 import {
   createSoftBodySimulation,
+  eulerDegToOrthoBasis,
   normalizeSoftBodyKind,
   stepSoftBodySimulation,
   syncSoftBodyPinnedOrigin,
+  type SoftBodyObstacleCollider,
 } from '../physics/softBodyPhysics';
 import {
   bindObjectToSoftBodyDeformer,
@@ -39,6 +42,7 @@ import {
 import {
   createFootprintTrailState,
   resolveFootprintTextureAssetId,
+  sampleFootprintGround3D,
   sampleGroundSurfaceKind3D,
   stepFootprintTrail,
 } from '../three3d/footprintTrail';
@@ -638,4 +642,165 @@ test('3D Open-World Foliage Optimization: 18x18m chunk splitting + camera frustu
   for (const g of field.disposableGeometries) g.dispose();
   for (const m of field.disposableMaterials) m.dispose();
 });
+
+test('3D Soft-Body Collisions: cloth collides with selected rotated OBB box and sphere obstacles', () => {
+  const clothCfg = {
+    enabled: true,
+    kind: 'cloth' as const,
+    segments: 8,
+    subdivisions: 8,
+    deformAxis: 'z' as const,
+    anchorPreset: 'top_corners' as const,
+    length: 4,
+    stiffness: 0.9,
+    damping: 0.96,
+    gravity: -22,
+    anchorStart: true,
+    anchorEnd: false,
+    particleCount: 16,
+    radius: 0.1,
+    windStrength: 0,
+    collisionMode: 'selected' as const,
+    collisionTargetIds: ['pillar_sphere', 'table_box'],
+  };
+  const sim = createSoftBodySimulation(clothCfg, 0, 4, 0, {
+    minX: -2,
+    minY: 0,
+    minZ: -2,
+    maxX: 2,
+    maxY: 0.05,
+    maxZ: 2,
+  });
+  // Top corners (z = -2) pinned; z = 0/+2 draped directly onto sphere centered at (0, 2.2, 0.5)
+  const sphereObs: SoftBodyObstacleCollider = {
+    id: 'pillar_sphere',
+    shape: 'sphere',
+    x: 0,
+    y: 2.3,
+    z: 0.5,
+    hx: 1.0,
+    hy: 1.0,
+    hz: 1.0,
+    radius: 1.0,
+    halfHeight: 1.0,
+  };
+  const boxBasis = eulerDegToOrthoBasis(0, 30, 0);
+  const boxObs: SoftBodyObstacleCollider = {
+    id: 'table_box',
+    shape: 'box',
+    x: 0,
+    y: 0.8,
+    z: 1.5,
+    hx: 1.5,
+    hy: 0.4,
+    hz: 0.8,
+    radius: 1.5,
+    halfHeight: 0.4,
+    axX: boxBasis.axX,
+    axY: boxBasis.axY,
+    axZ: boxBasis.axZ,
+  };
+
+  for (let i = 0; i < 60; i++) {
+    stepSoftBodySimulation(sim, 1 / 60, () => -5, undefined, [sphereObs, boxObs]);
+  }
+
+  for (const n of sim.nodes) {
+    if (n.pinned) continue;
+    const distSphere = Math.hypot(n.x - sphereObs.x, n.y - sphereObs.y, n.z - sphereObs.z);
+    assert.ok(
+      distSphere >= sphereObs.radius + sim.radius - 0.04,
+      `Cloth node penetrated sphere collider: dist=${distSphere.toFixed(3)}`
+    );
+  }
+});
+
+test('3D Footprints: ignores Soft-Body surfaces and respects allowedSurfaceObjectIds whitelist', () => {
+  const softBodyCarpet = {
+    id: 'carpet_sb',
+    name: 'Alfombra Tela',
+    type: 'mesh_3d' as const,
+    visible: true,
+    t3: { x: 0, y: 0.2, z: 0, rx: 0, ry: 0, rz: 0, sx: 6, sy: 0.1, sz: 6 },
+    source: {
+      id: 'carpet_sb',
+      name: 'Alfombra Tela',
+      type: 'mesh_3d' as const,
+      visible: true,
+      locked: false,
+      opacity: 1,
+      components: [],
+      mesh3d: { shape: 'plane' as const, color: '#e11d48', metalness: 0.1, roughness: 0.8, castShadow: true, receiveShadow: true },
+      softBody: { enabled: true, kind: 'cloth' as const, segments: 8, length: 4, stiffness: 0.9, damping: 0.97, gravity: -18, anchorStart: true, anchorEnd: false, particleCount: 16, radius: 0.1 },
+    },
+  };
+  const floorSnow = {
+    id: 'snow_floor',
+    name: 'Suelo Nieve',
+    type: 'mesh_3d' as const,
+    visible: true,
+    t3: { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, sx: 20, sy: 0.2, sz: 20 },
+    source: {
+      id: 'snow_floor',
+      name: 'Suelo Nieve',
+      type: 'mesh_3d' as const,
+      visible: true,
+      locked: false,
+      opacity: 1,
+      components: [],
+      mesh3d: { shape: 'box' as const, color: '#f1f5f9', metalness: 0.05, roughness: 0.9, castShadow: false, receiveShadow: true },
+    },
+  };
+  const stoneBridge = {
+    id: 'stone_bridge',
+    name: 'Puente Piedra',
+    type: 'mesh_3d' as const,
+    visible: true,
+    t3: { x: 10, y: 0, z: 0, rx: 0, ry: 0, rz: 0, sx: 6, sy: 0.2, sz: 6 },
+    source: {
+      id: 'stone_bridge',
+      name: 'Puente Piedra',
+      type: 'mesh_3d' as const,
+      visible: true,
+      locked: false,
+      opacity: 1,
+      components: [],
+      mesh3d: { shape: 'box' as const, color: '#64748b', metalness: 0.1, roughness: 0.8, castShadow: false, receiveShadow: true },
+    },
+  };
+
+  // Standing above both snow_floor (topY=0.1) and carpet_sb (topY=0.25) -> MUST pick snow_floor, NOT carpet_sb
+  const sampled = sampleFootprintGround3D([softBodyCarpet as any, floorSnow as any, stoneBridge as any], 0, 0, 0.2);
+  assert.equal(sampled.surfaceObjectId, 'snow_floor', 'Soft-Body mesh must never be picked for footprint stamping');
+  assert.equal(sampled.surfaceKind, 'snow');
+
+  // Whitelist test: only allow snow_floor
+  const state = createFootprintTrailState(16);
+  const cfg = {
+    enabled: true,
+    mode: 'biped' as const,
+    strideDistance: 0.5,
+    lifetimeSec: 6,
+    maxDecals: 16,
+    surfaceFilter: 'selected_objects' as const,
+    allowedSurfaceObjectIds: ['snow_floor'],
+  };
+  stepFootprintTrail(state, { x: 0, y: 0.1, z: 0, vx: 1, vz: 0, yawDeg: 90, isGrounded: true, surfaceKind: 'snow', surfaceObjectId: 'snow_floor', onSoftBody: false, groundY: 0.1, normal: [0, 1, 0] }, cfg, 0.016);
+  const onAllowed = stepFootprintTrail(state, { x: 1.0, y: 0.1, z: 0, vx: 1, vz: 0, yawDeg: 90, isGrounded: true, surfaceKind: 'snow', surfaceObjectId: 'snow_floor', onSoftBody: false, groundY: 0.1, normal: [0, 1, 0] }, cfg, 0.016);
+  assert.equal(onAllowed.spawned, true, 'Footprint should spawn on whitelisted surface');
+
+  const onOther = stepFootprintTrail(state, { x: 10.0, y: 0.1, z: 0, vx: 1, vz: 0, yawDeg: 90, isGrounded: true, surfaceKind: 'other', surfaceObjectId: 'stone_bridge', onSoftBody: false, groundY: 0.1, normal: [0, 1, 0] }, cfg, 0.016);
+  assert.equal(onOther.spawned, false, 'Footprint must NOT spawn on surface outside allowedSurfaceObjectIds');
+});
+
+test('3D Vegetation Shader: gentle arc-tilt parting without crushing squash in Editor and Export GLSL', () => {
+  const exportVegJs = buildHtml5VegetationRuntimeScript();
+  for (const src of [VEGETATION_WIND_VERTEX_GLSL, exportVegJs]) {
+    assert.ok(src.includes('uBaseY'), 'Shader should normalize height from uBaseY');
+    assert.ok(src.includes('totalModelMat'), 'Shader should map world parting direction into instance-local XZ');
+    assert.ok(src.includes('bendAngle'), 'Shader should use smooth arc-tilt parting bendAngle');
+    assert.equal(src.includes('max(0.22'), false, 'Shader must no longer crush stems flat with max(0.22, ...)');
+  }
+});
+
 

@@ -268,6 +268,7 @@ export function groundHeightAt(scene: SceneData, worldX: number, worldZ: number)
       continue;
     }
     if (obj.mesh3d?.shape === 'water' || obj.mesh3d?.shape === 'grass_field') continue;
+    if (obj.softBody?.enabled) continue;
     if (obj.navRole === 'obstacle' || obj.navRole === 'ignore') continue;
     if (obj.physics3d?.bodyType === 'dynamic') continue;
     const t = obj.transform3d;

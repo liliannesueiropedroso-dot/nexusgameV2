@@ -948,6 +948,30 @@ export interface TextProperties {
   bindVariable?: string;
 }
 
+export interface UISkinImageRef {
+  assetId: string;
+  src?: string;
+  tint?: string;
+}
+
+export interface UISkinNineSlice {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface UISkin {
+  background: UISkinImageRef | null;
+  hover?: UISkinImageRef | null;
+  pressed?: UISkinImageRef | null;
+  disabled?: UISkinImageRef | null;
+  icon?: UISkinImageRef | null;
+  nineSlice?: UISkinNineSlice | null;
+  tint?: string;
+  imageMode?: 'nine_slice' | 'stretch' | 'tile';
+}
+
 export interface UIButtonProperties {
   text: string;
   bgColor: string;
@@ -965,6 +989,8 @@ export interface UIButtonProperties {
   clickSoundAssetId?: string | null;
   clickSoundPreset?: string;
   clickSoundVolume?: number;
+  /** Skin de imagen / 9-slice opcional */
+  skin?: UISkin;
 }
 
 export interface UIPanelProperties {
@@ -972,6 +998,8 @@ export interface UIPanelProperties {
   borderColor: string;
   borderWidth: number;
   borderRadius: number;
+  /** Skin de imagen / 9-slice opcional */
+  skin?: UISkin;
 }
 
 export interface UIProgressBarProperties {
@@ -981,6 +1009,8 @@ export interface UIProgressBarProperties {
   bgColor: string;
   borderColor: string;
   showLabel: boolean;
+  /** Skin de imagen / 9-slice opcional */
+  skin?: UISkin;
 }
 
 export interface UILeaderboardProperties {
@@ -1519,6 +1549,10 @@ export interface WindFoliageConfig {
   shakeVsBend?: number;
   interactionRadius: number;
   trampleRecoverySec?: number;
+  /** Modo de actores que apartan/pisan esta vegetación: jugador + elegidos, solo elegidos, o todos los dinámicos */
+  interactionMode?: 'player_auto' | 'selected' | 'all_actors';
+  /** Lista explícita de IDs de personajes/objetos que interactúan con la vegetación */
+  interactionTargetIds?: string[];
   avoidRoads?: boolean;
   avoidWater?: boolean;
   maxSlopeDeg?: number;
@@ -1673,6 +1707,10 @@ export interface SmartCameraConfig {
   deadzoneW: number;
   deadzoneH: number;
   collideWithWalls: boolean;
+  /** Raycast de cámara en interiores para desvanecer suavemente techos y paredes entre cámara y jugador */
+  interiorFadeEnabled?: boolean;
+  /** Opacidad objetivo (0 = ninguna/invisible .. 1 = opaco) al desvanecer techos y paredes */
+  interiorFadeOpacity?: number;
   invertY?: boolean;
   useBounds: boolean;
   boundsMinX: number;
@@ -1985,6 +2023,10 @@ export interface SoftBodyConfig {
   shapePreset?: SoftBodyShapePreset;
   /** Si es true (por defecto), deforma la malla real del objeto en vez de generar esferas */
   applyToOriginalMesh?: boolean;
+  /** Modo de colisión contra elementos de la escena: 'selected' usa collisionTargetIds, 'all_solids' colisiona con todo sólido, 'floor_only' solo suelo */
+  collisionMode?: 'selected' | 'all_solids' | 'floor_only';
+  /** Lista explícita de IDs de objetos de la escena con los que colisiona este cuerpo blando */
+  collisionTargetIds?: string[];
 }
 
 export type FootprintMode3D = 'biped' | 'quadruped' | 'vehicle';
@@ -2002,7 +2044,9 @@ export interface FootprintTrailConfig {
   strideDistance?: number;
   lifetimeSec?: number;
   maxDecals?: number;
-  surfaceFilter?: 'all' | 'snow' | 'sand_dirt';
+  surfaceFilter?: 'all' | 'snow' | 'sand_dirt' | 'selected_objects';
+  /** Lista explícita de IDs de superficies/objetos donde SÍ está permitido generar huellas */
+  allowedSurfaceObjectIds?: string[];
   emitStepParticles?: boolean;
   particleColor?: string;
   /** Corrección visual de rotación en grados (-180..180) para alinear la textura de huella */

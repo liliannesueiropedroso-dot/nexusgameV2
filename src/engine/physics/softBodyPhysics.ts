@@ -21,6 +21,55 @@ export interface VerletConstraint {
   stiffness: number;
 }
 
+export interface SoftBodyObstacleCollider {
+  id: string;
+  shape: 'box' | 'sphere' | 'cylinder' | 'capsule' | 'plane';
+  x: number;
+  y: number;
+  z: number;
+  hx: number;
+  hy: number;
+  hz: number;
+  radius: number;
+  halfHeight: number;
+  axX?: [number, number, number];
+  axY?: [number, number, number];
+  axZ?: [number, number, number];
+}
+
+export function eulerDegToOrthoBasis(
+  rxDeg: number,
+  ryDeg: number,
+  rzDeg: number
+): {
+  axX: [number, number, number];
+  axY: [number, number, number];
+  axZ: [number, number, number];
+} {
+  const rad = Math.PI / 180;
+  const x = rxDeg * rad;
+  const y = ryDeg * rad;
+  const z = rzDeg * rad;
+  const cx = Math.cos(x), sx = Math.sin(x);
+  const cy = Math.cos(y), sy = Math.sin(y);
+  const cz = Math.cos(z), sz = Math.sin(z);
+  // Orden XYZ equivalente a THREE.Euler(..., 'XYZ')
+  const ae = cy * cz;
+  const af = cy * -sz;
+  const ag = sy;
+  const be = sx * sy * cz + cx * sz;
+  const bf = -sx * sy * sz + cx * cz;
+  const bg = -sx * cy;
+  const ce = -cx * sy * cz + sx * sz;
+  const cf = cx * sy * sz + sx * cz;
+  const cg = cx * cy;
+  return {
+    axX: [ae, be, ce],
+    axY: [af, bf, cf],
+    axZ: [ag, bg, cg],
+  };
+}
+
 export interface SoftBodyLocalBounds {
   minX: number;
   minY: number;
@@ -428,11 +477,174 @@ export function impulseSoftBodyWind(
   }
 }
 
+function resolveNodeVsObstacle(
+  n: VerletNode,
+  rNode: number,
+  obs: SoftBodyObstacleCollider
+): void {
+  const axX = obs.axX ?? [1, 0, 0];
+  const axY = obs.axY ?? [0, 1, 0];
+  const axZ = obs.axZ ?? [0, 0, 1];
+  const relX = n.x - obs.x;
+  const relY = n.y - obs.y;
+  const relZ = n.z - obs.z;
+
+  // Rápido descarte esférico antes de proyectar en OBB local
+  const boundR =
+    obs.shape === 'sphere'
+      ? obs.radius + rNode
+      : Math.hypot(obs.hx, obs.hy, obs.hz) + rNode + 0.05;
+  if (relX * relX + relY * relY + relZ * relZ > boundR * boundR) return;
+
+  const lx = relX * axX[0] + relY * axX[1] + relZ * axX[2];
+  const ly = relX * axY[0] + relY * axY[1] + relZ * axY[2];
+  const lz = relX * axZ[0] + relY * axZ[1] + relZ * axZ[2];
+
+  let pushLx = 0;
+  let pushLy = 0;
+  let pushLz = 0;
+  let hit = false;
+
+  if (obs.shape === 'sphere') {
+    const minR = Math.max(0.05, obs.radius) + rNode;
+    const d2 = lx * lx + ly * ly + lz * lz;
+    if (d2 < minR * minR) {
+      const d = Math.sqrt(d2);
+      if (d > 1e-5) {
+        const push = minR - d;
+        pushLx = (lx / d) * push;
+        pushLy = (ly / d) * push;
+        pushLz = (lz / d) * push;
+      } else {
+        pushLy = minR;
+      }
+      hit = true;
+    }
+  } else if (obs.shape === 'capsule') {
+    const rad = Math.max(0.05, obs.radius);
+    const segHalf = Math.max(0, obs.halfHeight - rad);
+    const cy = Math.max(-segHalf, Math.min(segHalf, ly));
+    const dy = ly - cy;
+    const minR = rad + rNode;
+    const d2 = lx * lx + dy * dy + lz * lz;
+    if (d2 < minR * minR) {
+      const d = Math.sqrt(d2);
+      if (d > 1e-5) {
+        const push = minR - d;
+        pushLx = (lx / d) * push;
+        pushLy = (dy / d) * push;
+        pushLz = (lz / d) * push;
+      } else {
+        pushLx = minR;
+      }
+      hit = true;
+    }
+  } else if (obs.shape === 'cylinder') {
+    const rad = Math.max(0.05, obs.radius);
+    const halfH = Math.max(0.05, obs.halfHeight);
+    const rXZ = Math.hypot(lx, lz);
+    const minR = rad + rNode;
+    const maxY = halfH + rNode;
+    if (rXZ < minR && Math.abs(ly) < maxY) {
+      const penR = minR - rXZ;
+      const penY = maxY - Math.abs(ly);
+      if (penY < penR) {
+        pushLy = ly >= 0 ? penY : -penY;
+      } else if (rXZ > 1e-5) {
+        pushLx = (lx / rXZ) * penR;
+        pushLz = (lz / rXZ) * penR;
+      } else {
+        pushLx = penR;
+      }
+      hit = true;
+    }
+  } else {
+    // OBB Box / Plane / Mesh bounds
+    const hx = Math.max(0.04, obs.hx);
+    const hy = Math.max(0.04, obs.hy);
+    const hz = Math.max(0.04, obs.hz);
+    const cx = Math.max(-hx, Math.min(hx, lx));
+    const cy = Math.max(-hy, Math.min(hy, ly));
+    const cz = Math.max(-hz, Math.min(hz, lz));
+    const dx = lx - cx;
+    const dy = ly - cy;
+    const dz = lz - cz;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > 1e-8) {
+      if (d2 < rNode * rNode) {
+        const d = Math.sqrt(d2);
+        const push = rNode - d;
+        pushLx = (dx / d) * push;
+        pushLy = (dy / d) * push;
+        pushLz = (dz / d) * push;
+        hit = true;
+      }
+    } else {
+      // Punto interior al AABB local: empujar hacia la cara más cercana
+      const px = hx + rNode - Math.abs(lx);
+      const py = hy + rNode - Math.abs(ly);
+      const pz = hz + rNode - Math.abs(lz);
+      if (py <= px && py <= pz) {
+        pushLy = ly >= 0 ? py : -py;
+      } else if (px <= pz) {
+        pushLx = lx >= 0 ? px : -px;
+      } else {
+        pushLz = lz >= 0 ? pz : -pz;
+      }
+      hit = true;
+    }
+  }
+
+  if (!hit) return;
+  n.x += axX[0] * pushLx + axY[0] * pushLy + axZ[0] * pushLz;
+  n.y += axX[1] * pushLx + axY[1] * pushLy + axZ[1] * pushLz;
+  n.z += axX[2] * pushLx + axY[2] * pushLy + axZ[2] * pushLz;
+  // Fricción tangencial ligera para que la tela/cuerda repose sin resbalar infinitamente
+  n.oldX += (n.x - n.oldX) * 0.18;
+  n.oldZ += (n.z - n.oldZ) * 0.18;
+}
+
+export interface SoftBodyActorPush {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  halfHeight?: number;
+}
+
+function resolveNodeVsActorCapsule(
+  n: VerletNode,
+  simRadius: number,
+  actorPush: SoftBodyActorPush
+): void {
+  const actR = Math.max(0.2, actorPush.radius);
+  const segHalf = Math.max(0, (actorPush.halfHeight ?? actR) - actR * 0.5);
+  const clampedY = Math.max(actorPush.y - segHalf, Math.min(actorPush.y + segHalf, n.y));
+  const dx = n.x - actorPush.x;
+  const dy = n.y - clampedY;
+  const dz = n.z - actorPush.z;
+  const minR = simRadius + actR;
+  const d2 = dx * dx + dy * dy + dz * dz;
+  if (d2 >= minR * minR) return;
+  const dist = Math.sqrt(d2);
+  if (dist > 0.0001) {
+    const push = minR - dist;
+    n.x += (dx / dist) * push;
+    n.y += (dy / dist) * push;
+    n.z += (dz / dist) * push;
+  } else {
+    n.y = actorPush.y + segHalf + minR;
+  }
+  n.oldX += (n.x - n.oldX) * 0.16;
+  n.oldZ += (n.z - n.oldZ) * 0.16;
+}
+
 export function stepSoftBodySimulation(
   sim: SoftBodySimulationState,
   dt: number,
   sampleFloorY: (x: number, z: number) => number,
-  actorPush?: { x: number; y: number; z: number; radius: number }
+  actorPush?: SoftBodyActorPush,
+  obstacles?: SoftBodyObstacleCollider[]
 ): void {
   const safeDt = Math.min(0.033, Math.max(0.001, dt));
   const dt2 = safeDt * safeDt;
@@ -560,7 +772,9 @@ export function stepSoftBodySimulation(
       }
     }
 
-    // Suelo e interacción con jugador/entidad dinámica
+    // Suelo, obstáculos seleccionados de la escena e interacción con jugador/entidad dinámica
+    const nodeColR = Math.max(0.06, sim.radius * 0.75);
+    const hasObs = Boolean(obstacles && obstacles.length > 0);
     for (const n of sim.nodes) {
       if (n.pinned) continue;
       const floorY = sampleFloorY(n.x, n.z) + sim.radius;
@@ -569,18 +783,34 @@ export function stepSoftBodySimulation(
         n.oldX += (n.x - n.oldX) * 0.2;
         n.oldZ += (n.z - n.oldZ) * 0.2;
       }
-      if (actorPush) {
-        const dx = n.x - actorPush.x;
-        const dy = n.y - actorPush.y;
-        const dz = n.z - actorPush.z;
-        const minR = sim.radius + actorPush.radius;
-        const dist = Math.hypot(dx, dy, dz) || 0.0001;
-        if (dist < minR) {
-          const push = minR - dist;
-          n.x += (dx / dist) * push;
-          n.y += (dy / dist) * push;
-          n.z += (dz / dist) * push;
+      if (hasObs) {
+        for (let oi = 0; oi < obstacles!.length; oi++) {
+          resolveNodeVsObstacle(n, nodeColR, obstacles![oi]);
         }
+      }
+      if (actorPush) {
+        resolveNodeVsActorCapsule(n, sim.radius, actorPush);
+      }
+    }
+  }
+
+  // Pasada final post-restricciones para evitar que la tensión deje nodos penetrando obstáculos
+  const finalNodeColR = Math.max(0.06, sim.radius * 0.75);
+  const hasFinalObs = Boolean(obstacles && obstacles.length > 0);
+  if (hasFinalObs || actorPush) {
+    for (const n of sim.nodes) {
+      if (n.pinned) continue;
+      if (hasFinalObs) {
+        for (let oi = 0; oi < obstacles!.length; oi++) {
+          resolveNodeVsObstacle(n, finalNodeColR, obstacles![oi]);
+        }
+      }
+      if (actorPush) {
+        resolveNodeVsActorCapsule(n, sim.radius, actorPush);
+      }
+      const floorY = sampleFloorY(n.x, n.z) + sim.radius;
+      if (n.y < floorY) {
+        n.y = floorY;
       }
     }
   }

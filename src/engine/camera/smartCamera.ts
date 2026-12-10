@@ -405,7 +405,8 @@ export function raycastSegmentTrimesh3D(
   dy: number,
   dz: number,
   box: CameraWallOccluder3D,
-  triangles: Float32Array
+  triangles: Float32Array,
+  ignoreOverheadCeilings = false
 ): number | null {
   const segHit = raycastSegmentAabb3DDetailed(
     ox,
@@ -465,8 +466,20 @@ export function raycastSegmentTrimesh3D(
     if (v < -0.001 || u + v > 1.001) continue;
 
     const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
-    if (t >= 0.002 && t <= 1 && (closestT === null || t < closestT)) {
-      closestT = t;
+    if (t >= 0.002 && t <= 1) {
+      if (ignoreOverheadCeilings && box.cameraCollision !== 'always') {
+        const nx = e1y * e2z - e1z * e2y;
+        const ny = e1z * e2x - e1x * e2z;
+        const nz = e1x * e2y - e1y * e2x;
+        const nLen = Math.hypot(nx, ny, nz);
+        const hitY = oy + dy * t;
+        if (nLen > 1e-6 && Math.abs(ny) / nLen > 0.62 && hitY > oy + 0.85) {
+          continue;
+        }
+      }
+      if (closestT === null || t < closestT) {
+        closestT = t;
+      }
     }
   }
   return closestT;
@@ -488,6 +501,11 @@ function shouldCheckOccluder(box: CameraWallOccluder3D): boolean {
   const bh = box.maxY - box.minY;
   const bd = box.maxZ - box.minZ;
   const maxHoriz = Math.max(bw, bd);
+  const minHoriz = Math.min(bw, bd);
+  // Techos, losas, puentes y vigas amplias o elevadas nunca deben ignorarse como props pequeños
+  if ((maxHoriz >= 2.0 && minHoriz >= 1.5) || (box.minY >= 1.35 && maxHoriz >= 1.5)) {
+    return true;
+  }
   if (bh < 1.35 || (bw < 0.75 && bd < 0.75 && bh < 2.2) || maxHoriz < 0.85) {
     return false;
   }
@@ -506,7 +524,8 @@ function findSafeCameraRayFraction(
   rayDy: number,
   rayDz: number,
   occluders: CameraWallOccluder3D[],
-  useWhiskers: boolean
+  useWhiskers: boolean,
+  ignoreOverheadCeilings = false
 ): number {
   const rayLen = Math.hypot(rayDx, rayDy, rayDz);
   if (rayLen < 0.02) return 1;
@@ -540,7 +559,8 @@ function findSafeCameraRayFraction(
           rayDy,
           rayDz,
           box,
-          box.triangles
+          box.triangles,
+          ignoreOverheadCeilings
         );
         if (hitT !== null && hitT < bestTriT) {
           bestTriT = hitT;
@@ -548,13 +568,17 @@ function findSafeCameraRayFraction(
       }
       if (bestTriT < 1) {
         const marginT = Math.min(0.32, CAMERA_TRIMESH_MARGIN / rayLen);
-        const clamped = Math.max(0.06, bestTriT - marginT);
+        const clamped = Math.max(0, Math.min(bestTriT * 0.85, bestTriT - marginT));
         if (clamped < safeT) safeT = clamped;
       }
       continue;
     }
 
-    // 2) Caja / OBB sólida (muros, pilares, bloques):
+    if (ignoreOverheadCeilings && box.cameraCollision !== 'always' && box.minY > rayOy + 0.85) {
+      continue;
+    }
+
+    // 2) Caja / OBB sólida (muros, techos, pilares, bloques):
     // Verificar primero el rayo central exacto para distinguir interior de habitación vs choque frontal
     const exactCenter = raycastSegmentObb3DDetailed(
       rayOx,
@@ -585,17 +609,21 @@ function findSafeCameraRayFraction(
     );
 
     if (inflatedCenter && !inflatedCenter.inside) {
-      if (inflatedCenter.t < safeT) {
-        safeT = Math.max(0.06, inflatedCenter.t);
+      const infClamped =
+        exactCenter && !exactCenter.inside
+          ? Math.min(exactCenter.t * 0.85, Math.max(0.02, inflatedCenter.t))
+          : Math.max(0.04, inflatedCenter.t);
+      if (infClamped < safeT) {
+        safeT = infClamped;
       }
     } else if (exactCenter) {
       if (!exactCenter.inside) {
-        // El origen está a < 0.34m de la pared pero fuera de ella: respetar el impacto exacto con margen
+        // El origen está a < 0.34m de la pared/techo pero fuera de él: respetar el impacto exacto sin pasarlo
         const marginT = Math.min(0.35, 0.24 / rayLen);
-        const clamped = Math.max(0.05, exactCenter.t - marginT);
+        const clamped = Math.max(0, Math.min(exactCenter.t * 0.85, exactCenter.t - marginT));
         if (clamped < safeT) safeT = clamped;
       } else if (box.cameraCollision === 'always') {
-        // Muro marcado explícitamente como "Siempre bloquear": si el punto de partida toca la pared, acercar al objetivo
+        // Muro/techo marcado explícitamente como "Siempre bloquear": si el punto de partida toca, acercar al objetivo
         const endInside = raycastSegmentObb3DDetailed(
           rayOx + rayDx,
           rayOy + rayDy,
@@ -612,7 +640,7 @@ function findSafeCameraRayFraction(
       }
     }
 
-    // Barrido de bigotes adicionales contra OBB con pequeño margen para esquinas
+    // Barrido de bigotes adicionales contra OBB con pequeño margen para esquinas y techos
     if (useWhiskers) {
       for (let wi = 1; wi < whiskerOffsets.length; wi++) {
         const [wx, wy, wz] = whiskerOffsets[wi];
@@ -626,8 +654,12 @@ function findSafeCameraRayFraction(
           box,
           0.14
         );
-        if (wHit && !wHit.inside && wHit.t < safeT) {
-          safeT = Math.max(0.06, wHit.t);
+        if (wHit && !wHit.inside) {
+          const wClamped =
+            exactCenter && !exactCenter.inside
+              ? Math.min(exactCenter.t * 0.85, Math.max(0.02, wHit.t))
+              : Math.max(0.04, wHit.t);
+          if (wClamped < safeT) safeT = wClamped;
         }
       }
     }
@@ -806,8 +838,8 @@ export function stepSmartCamera3D(
     config.mode !== 'first_person';
 
   // Colisión inteligente de cámara estilo SpringArm:
-  // 1) Evita que lookAt (hombro/lookAhead) atraviese muros desde el centro seguro del jugador
-  // 2) Trazado con esfera/radio contra OBB inflado y triángulos exactos, con acercamiento instantáneo
+  // 1) Evita que lookAt (hombro/lookAhead) atraviese muros o techos desde el centro seguro del jugador
+  // 2) Trazado con esfera/radio contra OBB inflado y triángulos exactos (incluyendo techos en interiores)
   if (checkWallCollision) {
     const lookDx = desiredLookX - safeAnchorX;
     const lookDy = desiredLookY - safeAnchorY;
@@ -821,6 +853,7 @@ export function stepSmartCamera3D(
         lookDy,
         lookDz,
         occluders,
+        false,
         false
       );
       if (lookSafeT < 1) {
@@ -844,7 +877,8 @@ export function stepSmartCamera3D(
       rayDy,
       rayDz,
       occluders,
-      true
+      true,
+      false
     );
 
     const prevWallT = state.smoothWallT ?? 1;
@@ -895,7 +929,14 @@ export function stepSmartCamera3D(
   const nextLookZ = state.lookAtZ + (desiredLookZ - state.lookAtZ) * lerpAlpha;
   const nextFov = state.fov + (targetFov - state.fov) * lerpAlpha;
 
-  // Hard-clamp post-lerp: evita que la interpolación corte esquinas o deje la cámara detrás de un muro
+  if (floorMinClearance > 0 && sampleFloorY) {
+    const postFloorH = sampleFloorY(nextPosX, nextPosZ);
+    if (Number.isFinite(postFloorH)) {
+      nextPosY = Math.max(nextPosY, postFloorH + floorMinClearance);
+    }
+  }
+
+  // Hard-clamp post-lerp (tras ajuste de suelo): evita atravesar muros o techos en interiores
   if (checkWallCollision) {
     const pDx = nextPosX - safeAnchorX;
     const pDy = nextPosY - safeAnchorY;
@@ -908,19 +949,29 @@ export function stepSmartCamera3D(
       pDy,
       pDz,
       occluders,
-      true
+      true,
+      false
     );
     if (postSafeT < 1) {
       nextPosX = safeAnchorX + pDx * postSafeT;
       nextPosY = safeAnchorY + pDy * postSafeT;
       nextPosZ = safeAnchorZ + pDz * postSafeT;
     }
-  }
 
-  if (floorMinClearance > 0 && sampleFloorY) {
-    const postFloorH = sampleFloorY(nextPosX, nextPosZ);
-    if (Number.isFinite(postFloorH)) {
-      nextPosY = Math.max(nextPosY, postFloorH + floorMinClearance);
+    // Guardia de altura superior del lente para evitar clipping contra el plano del techo en ángulos rasantes
+    const headSafeT = findSafeCameraRayFraction(
+      nextPosX,
+      nextPosY,
+      nextPosZ,
+      0,
+      0.26,
+      0,
+      occluders,
+      false,
+      false
+    );
+    if (headSafeT < 0.999) {
+      nextPosY -= (1 - headSafeT) * 0.26;
     }
   }
 

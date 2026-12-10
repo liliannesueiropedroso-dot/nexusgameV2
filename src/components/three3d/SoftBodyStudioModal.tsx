@@ -29,6 +29,7 @@ import {
   impulseSoftBodyWind,
   normalizeSoftBodyKind,
   stepSoftBodySimulation,
+  type SoftBodyObstacleCollider,
   type SoftBodySimulationState,
 } from '../../engine/physics/softBodyPhysics';
 import {
@@ -165,7 +166,9 @@ const ROPE_PRESETS: PresetDef[] = [
 
 function buildInitialDraft(targetObject: GameObjectData): SoftBodyConfig {
   const existing = targetObject.softBody;
-  const normKind = normalizeSoftBodyKind(existing?.kind);
+  const normKind = normalizeSoftBodyKind(
+    existing?.kind ?? (targetObject.mesh3d?.shape === 'plane' ? 'cloth' : 'rope')
+  );
   return {
     enabled: true,
     kind: normKind,
@@ -197,6 +200,8 @@ function buildInitialDraft(targetObject: GameObjectData): SoftBodyConfig {
     useDynamicSkeleton: Boolean(existing?.useDynamicSkeleton),
     textureAssetId: existing?.textureAssetId ?? targetObject.mesh3d?.textureAssetId ?? null,
     modelAssetId: existing?.modelAssetId ?? null,
+    collisionMode: existing?.collisionMode ?? 'selected',
+    collisionTargetIds: existing?.collisionTargetIds ?? [],
   };
 }
 
@@ -213,6 +218,7 @@ export const SoftBodyStudioModal: React.FC<SoftBodyStudioModalProps> = ({
   const [wireframe, setWireframe] = useState(false);
   const [showBones, setShowBones] = useState(true);
   const [showAnchors, setShowAnchors] = useState(true);
+  const [showObstacle, setShowObstacle] = useState(false);
   const [resetTick, setResetTick] = useState(0);
 
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
@@ -222,9 +228,12 @@ export const SoftBodyStudioModal: React.FC<SoftBodyStudioModalProps> = ({
     wireframe: boolean;
     showBones: boolean;
     showAnchors: boolean;
+    showObstacle: boolean;
     sim: SoftBodySimulationState | null;
     deformer: SoftBodyMeshDeformerHandle | null;
     previewRoot: THREE.Group | null;
+    obstacleMesh: THREE.Mesh | null;
+    obstacleCollider: SoftBodyObstacleCollider | null;
     requestRender: (() => void) | null;
     isSoftwareGl: boolean;
   }>({
@@ -233,9 +242,12 @@ export const SoftBodyStudioModal: React.FC<SoftBodyStudioModalProps> = ({
     wireframe,
     showBones,
     showAnchors,
+    showObstacle,
     sim: null,
     deformer: null,
     previewRoot: null,
+    obstacleMesh: null,
+    obstacleCollider: null,
     requestRender: null,
     isSoftwareGl: false,
   });
@@ -245,6 +257,7 @@ export const SoftBodyStudioModal: React.FC<SoftBodyStudioModalProps> = ({
   stateRef.current.wireframe = wireframe;
   stateRef.current.showBones = showBones;
   stateRef.current.showAnchors = showAnchors;
+  stateRef.current.showObstacle = showObstacle;
 
   const imageAssets = useMemo(
     () => assets.filter((a) => !a.kind || a.kind === 'image'),
@@ -437,9 +450,42 @@ export const SoftBodyStudioModal: React.FC<SoftBodyStudioModalProps> = ({
       orbit.update();
 
       const sim = createSoftBodySimulation(cfg, 0, 0, 0, localBounds);
+      const obsR = Math.max(0.32, Math.min(0.85, spanMax * 0.22));
+      const obsPos = new THREE.Vector3(
+        0.5 * (localBounds.minX + localBounds.maxX),
+        midY - spanMax * 0.12,
+        0.5 * (localBounds.minZ + localBounds.maxZ) + obsR * 0.55
+      );
+      const obsGeo = disposer.trackGeometry(new THREE.SphereGeometry(obsR, 18, 14));
+      const obsMat = disposer.trackMaterial(
+        new THREE.MeshStandardMaterial({
+          color: '#38bdf8',
+          roughness: 0.45,
+          metalness: 0.15,
+          transparent: true,
+          opacity: 0.85,
+        })
+      );
+      const obsMesh = new THREE.Mesh(obsGeo, obsMat);
+      obsMesh.position.copy(obsPos);
+      obsMesh.visible = stateRef.current.showObstacle;
+      stageRoot.add(obsMesh);
+      const obsCol: SoftBodyObstacleCollider = {
+        id: 'studio_obstacle',
+        shape: 'sphere',
+        x: obsPos.x,
+        y: obsPos.y,
+        z: obsPos.z,
+        hx: obsR,
+        hy: obsR,
+        hz: obsR,
+        radius: obsR,
+        halfHeight: obsR,
+      };
       // Pre-asentamiento breve para que se note la caída/viento al abrir
+      const activeObs = stateRef.current.showObstacle ? [obsCol] : undefined;
       for (let i = 0; i < (isSoft ? 10 : 14); i++) {
-        stepSoftBodySimulation(sim, 0.016, () => grid.position.y);
+        stepSoftBodySimulation(sim, 0.016, () => grid.position.y, undefined, activeObs);
       }
       const deformer = bindObjectToSoftBodyDeformer(ownerRoot, sim, cfg, localBounds, {
         showSkeletonHelper: Boolean(cfg.useDynamicSkeleton) || stateRef.current.showBones,
@@ -463,6 +509,8 @@ export const SoftBodyStudioModal: React.FC<SoftBodyStudioModalProps> = ({
       stateRef.current.sim = sim;
       stateRef.current.deformer = deformer;
       stateRef.current.previewRoot = ownerRoot;
+      stateRef.current.obstacleMesh = obsMesh;
+      stateRef.current.obstacleCollider = obsCol;
       requestRender();
     };
 
@@ -509,7 +557,8 @@ export const SoftBodyStudioModal: React.FC<SoftBodyStudioModalProps> = ({
       if (!mounted) return;
       const st = stateRef.current;
       if (!st.playing || !st.sim || !st.deformer) return;
-      stepSoftBodySimulation(st.sim, isSoft ? 0.025 : 0.016, () => grid.position.y);
+      const obsList = st.showObstacle && st.obstacleCollider ? [st.obstacleCollider] : undefined;
+      stepSoftBodySimulation(st.sim, isSoft ? 0.025 : 0.016, () => grid.position.y, undefined, obsList);
       syncObjectToSoftBodyDeformer(st.deformer, st.sim);
       requestRender();
     }, isSoft ? 120 : 28);
@@ -591,8 +640,9 @@ export const SoftBodyStudioModal: React.FC<SoftBodyStudioModalProps> = ({
       if (st.deformer.skeletonHelper) st.deformer.skeletonHelper.visible = showBones;
       if (st.deformer.anchorMarkersGroup) st.deformer.anchorMarkersGroup.visible = showAnchors;
     }
+    if (st.obstacleMesh) st.obstacleMesh.visible = showObstacle;
     st.requestRender?.();
-  }, [draft.gravity, draft.damping, draft.stiffness, draft.windStrength, draft.windDirDeg, wireframe, showBones, showAnchors]);
+  }, [draft.gravity, draft.damping, draft.stiffness, draft.windStrength, draft.windDirDeg, wireframe, showBones, showAnchors, showObstacle]);
 
   if (!open) return null;
 
@@ -714,6 +764,15 @@ export const SoftBodyStudioModal: React.FC<SoftBodyStudioModalProps> = ({
                 >
                   <Anchor className="h-3 w-3" />
                   <span>Anclas</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowObstacle((o) => !o)}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] ${
+                    showObstacle ? 'border-sky-400/60 bg-sky-500/20 text-sky-200' : 'border-[#343846] bg-[#202430] text-zinc-300'
+                  }`}
+                >
+                  <span>Obstáculo prueba</span>
                 </button>
               </div>
             </div>

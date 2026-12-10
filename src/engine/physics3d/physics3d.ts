@@ -68,6 +68,11 @@ import {
   resolveBodyVsTrimesh,
   type WorldTrimeshData,
 } from './trimeshCollider';
+import {
+  applyDynamicBodyRollingAndDamping3D,
+  isControlledActorBody,
+  resolveDynamicBodyPair3D,
+} from './dynamicBodySolver';
 import { ParticlePool } from '../vfx/particlePool';
 import {
   compileNexusScript,
@@ -101,6 +106,7 @@ import {
   computeSaddleWorldPosition,
   createSoftBodySimulation,
   createVehicle4WState,
+  eulerDegToOrthoBasis,
   shouldStepVehiclePhysics,
   stepBoatVehicle,
   stepHelicopterVehicle,
@@ -110,6 +116,7 @@ import {
   stepSpaceshipVehicle,
   stepVehicle4W,
   syncSoftBodyPinnedOrigin,
+  type SoftBodyObstacleCollider,
   type SoftBodySimulationState,
   type Vehicle4WRuntimeState,
 } from '../physics/softBodyPhysics';
@@ -4308,7 +4315,11 @@ export function createSimulation3DState(
             const surfY = sampleTerrainHeightAt({ ...sol.source, transform3d: solW }, bCx, bCz);
             if (surfY !== null && bCy - heA.y <= surfY) {
               body.t3.y = surfY + heA.y - bodyOff.y;
-              if (body.vy < 0) body.vy = 0;
+              if (body.vy < 0) {
+                const isPassiveT = !isControlledActorBody(body, primaryPlayer?.id, activeMountedVehicleId);
+                const restT = Math.max(0, Math.min(0.92, body.source.physics3d?.restitution ?? 0));
+                body.vy = isPassiveT && Math.abs(body.vy) > 0.9 && restT > 0.05 ? -body.vy * restT : 0;
+              }
               body.isGrounded = true;
               currentCollisions.add([body.id, sol.id].sort().join('|'));
             }
@@ -4388,16 +4399,21 @@ export function createSimulation3DState(
                 body.t3.x += res.dx;
                 body.t3.y += res.dy;
                 body.t3.z += res.dz;
+                const isPassiveTri = !isControlledActorBody(body, primaryPlayer?.id, activeMountedVehicleId);
+                const restTri = Math.max(0, Math.min(0.92, body.source.physics3d?.restitution ?? 0));
                 if (res.hitFloor) {
-                  if (body.vy < 0) body.vy = 0;
+                  if (body.vy < 0) {
+                    body.vy = isPassiveTri && Math.abs(body.vy) > 0.9 && restTri > 0.05 ? -body.vy * restTri : 0;
+                  }
                   body.isGrounded = true;
                 }
                 if (res.hitCeiling && body.vy > 0) body.vy = 0;
                 if (res.hitWall && (res.wallNx !== 0 || res.wallNz !== 0)) {
                   const vn = body.vx * res.wallNx + body.vz * res.wallNz;
                   if (vn < 0) {
-                    body.vx -= vn * res.wallNx;
-                    body.vz -= vn * res.wallNz;
+                    const bnc = isPassiveTri && Math.abs(vn) > 0.6 ? restTri : 0;
+                    body.vx -= (1 + bnc) * vn * res.wallNx;
+                    body.vz -= (1 + bnc) * vn * res.wallNz;
                   }
                 }
                 currentCollisions.add([body.id, sol.id].sort().join('|'));
@@ -4448,10 +4464,11 @@ export function createSimulation3DState(
             body.t3.x += obbRes.dx;
             body.t3.y += obbRes.dy;
             body.t3.z += obbRes.dz;
-            const restitution = body.source.physics3d?.restitution ?? 0;
+            const isPassiveObb = !isControlledActorBody(body, primaryPlayer?.id, activeMountedVehicleId);
+            const restitution = Math.max(0, Math.min(0.92, body.source.physics3d?.restitution ?? 0));
             if (obbRes.hitFloor) {
               if (body.vy < 0) {
-                body.vy = Math.abs(body.vy) > 3 && restitution > 0.1 ? -body.vy * restitution : 0;
+                body.vy = isPassiveObb && Math.abs(body.vy) > 0.9 && restitution > 0.05 ? -body.vy * restitution : 0;
               }
               body.isGrounded = true;
             }
@@ -4459,8 +4476,9 @@ export function createSimulation3DState(
             if (obbRes.hitWall && (obbRes.wallNx !== 0 || obbRes.wallNz !== 0)) {
               const vn = body.vx * obbRes.wallNx + body.vz * obbRes.wallNz;
               if (vn < 0) {
-                body.vx -= vn * obbRes.wallNx;
-                body.vz -= vn * obbRes.wallNz;
+                const wallBounce = isPassiveObb && Math.abs(vn) > 0.6 ? restitution : 0;
+                body.vx -= (1 + wallBounce) * vn * obbRes.wallNx;
+                body.vz -= (1 + wallBounce) * vn * obbRes.wallNz;
               }
             }
             currentCollisions.add([body.id, sol.id].sort().join('|'));
@@ -4500,24 +4518,53 @@ export function createSimulation3DState(
         }
       }
 
-      // Colisiones entre cuerpos dinámicos
-      for (const other of dynamicBodies) {
-        if (other.id <= body.id) continue;
-        const heB = getHalfExtents3D(other);
-        if (
-          Math.abs(body.t3.x - other.t3.x) < heA.x + heB.x &&
-          Math.abs(body.t3.y - other.t3.y) < heA.y + heB.y &&
-          Math.abs(body.t3.z - other.t3.z) < heA.z + heB.z
-        ) {
-          const pair = [body.id, other.id].sort().join('|');
-          currentCollisions.add(pair);
-        }
-      }
+      applyDynamicBodyRollingAndDamping3D(body, dt, primaryPlayer?.id, activeMountedVehicleId);
 
       // Suelo de seguridad mínimo para evitar caída infinita si el usuario borra el suelo
       if (body.t3.y < -35) {
         body.t3.y = 4;
         body.vy = 0;
+      }
+    }
+
+    // Colisión e impulso físico real entre cuerpos dinámicos (jugador <-> esfera/caja, esfera <-> esfera, etc.)
+    for (let iter = 0; iter < 2; iter++) {
+      for (let i = 0; i < dynamicBodies.length; i++) {
+        const bodyA = dynamicBodies[i];
+        for (let j = i + 1; j < dynamicBodies.length; j++) {
+          const bodyB = dynamicBodies[j];
+          const collidedDyn = resolveDynamicBodyPair3D(
+            bodyA,
+            bodyB,
+            primaryPlayer?.id,
+            activeMountedVehicleId,
+            iter === 0
+          );
+          if (collidedDyn) {
+            const pair = [bodyA.id, bodyB.id].sort().join('|');
+            currentCollisions.add(pair);
+          }
+        }
+      }
+    }
+
+    // Asegurar que cuerpos empujados en pares dinámicos no queden hundidos en el terreno
+    for (const body of dynamicBodies) {
+      if (isControlledActorBody(body, primaryPlayer?.id, activeMountedVehicleId)) continue;
+      const heClamp = getHalfExtents3D(body);
+      const offClamp = getColliderWorldOffset(body.t3, body.source.physics3d?.offset);
+      const gH = groundHeightAt(scene, body.t3.x + offClamp.x, body.t3.z + offClamp.z);
+      if (Number.isFinite(gH) && body.t3.y + offClamp.y - heClamp.y < gH - 0.02) {
+        for (const sol of staticSolids) {
+          if (sol.source.mesh3d?.shape === 'terrain' && sol.source.mesh3d.terrainData) {
+            const sy = sampleTerrainHeightAt({ ...sol.source, transform3d: getWorldT3(sol) }, body.t3.x + offClamp.x, body.t3.z + offClamp.z);
+            if (sy !== null && body.t3.y + offClamp.y - heClamp.y < sy) {
+              body.t3.y = sy + heClamp.y - offClamp.y;
+              if (body.vy < 0) body.vy = 0;
+              body.isGrounded = true;
+            }
+          }
+        }
       }
     }
 
@@ -4709,16 +4756,85 @@ export function createSimulation3DState(
       }
     }
 
-    // Actualizar Soft-Bodies / Cuerdas / Cadenas / Gel / Arena
+    // Actualizar Soft-Bodies / Cuerdas / Cadenas con colisión configurable contra objetos de la escena
     const primaryActor = resolvePlayerActor();
-    const actorPush = primaryActor
-      ? { x: primaryActor.t3.x, y: primaryActor.t3.y, z: primaryActor.t3.z, radius: 0.75 }
-      : undefined;
+    const actorHe = primaryActor ? getHalfExtents3D(primaryActor) : null;
+    const baseActorPush =
+      primaryActor && actorHe
+        ? {
+            x: primaryActor.t3.x,
+            y: primaryActor.t3.y,
+            z: primaryActor.t3.z,
+            radius: Math.max(0.45, Math.max(actorHe.x, actorHe.z)),
+            halfHeight: Math.max(0.75, actorHe.y),
+          }
+        : undefined;
     for (const [sbId, sb] of softBodySims.entries()) {
       const sbOwner = objById.get(sbId);
       if (!sbOwner || !isVis3D(sbOwner)) continue;
+      const sbCfg = sbOwner.source.softBody;
+      const targetIds = sbCfg?.collisionTargetIds ?? [];
+      const colMode =
+        sbCfg?.collisionMode ?? (targetIds.length > 0 ? 'selected' : 'all_solids');
+      const obstacles: SoftBodyObstacleCollider[] = [];
+      let sbActorPush = colMode === 'floor_only' ? undefined : baseActorPush;
+      if (colMode === 'selected' && targetIds.length > 0 && primaryActor) {
+        sbActorPush = targetIds.includes(primaryActor.id) ? baseActorPush : undefined;
+      }
+      if (colMode !== 'floor_only') {
+        const targetSet = colMode === 'selected' ? new Set(targetIds) : null;
+        for (const cand of objects) {
+          if (cand.id === sbId || !isVis3D(cand)) continue;
+          if (primaryActor && cand.id === primaryActor.id) continue;
+          if (cand.type !== 'mesh_3d' && !cand.source.vehicle?.enabled) continue;
+          const cm3 = cand.source.mesh3d;
+          if (cm3?.shape === 'water' || cm3?.shape === 'grass_field' || cm3?.shape === 'terrain') continue;
+          if (targetSet) {
+            if (!targetSet.has(cand.id)) continue;
+          } else {
+            if (cand.source.softBody?.enabled) continue;
+            if (cand.source.navRole === 'ignore') continue;
+          }
+          const che = getHalfExtents3D(cand);
+          const rawShape = cand.source.physics3d?.shape;
+          const oShape: SoftBodyObstacleCollider['shape'] =
+            rawShape === 'sphere' || cm3?.shape === 'sphere'
+              ? 'sphere'
+              : rawShape === 'capsule'
+                ? 'capsule'
+                : cm3?.shape === 'cylinder'
+                  ? 'cylinder'
+                  : 'box';
+          const basis = eulerDegToOrthoBasis(cand.t3.rx, cand.t3.ry, cand.t3.rz);
+          const obsRadius =
+            oShape === 'sphere'
+              ? Math.max(che.x, che.y, che.z)
+              : Math.max(che.x, che.z);
+          obstacles.push({
+            id: cand.id,
+            shape: oShape,
+            x: cand.t3.x,
+            y: cand.t3.y,
+            z: cand.t3.z,
+            hx: che.x,
+            hy: che.y,
+            hz: che.z,
+            radius: obsRadius,
+            halfHeight: oShape === 'sphere' ? obsRadius : che.y,
+            axX: basis.axX,
+            axY: basis.axY,
+            axZ: basis.axZ,
+          });
+        }
+      }
       syncSoftBodyPinnedOrigin(sb, sbOwner.t3.x, sbOwner.t3.y, sbOwner.t3.z, sbOwner.t3.ry);
-      stepSoftBodySimulation(sb, dt, (wx, wz) => groundHeightAt(scene, wx, wz), actorPush);
+      stepSoftBodySimulation(
+        sb,
+        dt,
+        (wx, wz) => groundHeightAt(scene, wx, wz),
+        sbActorPush,
+        obstacles.length > 0 ? obstacles : undefined
+      );
     }
 
     particlePool.step(dt, 9.8, true);
@@ -5116,15 +5232,17 @@ export function createSimulation3DState(
       const camCol = p3?.cameraCollision ?? 'auto';
       if (camCol === 'never') continue;
 
+      const sw = getWorldT3(s);
+      const isTiltedXZ = Math.abs(sw.rx) > 2 || Math.abs(sw.rz) > 2;
       const shape3d = s.source.mesh3d?.shape;
       if (camCol === 'auto') {
         if (p3?.enabled === false) continue;
         if (p3?.bodyType === 'dynamic') continue;
         if (
-          shape3d === 'plane' ||
           shape3d === 'terrain' ||
           shape3d === 'water' ||
-          shape3d === 'grass_field'
+          shape3d === 'grass_field' ||
+          (shape3d === 'plane' && !isTiltedXZ && sw.y <= 0.65)
         ) {
           continue;
         }
@@ -5133,14 +5251,14 @@ export function createSimulation3DState(
         if (shape3d === 'grass_field') continue;
       }
 
-      const sw = getWorldT3(s);
       let tri = trimeshCache.get(s.id);
       if (
         tri === undefined &&
         (p3?.shape === 'mesh_exact' ||
           shape3d === 'arch' ||
           shape3d === 'stairs' ||
-          shape3d === 'csg')
+          shape3d === 'csg' ||
+          isTiltedXZ)
       ) {
         tri = buildWorldTrimeshData({ ...s.source, transform3d: sw });
         trimeshCache.set(s.id, tri);
@@ -5150,20 +5268,25 @@ export function createSimulation3DState(
         Boolean(
           tri &&
             tri.triangles.length >= 9 &&
-            tri.triangles.length <= 72000 &&
+            tri.triangles.length <= 216000 &&
             (p3?.shape === 'mesh_exact' ||
               shape3d === 'arch' ||
               shape3d === 'stairs' ||
               shape3d === 'csg' ||
-              shape3d === 'glb')
+              shape3d === 'glb' ||
+              isTiltedXZ)
         );
 
       if (tri && tri.triangles.length >= 9 && (useExactTri || shape3d === 'glb')) {
         const bw = tri.maxX - tri.minX;
         const bh = tri.maxY - tri.minY;
         const bd = tri.maxZ - tri.minZ;
+        const isWideHorizontalSpan = Math.max(bw, bd) >= 2.0 && Math.min(bw, bd) >= 1.5;
+        const isElevatedSlab = tri.minY >= 1.35 && Math.max(bw, bd) >= 1.5;
         const isSmallProp =
           camCol !== 'always' &&
+          !isWideHorizontalSpan &&
+          !isElevatedSlab &&
           (bh < 1.25 || (bw < 0.7 && bd < 0.7 && bh < 2.0) || Math.max(bw, bd) < 0.85);
         occluders.push({
           minX: tri.minX,
@@ -5182,20 +5305,25 @@ export function createSimulation3DState(
 
       const he = {
         x: p3?.halfExtents?.x ?? Math.max(0.2, Math.abs(sw.sx) * 0.5),
-        y: p3?.halfExtents?.y ?? Math.max(0.1, Math.abs(sw.sy) * 0.5),
+        y: p3?.halfExtents?.y ?? Math.max(0.05, Math.abs(sw.sy) * 0.5),
         z: p3?.halfExtents?.z ?? Math.max(0.2, Math.abs(sw.sz) * 0.5),
       };
       const off = getColliderWorldOffset(sw, p3?.offset);
       const bw = he.x * 2;
       const bh = he.y * 2;
       const bd = he.z * 2;
+      const minYBox = sw.y + off.y - he.y;
+      const isWideHorizontalSpan = Math.max(bw, bd) >= 2.0 && Math.min(bw, bd) >= 1.5;
+      const isElevatedSlab = minYBox >= 1.35 && Math.max(bw, bd) >= 1.5;
       const isSmallProp =
         camCol !== 'always' &&
+        !isWideHorizontalSpan &&
+        !isElevatedSlab &&
         (bh < 1.25 || (bw < 0.7 && bd < 0.7 && bh < 2.0) || Math.max(bw, bd) < 0.85);
       occluders.push({
         minX: sw.x + off.x - he.x,
         maxX: sw.x + off.x + he.x,
-        minY: sw.y + off.y - he.y,
+        minY: minYBox,
         maxY: sw.y + off.y + he.y,
         minZ: sw.z + off.z - he.z,
         maxZ: sw.z + off.z + he.z,

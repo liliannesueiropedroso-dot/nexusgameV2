@@ -38,6 +38,8 @@ import type {
 import type { RuntimeParticle } from '../runtime/behaviorRuntime';
 import { interpolateHexColor, sampleVfxCurve } from '../vfx/particlePool';
 import { computeSpriteRenderLayout } from '../sprites/spriteFit';
+import { resolvePixiNineSliceParams } from '../ui/renderer';
+import { resolveSkinImageForState } from '../ui/skin';
 import { computeColliderHandles, computeGizmoHandles } from './hitTest';
 import {
   compute2DShadowPolygons,
@@ -1277,12 +1279,19 @@ export class PixiStageRenderer {
       }
       case 'ui_panel': {
         const p = obj.uiPanel;
-        return `${base}|${p?.bgColor}|${p?.borderColor}|${p?.borderWidth}|${p?.borderRadius}`;
+        const sk = p?.skin;
+        const skRef = resolveSkinImageForState(sk, 'normal');
+        const skReady = skRef?.assetId && this.textureCache.get(skRef.assetId) ? 'y' : 'n';
+        return `${base}|${p?.bgColor}|${p?.borderColor}|${p?.borderWidth}|${p?.borderRadius}|${skRef?.assetId ?? ''}:${skReady}|${sk?.imageMode ?? ''}|${sk?.tint ?? ''}|${sk?.nineSlice ? `${sk.nineSlice.top},${sk.nineSlice.right},${sk.nineSlice.bottom},${sk.nineSlice.left}` : ''}`;
       }
       case 'ui_button': {
         const b = obj.uiButton;
         const isHover = this.mode === 'preview' && this.hoveredObjectId === obj.id;
-        return `${base}|${isHover ? 1 : 0}|${b?.text}|${b?.bgColor}|${b?.hoverColor}|${b?.borderColor}|${b?.textColor}|${b?.fontSize}|${b?.borderRadius}`;
+        const sk = b?.skin;
+        const skRef = resolveSkinImageForState(sk, isHover ? 'hover' : 'normal');
+        const skReady = skRef?.assetId && this.textureCache.get(skRef.assetId) ? 'y' : 'n';
+        const icReady = sk?.icon?.assetId && this.textureCache.get(sk.icon.assetId) ? 'y' : 'n';
+        return `${base}|${isHover ? 1 : 0}|${b?.text}|${b?.bgColor}|${b?.hoverColor}|${b?.borderColor}|${b?.textColor}|${b?.fontSize}|${b?.borderRadius}|${skRef?.assetId ?? ''}:${skReady}|${sk?.icon?.assetId ?? ''}:${icReady}|${sk?.imageMode ?? ''}|${sk?.tint ?? ''}|${sk?.nineSlice ? `${sk.nineSlice.top},${sk.nineSlice.right},${sk.nineSlice.bottom},${sk.nineSlice.left}` : ''}`;
       }
       case 'ui_progress_bar': {
         const bar = obj.uiProgressBar;
@@ -1291,7 +1300,10 @@ export class PixiStageRenderer {
           this.mode === 'preview' && this.runtimeVariables && bar?.variable
             ? Number(this.runtimeVariables.get(bar.variable) ?? maxVal)
             : maxVal * 0.75;
-        return `${base}|${bar?.bgColor}|${bar?.fillColor}|${bar?.borderColor}|${bar?.showLabel}|${maxVal}|${rawVal}`;
+        const sk = bar?.skin;
+        const skRef = resolveSkinImageForState(sk, 'normal');
+        const skReady = skRef?.assetId && this.textureCache.get(skRef.assetId) ? 'y' : 'n';
+        return `${base}|${bar?.bgColor}|${bar?.fillColor}|${bar?.borderColor}|${bar?.showLabel}|${maxVal}|${rawVal}|${skRef?.assetId ?? ''}:${skReady}|${sk?.imageMode ?? ''}|${sk?.tint ?? ''}|${sk?.nineSlice ? `${sk.nineSlice.top},${sk.nineSlice.right},${sk.nineSlice.bottom},${sk.nineSlice.left}` : ''}`;
       }
       case 'ui_leaderboard': {
         const lb = obj.uiLeaderboard;
@@ -1690,10 +1702,53 @@ export class PixiStageRenderer {
       }
 
       case 'ui_panel': {
-        const g = new Graphics();
         const p = obj.uiPanel;
         const left = -width * anchorX;
         const top = -height * anchorY;
+        const skRef = resolveSkinImageForState(p?.skin, 'normal');
+        const skEntry = skRef?.assetId ? this.textureCache.get(skRef.assetId) : undefined;
+        if (skEntry && skEntry.texture.width > 0 && skEntry.texture.height > 0) {
+          const mode = p?.skin?.imageMode ?? 'nine_slice';
+          const tintCol = parseHexColor(p?.skin?.tint, 0xffffff);
+          if (mode === 'tile') {
+            const tile = new TilingSprite({
+              texture: skEntry.texture,
+              width: Math.max(4, width),
+              height: Math.max(4, height),
+            });
+            tile.position.set(left, top);
+            tile.tint = tintCol;
+            return tile;
+          }
+          if (mode === 'nine_slice' && p?.skin?.nineSlice !== null) {
+            const ns = resolvePixiNineSliceParams(
+              skEntry.texture.width,
+              skEntry.texture.height,
+              width,
+              height,
+              p?.skin?.nineSlice
+            );
+            const nine = new NineSliceSprite({
+              texture: skEntry.texture,
+              leftWidth: ns.leftWidth,
+              topHeight: ns.topHeight,
+              rightWidth: ns.rightWidth,
+              bottomHeight: ns.bottomHeight,
+              width: Math.max(4, width),
+              height: Math.max(4, height),
+            });
+            nine.position.set(left, top);
+            nine.tint = tintCol;
+            return nine;
+          }
+          const spr = new Sprite(skEntry.texture);
+          spr.position.set(left, top);
+          spr.width = Math.max(4, width);
+          spr.height = Math.max(4, height);
+          spr.tint = tintCol;
+          return spr;
+        }
+        const g = new Graphics();
         const radius = Math.min(p?.borderRadius ?? 10, width / 2, height / 2);
         if (radius > 0) {
           g.roundRect(left, top, width, height, radius);
@@ -1716,22 +1771,80 @@ export class PixiStageRenderer {
         const isHover = this.mode === 'preview' && this.hoveredObjectId === obj.id;
         const left = -width * anchorX;
         const top = -height * anchorY;
-        const radius = Math.min(b?.borderRadius ?? 8, width / 2, height / 2);
-        const bg = new Graphics();
-        if (radius > 0) {
-          bg.roundRect(left, top, width, height, radius);
+        const skRef = resolveSkinImageForState(b?.skin, isHover ? 'hover' : 'normal');
+        const skEntry = skRef?.assetId ? this.textureCache.get(skRef.assetId) : undefined;
+        if (skEntry && skEntry.texture.width > 0 && skEntry.texture.height > 0) {
+          const mode = b?.skin?.imageMode ?? 'nine_slice';
+          const tintCol = parseHexColor(b?.skin?.tint, isHover ? 0xf8fafc : 0xffffff);
+          if (mode === 'tile') {
+            const tile = new TilingSprite({
+              texture: skEntry.texture,
+              width: Math.max(4, width),
+              height: Math.max(4, height),
+            });
+            tile.position.set(left, top);
+            tile.tint = tintCol;
+            container.addChild(tile);
+          } else if (mode === 'nine_slice' && b?.skin?.nineSlice !== null) {
+            const ns = resolvePixiNineSliceParams(
+              skEntry.texture.width,
+              skEntry.texture.height,
+              width,
+              height,
+              b?.skin?.nineSlice
+            );
+            const nine = new NineSliceSprite({
+              texture: skEntry.texture,
+              leftWidth: ns.leftWidth,
+              topHeight: ns.topHeight,
+              rightWidth: ns.rightWidth,
+              bottomHeight: ns.bottomHeight,
+              width: Math.max(4, width),
+              height: Math.max(4, height),
+            });
+            nine.position.set(left, top);
+            nine.tint = tintCol;
+            container.addChild(nine);
+          } else {
+            const spr = new Sprite(skEntry.texture);
+            spr.position.set(left, top);
+            spr.width = Math.max(4, width);
+            spr.height = Math.max(4, height);
+            spr.tint = tintCol;
+            container.addChild(spr);
+          }
         } else {
-          bg.rect(left, top, width, height);
+          const radius = Math.min(b?.borderRadius ?? 8, width / 2, height / 2);
+          const bg = new Graphics();
+          if (radius > 0) {
+            bg.roundRect(left, top, width, height, radius);
+          } else {
+            bg.rect(left, top, width, height);
+          }
+          bg.fill({
+            color: parseHexColor(isHover ? b?.hoverColor : b?.bgColor, isHover ? 0x3b82f6 : 0x2563eb),
+            alpha: 1,
+          });
+          bg.stroke({
+            width: 2,
+            color: parseHexColor(b?.borderColor, 0x60a5fa),
+          });
+          container.addChild(bg);
         }
-        bg.fill({
-          color: parseHexColor(isHover ? b?.hoverColor : b?.bgColor, isHover ? 0x3b82f6 : 0x2563eb),
-          alpha: 1,
-        });
-        bg.stroke({
-          width: 2,
-          color: parseHexColor(b?.borderColor, 0x60a5fa),
-        });
-        container.addChild(bg);
+
+        const iconEntry = b?.skin?.icon?.assetId
+          ? this.textureCache.get(b.skin.icon.assetId)
+          : undefined;
+        let labelOffsetX = 0;
+        if (iconEntry && iconEntry.texture.width > 0 && iconEntry.texture.height > 0) {
+          const iconSz = Math.max(12, Math.min(height * 0.62, 32));
+          const icSpr = new Sprite(iconEntry.texture);
+          icSpr.width = iconSz;
+          icSpr.height = iconSz;
+          icSpr.position.set(left + 10, top + (height - iconSz) * 0.5);
+          container.addChild(icSpr);
+          labelOffsetX = Math.round(iconSz * 0.35);
+        }
 
         const label = new Text({
           text: b?.text ?? 'Botón',
@@ -1744,7 +1857,7 @@ export class PixiStageRenderer {
           }),
         });
         label.anchor.set(0.5, 0.5);
-        label.position.set(left + width * 0.5, top + height * 0.5);
+        label.position.set(left + width * 0.5 + labelOffsetX, top + height * 0.5);
         container.addChild(label);
         return container;
       }
@@ -1761,22 +1874,69 @@ export class PixiStageRenderer {
             : maxVal * 0.75;
         const ratio = Math.max(0, Math.min(1, (Number.isFinite(rawVal) ? rawVal : 0) / maxVal));
 
-        const g = new Graphics();
-        g.roundRect(left, top, width, height, Math.min(6, height / 2));
-        g.fill({ color: parseHexColor(bar?.bgColor, 0x1e293b), alpha: 1 });
-        if (ratio > 0) {
-          g.roundRect(
-            left + 2,
-            top + 2,
-            Math.max(4, (width - 4) * ratio),
-            Math.max(4, height - 4),
-            Math.min(4, height / 2)
-          );
-          g.fill({ color: parseHexColor(bar?.fillColor, 0x10b981), alpha: 1 });
+        const skRef = resolveSkinImageForState(bar?.skin, 'normal');
+        const skEntry = skRef?.assetId ? this.textureCache.get(skRef.assetId) : undefined;
+        if (skEntry && skEntry.texture.width > 0 && skEntry.texture.height > 0) {
+          const mode = bar?.skin?.imageMode ?? 'nine_slice';
+          const tintCol = parseHexColor(bar?.skin?.tint, 0xffffff);
+          if (mode === 'nine_slice' && bar?.skin?.nineSlice !== null) {
+            const ns = resolvePixiNineSliceParams(
+              skEntry.texture.width,
+              skEntry.texture.height,
+              width,
+              height,
+              bar?.skin?.nineSlice
+            );
+            const nine = new NineSliceSprite({
+              texture: skEntry.texture,
+              leftWidth: ns.leftWidth,
+              topHeight: ns.topHeight,
+              rightWidth: ns.rightWidth,
+              bottomHeight: ns.bottomHeight,
+              width: Math.max(4, width),
+              height: Math.max(4, height),
+            });
+            nine.position.set(left, top);
+            nine.tint = tintCol;
+            container.addChild(nine);
+          } else {
+            const spr = new Sprite(skEntry.texture);
+            spr.position.set(left, top);
+            spr.width = Math.max(4, width);
+            spr.height = Math.max(4, height);
+            spr.tint = tintCol;
+            container.addChild(spr);
+          }
+          if (ratio > 0) {
+            const fg = new Graphics();
+            fg.roundRect(
+              left + 3,
+              top + 3,
+              Math.max(4, (width - 6) * ratio),
+              Math.max(4, height - 6),
+              Math.min(4, height / 2)
+            );
+            fg.fill({ color: parseHexColor(bar?.fillColor, 0x10b981), alpha: 0.92 });
+            container.addChild(fg);
+          }
+        } else {
+          const g = new Graphics();
+          g.roundRect(left, top, width, height, Math.min(6, height / 2));
+          g.fill({ color: parseHexColor(bar?.bgColor, 0x1e293b), alpha: 1 });
+          if (ratio > 0) {
+            g.roundRect(
+              left + 2,
+              top + 2,
+              Math.max(4, (width - 4) * ratio),
+              Math.max(4, height - 4),
+              Math.min(4, height / 2)
+            );
+            g.fill({ color: parseHexColor(bar?.fillColor, 0x10b981), alpha: 1 });
+          }
+          g.roundRect(left, top, width, height, Math.min(6, height / 2));
+          g.stroke({ width: 1.5, color: parseHexColor(bar?.borderColor, 0x475569) });
+          container.addChild(g);
         }
-        g.roundRect(left, top, width, height, Math.min(6, height / 2));
-        g.stroke({ width: 1.5, color: parseHexColor(bar?.borderColor, 0x475569) });
-        container.addChild(g);
 
         if (bar?.showLabel !== false) {
           const label = new Text({

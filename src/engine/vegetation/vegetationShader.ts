@@ -15,40 +15,53 @@ export interface TramplePoint {
  */
 export class VegetationTrampleTracker {
   public readonly points: TramplePoint[] = [];
-  private lastX = Number.NaN;
-  private lastZ = Number.NaN;
 
   public reset(): void {
     this.points.length = 0;
-    this.lastX = Number.NaN;
-    this.lastZ = Number.NaN;
   }
 
   public recordActorPosition(x: number, z: number, radius = 1.15, squash = 1.0): void {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
-    if (Number.isFinite(this.lastX)) {
-      const dist = Math.hypot(x - this.lastX, z - this.lastZ);
-      if (dist < 0.35) {
-        if (this.points.length > 0) {
-          const latest = this.points[this.points.length - 1];
-          latest.x = x;
-          latest.z = z;
-          latest.squash = Math.max(latest.squash, Math.min(1, squash));
-          latest.radius = Math.max(0.35, radius);
-        }
-        return;
+    const safeRadius = Math.max(0.35, radius);
+    const safeSquash = Math.max(0, Math.min(1, squash));
+    // Reutilizar el slot cercano existente para soportar múltiples actores simultáneos sin pisarse
+    let closestIdx = -1;
+    let closestDist = 0.42;
+    for (let i = this.points.length - 1; i >= 0; i--) {
+      const pt = this.points[i];
+      const dist = Math.hypot(x - pt.x, z - pt.z);
+      if (dist < closestDist) {
+        closestDist = dist;
+        closestIdx = i;
       }
     }
-    this.lastX = x;
-    this.lastZ = z;
+    if (closestIdx >= 0) {
+      const slot = this.points[closestIdx];
+      slot.x = x;
+      slot.z = z;
+      slot.squash = Math.max(slot.squash, safeSquash);
+      slot.radius = Math.max(slot.radius, safeRadius);
+      return;
+    }
     this.points.push({
       x,
       z,
-      squash: Math.max(0, Math.min(1, squash)),
-      radius: Math.max(0.35, radius),
+      squash: safeSquash,
+      radius: safeRadius,
     });
     if (this.points.length > TRAMPLE_SLOT_COUNT) {
       this.points.shift();
+    }
+  }
+
+  public recordActorPositions(
+    actors: ReadonlyArray<{ x: number; z: number; radius?: number }>,
+    defaultRadius = 1.15,
+    squash = 0.85
+  ): void {
+    for (let i = 0; i < actors.length; i++) {
+      const a = actors[i];
+      this.recordActorPosition(a.x, a.z, a.radius ?? defaultRadius, squash);
     }
   }
 
@@ -92,6 +105,7 @@ uniform float uStiffness;
 uniform float uGustResponse;
 uniform float uShakeVsBend;
 uniform float uRefHeight;
+uniform float uBaseY;
 uniform float uTrunkAnchorFrac;
 uniform vec3 uPlayerPos;
 uniform float uInteractionRadius;
@@ -102,7 +116,8 @@ export const VEGETATION_WIND_VERTEX_GLSL = `
 #include <begin_vertex>
 float vVar = aVariant;
 float refH = max(0.25, uRefHeight);
-float hNorm = clamp(position.y / refH, 0.0, 1.0);
+float localHeightY = max(0.0, position.y - uBaseY);
+float hNorm = clamp(localHeightY / refH, 0.0, 1.0);
 float isTree = step(0.05, uTrunkAnchorFrac);
 float rawHMask = isTree > 0.5
   ? smoothstep(uTrunkAnchorFrac, 1.0, hNorm)
@@ -110,8 +125,10 @@ float rawHMask = isTree > 0.5
 float hMask = rawHMask * (isTree > 0.5 ? rawHMask : 1.0);
 float flexMask = isTree > 0.5 ? max(hMask, aLeafMask * smoothstep(uTrunkAnchorFrac * 0.72, 0.96, hNorm)) : max(hMask, aLeafMask);
 vec4 instOrigin = vec4(0.0, 0.0, 0.0, 1.0);
+mat4 totalModelMat = modelMatrix;
 #ifdef USE_INSTANCING
   instOrigin = instanceMatrix * instOrigin;
+  totalModelMat = modelMatrix * instanceMatrix;
 #endif
 vec4 worldOrigin = modelMatrix * instOrigin;
 float gustPhase = dot(worldOrigin.xz, uWindDir) * 0.22 - uTime * uGustFreq;
@@ -128,29 +145,47 @@ transformed.x += uWindDir.x * bendAmt + flutter;
 transformed.z += uWindDir.y * bendAmt + flutter * 0.7;
 transformed.y -= abs(bendAmt) * 0.14 * hMask;
 if (isTree < 0.5) {
+  float partStrength = 0.0;
+  vec2 partWorldDir = vec2(0.0, 0.0);
+  float interactR = max(0.35, uInteractionRadius);
   vec2 away = worldOrigin.xz - uPlayerPos.xz;
   float distP = length(away);
-  if (distP < uInteractionRadius && distP > 0.001) {
-    float push = (1.0 - distP / uInteractionRadius) * 0.78 * flexMask;
-    vec2 dirP = away / distP;
-    transformed.x += dirP.x * push;
-    transformed.z += dirP.y * push;
-    transformed.y -= push * 0.38;
+  float playerYDiff = abs(worldOrigin.y - uPlayerPos.y);
+  if (distP < interactR && distP > 0.001 && playerYDiff < 2.8) {
+    partStrength = smoothstep(interactR, 0.08, distP);
+    partWorldDir = away / distP;
   }
   for (int ti = 0; ti < 16; ti++) {
     vec4 tp = uTramplePoints[ti];
     if (tp.z > 0.02) {
       vec2 tAway = worldOrigin.xz - tp.xy;
       float tDist = length(tAway);
-      float tRad = max(0.3, tp.w);
+      float tRad = max(0.35, tp.w);
       if (tDist < tRad && tDist > 0.001) {
-        float squash = (1.0 - tDist / tRad) * tp.z * hMask;
-        vec2 tDir = tAway / tDist;
-        transformed.x += tDir.x * squash * 0.45;
-        transformed.z += tDir.y * squash * 0.45;
-        transformed.y *= max(0.22, 1.0 - squash * 0.78);
+        float tWeight = smoothstep(tRad, 0.08, tDist) * tp.z * 0.85;
+        if (tWeight > partStrength) {
+          partStrength = tWeight;
+          partWorldDir = tAway / tDist;
+        }
       }
     }
+  }
+  if (partStrength > 0.005) {
+    vec3 localDir3 = (vec4(partWorldDir.x, 0.0, partWorldDir.y, 0.0) * totalModelMat).xyz;
+    vec2 localDirXZ = vec2(localDir3.x, localDir3.z);
+    float ldLen = length(localDirXZ);
+    if (ldLen > 0.0005) {
+      localDirXZ /= ldLen;
+    } else {
+      localDirXZ = vec2(1.0, 0.0);
+    }
+    float bendAngle = partStrength * 0.54 * hMask;
+    float stemH = max(0.05, localHeightY);
+    float leanXZ = sin(bendAngle) * stemH * 0.72;
+    float arcDrop = stemH * (1.0 - cos(bendAngle)) * 0.45;
+    transformed.x += localDirXZ.x * leanXZ;
+    transformed.z += localDirXZ.y * leanXZ;
+    transformed.y -= arcDrop;
   }
 }
 `;
@@ -188,6 +223,7 @@ export interface VegetationWindUniforms {
   uGustResponse: { value: number };
   uShakeVsBend: { value: number };
   uRefHeight: { value: number };
+  uBaseY: { value: number };
   uTrunkAnchorFrac: { value: number };
   uPlayerPos: { value: THREE.Vector3 };
   uInteractionRadius: { value: number };
@@ -200,6 +236,7 @@ export function createVegetationWindUniforms(
     stiffness?: number;
     shakeVsBend?: number;
     refHeight?: number;
+    baseY?: number;
     trunkAnchorFrac?: number;
   }
 ): VegetationWindUniforms {
@@ -221,6 +258,7 @@ export function createVegetationWindUniforms(
     uGustResponse: { value: cfg.gustResponse },
     uShakeVsBend: { value: overrides?.shakeVsBend ?? cfg.shakeVsBend },
     uRefHeight: { value: overrides?.refHeight ?? defaultRefH },
+    uBaseY: { value: overrides?.baseY ?? 0.0 },
     uTrunkAnchorFrac: { value: overrides?.trunkAnchorFrac ?? defaultAnchor },
     uPlayerPos: { value: new THREE.Vector3(9999, -999, 9999) },
     uInteractionRadius: { value: cfg.interactionRadius },
@@ -231,9 +269,9 @@ export function createVegetationWindUniforms(
 export function applyVegetationWindShader(
   material: THREE.Material,
   uniforms: VegetationWindUniforms,
-  cacheSuffix = 'v3'
+  cacheSuffix = 'v4'
 ): void {
-  material.customProgramCacheKey = () => `nx_veg_${cacheSuffix}`;
+  material.customProgramCacheKey = () => `nx_veg_v4_${cacheSuffix}`;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uWindStrength = uniforms.uWindStrength;
@@ -245,6 +283,7 @@ export function applyVegetationWindShader(
     shader.uniforms.uGustResponse = uniforms.uGustResponse;
     shader.uniforms.uShakeVsBend = uniforms.uShakeVsBend;
     shader.uniforms.uRefHeight = uniforms.uRefHeight;
+    shader.uniforms.uBaseY = uniforms.uBaseY;
     shader.uniforms.uTrunkAnchorFrac = uniforms.uTrunkAnchorFrac;
     shader.uniforms.uPlayerPos = uniforms.uPlayerPos;
     shader.uniforms.uInteractionRadius = uniforms.uInteractionRadius;

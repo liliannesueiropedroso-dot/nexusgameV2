@@ -1,3 +1,6 @@
+import type { UISkin } from '../core/types';
+import { buildUISkinCssProperties } from './renderer';
+
 export type UiElementKind =
   | 'heading'
   | 'text'
@@ -75,6 +78,7 @@ export interface UiCanvasElement {
   loopAnim: UiLoopAnim;
   loopDuration: number;
   hoverEffect: UiHoverEffect;
+  skin?: UISkin;
 }
 
 export interface UiCanvasDesignState {
@@ -923,17 +927,33 @@ export function compileUiCanvasDesign(design: UiCanvasDesignState): {
       el.loopDuration
     );
 
-    const bgCss =
-      el.bgColor === 'transparent'
+    const skinCss = el.skin
+      ? buildUISkinCssProperties(
+          el.skin,
+          (assetId) => el.skin?.background?.src || el.skin?.hover?.src || `assets/${assetId}.png`,
+          'normal'
+        )
+      : { hasSkinImage: false };
+
+    const bgCss = skinCss.hasSkinImage
+      ? 'transparent'
+      : el.bgColor === 'transparent'
         ? 'transparent'
         : el.bgGradientTo
           ? `linear-gradient(135deg, ${el.bgColor}, ${el.bgGradientTo})`
           : el.bgColor;
 
-    const borderCss =
-      el.borderWidth > 0 && el.borderColor !== 'transparent'
+    const borderCss = skinCss.hasSkinImage && skinCss.borderImageSource
+      ? '0 solid transparent'
+      : el.borderWidth > 0 && el.borderColor !== 'transparent'
         ? `${el.borderWidth}px solid ${el.borderColor}`
         : 'none';
+
+    const skinRules = skinCss.hasSkinImage
+      ? skinCss.borderImageSource
+        ? `\n  border-image-source: ${skinCss.borderImageSource};\n  border-image-slice: ${skinCss.borderImageSlice};\n  border-image-width: ${skinCss.borderImageWidth};\n  background-image: ${skinCss.backgroundImage};\n  background-size: ${skinCss.backgroundSize};\n  background-repeat: ${skinCss.backgroundRepeat};`
+        : `\n  background-image: ${skinCss.backgroundImage};\n  background-size: ${skinCss.backgroundSize};\n  background-repeat: ${skinCss.backgroundRepeat};`
+      : '';
 
     cssLines.push(`.${cls} {
   position: absolute;
@@ -946,7 +966,7 @@ export function compileUiCanvasDesign(design: UiCanvasDesignState): {
   color: ${el.textColor};
   border-radius: ${el.borderRadius}px;
   border: ${borderCss};
-  background: ${bgCss};
+  background: ${bgCss};${skinRules}
   font-size: ${el.fontSize}px;
   font-weight: ${el.fontWeight};
   text-align: ${el.textAlign};

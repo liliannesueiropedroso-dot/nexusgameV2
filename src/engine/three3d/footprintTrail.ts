@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { FootprintMode3D, FootprintTrailConfig, GameObjectData } from '../core/types';
+import { sampleTerrainHeightAt } from './terrainSystem';
 
 export type FootprintSlotKey = 'L' | 'R' | 'FL' | 'FR' | 'RL' | 'RR';
 
@@ -282,6 +283,7 @@ export function sampleGroundSurfaceKind3D(
     transform3d?: { x: number; y: number; z: number; sx: number; sz: number };
     t3?: { x: number; y: number; z: number; sx: number; sz: number };
     mesh3d?: GameObjectData['mesh3d'];
+    softBody?: GameObjectData['softBody'];
     source?: GameObjectData;
   }>,
   worldX: number,
@@ -289,6 +291,7 @@ export function sampleGroundSurfaceKind3D(
 ): GroundSurfaceKind3D {
   for (const o of objs) {
     if (!o.visible || o.type !== 'mesh_3d') continue;
+    if (o.softBody?.enabled || o.source?.softBody?.enabled) continue;
     const m3 = o.source?.mesh3d ?? o.mesh3d;
     if (!m3) continue;
     const t = o.t3 ?? o.transform3d ?? { x: 0, y: 0, z: 0, sx: 1, sz: 1 };
@@ -343,6 +346,150 @@ export function sampleGroundSurfaceKind3D(
   return 'other';
 }
 
+export interface SampledFootprintGround3D {
+  groundY: number;
+  surfaceKind: GroundSurfaceKind3D;
+  surfaceObjectId: string | null;
+  normal: [number, number, number];
+}
+
+function detectMeshSurfaceKind(
+  m3: NonNullable<GameObjectData['mesh3d']>,
+  name: string,
+  tags: string[],
+  worldX: number,
+  worldZ: number,
+  t: { x: number; y: number; z: number; sx: number; sz: number }
+): GroundSurfaceKind3D {
+  if (m3.shape === 'terrain' && m3.terrainData) {
+    if (/nieve|snow|glaciar|hielo/i.test(name) || tags.some((tg) => /snow|nieve/i.test(tg))) {
+      return 'snow';
+    }
+    const td = m3.terrainData;
+    const sx = Math.max(0.05, Math.abs(t.sx || 1));
+    const sz = Math.max(0.05, Math.abs(t.sz || 1));
+    const lx = (worldX - t.x) / sx;
+    const lz = (worldZ - t.z) / sz;
+    const u = Math.max(0, Math.min(1, (lx + td.width * 0.5) / Math.max(0.01, td.width)));
+    const v = Math.max(0, Math.min(1, (lz + td.depth * 0.5) / Math.max(0.01, td.depth)));
+    const seg = Math.max(1, td.segments);
+    const cx = Math.min(seg, Math.max(0, Math.round(u * seg)));
+    const rz = Math.min(seg, Math.max(0, Math.round(v * seg)));
+    const si = (rz * (seg + 1) + cx) * 4;
+    const wg = td.splatWeights[si] ?? 1;
+    const wd = td.splatWeights[si + 1] ?? 0;
+    const wr = td.splatWeights[si + 2] ?? 0;
+    const ws = td.splatWeights[si + 3] ?? 0;
+    if (ws + wd >= wg && ws + wd >= wr) return 'sand_dirt';
+    if (wr > wg) return 'rock';
+    return 'grass';
+  }
+  if (
+    isBrightSnowHex(m3.color) ||
+    /nieve|snow|ice|hielo/i.test(name) ||
+    tags.some((tg) => /snow|nieve/i.test(tg))
+  ) {
+    return 'snow';
+  }
+  if (/arena|sand|tierra|dirt|lodo|mud/i.test(name) || tags.some((tg) => /sand|dirt|arena|tierra/i.test(tg))) {
+    return 'sand_dirt';
+  }
+  return 'other';
+}
+
+/**
+ * Muestrea qué objeto sólido del escenario sostiene exactamente los pies del actor,
+ * excluyendo cuerpos blandos (`softBody.enabled`), agua, hierba y techos por encima del actor.
+ */
+export function sampleFootprintGround3D(
+  objs: Array<{
+    id?: string;
+    visible: boolean;
+    type: string;
+    name?: string;
+    tags?: string[];
+    transform3d?: { x: number; y: number; z: number; sx: number; sy?: number; sz: number };
+    t3?: { x: number; y: number; z: number; sx: number; sy?: number; sz: number };
+    mesh3d?: GameObjectData['mesh3d'];
+    softBody?: GameObjectData['softBody'];
+    physics3d?: GameObjectData['physics3d'];
+    navRole?: GameObjectData['navRole'];
+    source?: GameObjectData;
+  }>,
+  worldX: number,
+  worldZ: number,
+  actorY: number,
+  excludeId?: string | null
+): SampledFootprintGround3D {
+  let bestY = -Infinity;
+  let bestId: string | null = null;
+  let bestKind: GroundSurfaceKind3D = 'other';
+  let bestNormal: [number, number, number] = [0, 1, 0];
+  const maxSupportY = actorY + 1.05;
+
+  for (const o of objs) {
+    if (!o.visible || o.type !== 'mesh_3d') continue;
+    const oid = o.source?.id ?? o.id ?? null;
+    if (excludeId && oid === excludeId) continue;
+    if (o.softBody?.enabled || o.source?.softBody?.enabled) continue;
+    const m3 = o.source?.mesh3d ?? o.mesh3d;
+    if (!m3) continue;
+    if (m3.shape === 'water' || m3.shape === 'grass_field') continue;
+    const navRole = o.source?.navRole ?? o.navRole;
+    if (navRole === 'ignore') continue;
+    const phys = o.source?.physics3d ?? o.physics3d;
+    if (phys?.bodyType === 'dynamic') continue;
+
+    const t = o.t3 ?? o.transform3d;
+    if (!t) continue;
+    const name = o.source?.name ?? o.name ?? '';
+    const tags = o.source?.tags ?? o.tags ?? [];
+
+    if (m3.shape === 'terrain' && m3.terrainData) {
+      const proxyObj = o.source ?? ({
+        id: oid ?? 'terrain',
+        name,
+        type: 'mesh_3d',
+        visible: true,
+        locked: false,
+        opacity: 1,
+        parentId: null,
+        transform: { x: 0, y: 0, z: 0, width: 1, height: 1, rotation: 0, scaleX: 1, scaleY: 1, anchorX: 0.5, anchorY: 0.5 },
+        components: [],
+        transform3d: { x: t.x, y: t.y, z: t.z, rx: 0, ry: 0, rz: 0, sx: t.sx, sy: t.sy ?? 1, sz: t.sz },
+        mesh3d: m3,
+      } as GameObjectData);
+      const th = sampleTerrainHeightAt(proxyObj, worldX, worldZ);
+      if (th !== null && th <= maxSupportY && th > bestY) {
+        bestY = th;
+        bestId = oid;
+        bestKind = detectMeshSurfaceKind(m3, name, tags, worldX, worldZ, t);
+        bestNormal = sampleGroundNormal3D((wx, wz) => sampleTerrainHeightAt(proxyObj, wx, wz) ?? th, worldX, worldZ);
+      }
+      continue;
+    }
+
+    const hx = Math.max(0.1, Math.abs(t.sx || 1) * 0.5);
+    const hz = Math.max(0.1, Math.abs(t.sz || 1) * 0.5);
+    if (Math.abs(worldX - t.x) <= hx && Math.abs(worldZ - t.z) <= hz) {
+      const topY = t.y + Math.abs(t.sy ?? 1) * 0.5;
+      if (topY <= maxSupportY && topY > bestY) {
+        bestY = topY;
+        bestId = oid;
+        bestKind = detectMeshSurfaceKind(m3, name, tags, worldX, worldZ, t);
+        bestNormal = [0, 1, 0];
+      }
+    }
+  }
+
+  return {
+    groundY: Number.isFinite(bestY) ? bestY : 0,
+    surfaceKind: bestKind,
+    surfaceObjectId: bestId,
+    normal: bestNormal,
+  };
+}
+
 export interface FootprintStepInput {
   x: number;
   y: number;
@@ -352,6 +499,8 @@ export interface FootprintStepInput {
   yawDeg: number;
   isGrounded: boolean;
   surfaceKind: GroundSurfaceKind3D;
+  surfaceObjectId?: string | null;
+  onSoftBody?: boolean;
   groundY: number;
   normal: [number, number, number];
 }
@@ -435,10 +584,21 @@ export function stepFootprintTrail(
   state.lastZ = input.z;
 
   const filter = cfg.surfaceFilter ?? 'all';
-  const surfaceAllowed =
-    filter === 'all' ||
-    (filter === 'snow' && input.surfaceKind === 'snow') ||
-    (filter === 'sand_dirt' && input.surfaceKind === 'sand_dirt');
+  const allowedIds = Array.isArray(cfg.allowedSurfaceObjectIds)
+    ? cfg.allowedSurfaceObjectIds.filter(Boolean)
+    : [];
+  const restrictByObjects = filter === 'selected_objects' || allowedIds.length > 0;
+  let surfaceAllowed = false;
+  if (input.onSoftBody) {
+    surfaceAllowed = false;
+  } else if (restrictByObjects) {
+    surfaceAllowed = Boolean(input.surfaceObjectId && allowedIds.includes(input.surfaceObjectId));
+  } else {
+    surfaceAllowed =
+      filter === 'all' ||
+      (filter === 'snow' && input.surfaceKind === 'snow') ||
+      (filter === 'sand_dirt' && input.surfaceKind === 'sand_dirt');
+  }
 
   if (!input.isGrounded || !surfaceAllowed || moved < 0.002) {
     return noSpawn;

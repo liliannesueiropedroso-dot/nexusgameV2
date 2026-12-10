@@ -7,6 +7,7 @@ import type { NewProjectFormValues } from '../components/project-manager/NewProj
 import { ProjectManager } from '../components/project-manager/ProjectManager';
 import { compileProjectToHtml5Zip } from '../export/html5/html5Compiler';
 import type { Html5CompileOptions } from '../export/html5/portalSdks';
+import { publishProjectToPlayboost } from '../export/html5/playboostPublisher';
 import { exportProjectToZip, triggerBlobDownload } from '../export/zipExporter';
 import { importProjectFromZip } from '../export/zipImporter';
 import {
@@ -205,6 +206,26 @@ export function App() {
     }
   };
 
+  const handlePublishPlayboostFromManager = async (options: Html5CompileOptions) => {
+    if (!exportTarget) return;
+    setIsCompilingHtml5(true);
+    try {
+      const res = await publishProjectToPlayboost(
+        exportTarget.project,
+        exportTarget.blobs,
+        options
+      );
+      notify('success', res.message);
+      setExportTarget(null);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Error al publicar el paquete en Playboost.';
+      notify('error', msg);
+    } finally {
+      setIsCompilingHtml5(false);
+    }
+  };
+
   const handleExportEditableFromManager = async () => {
     if (!exportTarget) return;
     try {
@@ -293,9 +314,12 @@ export function App() {
       <ExportModal
         open={Boolean(exportTarget)}
         projectName={exportTarget?.project.name ?? ''}
+        project={exportTarget?.project}
+        assetBlobs={exportTarget?.blobs}
         compiling={isCompilingHtml5}
         onClose={() => setExportTarget(null)}
         onCompileHtml5={(options) => void handleCompileHtml5FromManager(options)}
+        onPublishPlayboost={(options) => void handlePublishPlayboostFromManager(options)}
         onExportEditableZip={() => void handleExportEditableFromManager()}
       />
 

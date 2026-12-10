@@ -37,6 +37,7 @@ import { parseUiCanvasDesignFromHtml } from '../../engine/ui/uiCanvasDesignerMod
 import { unpackGlbBlobToSceneObjects } from '../../engine/three3d/glbSceneUnpacker';
 import { compileProjectToHtml5Zip } from '../../export/html5/html5Compiler';
 import type { Html5CompileOptions } from '../../export/html5/portalSdks';
+import { publishProjectToPlayboost } from '../../export/html5/playboostPublisher';
 import { exportProjectToZip, triggerBlobDownload } from '../../export/zipExporter';
 import {
   canRedo,
@@ -1299,6 +1300,28 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     [assetBlobs, onNotify]
   );
 
+  const handlePublishPlayboost = useCallback(
+    async (options: Html5CompileOptions) => {
+      setIsCompilingHtml5(true);
+      try {
+        const res = await publishProjectToPlayboost(
+          actionsRef.current.project,
+          assetBlobs,
+          options
+        );
+        onNotify('success', res.message);
+        setIsExportOpen(false);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'No se pudo publicar el paquete en Playboost.';
+        onNotify('error', msg);
+      } finally {
+        setIsCompilingHtml5(false);
+      }
+    },
+    [assetBlobs, onNotify]
+  );
+
   const handleSaveProjectSettings = useCallback(
     (name: string, settings: ProjectSettings) => {
       const current = actionsRef.current.history.present;
@@ -2214,6 +2237,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         defaultTouchControls={project.settings.touchControls?.enabledByDefault ?? true}
         onClose={() => setIsExportOpen(false)}
         onCompileHtml5={(options) => void handleCompileHtml5(options)}
+        onPublishPlayboost={(options) => void handlePublishPlayboost(options)}
         onExportEditableZip={() => void handleExportZip()}
       />
 

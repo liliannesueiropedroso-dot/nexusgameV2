@@ -66,6 +66,8 @@ export function buildHtml5VegetationRuntimeScript(): string {
       shakeVsBend: Math.max(0, Math.min(1, cfg.shakeVsBend !== undefined ? cfg.shakeVsBend : w.shakeVsBend)),
       interactionRadius: cfg.interactionRadius !== undefined ? cfg.interactionRadius : preset.interactionRadius,
       trampleRecoverySec: Math.max(0, cfg.trampleRecoverySec !== undefined ? cfg.trampleRecoverySec : w.trampleRecoverySec),
+      interactionMode: (cfg.interactionMode === 'selected' || cfg.interactionMode === 'all_actors') ? cfg.interactionMode : 'player_auto',
+      interactionTargetIds: Array.isArray(cfg.interactionTargetIds) ? cfg.interactionTargetIds : [],
       lodNear: Math.max(6, cfg.lodNear !== undefined ? cfg.lodNear : preset.lodNear),
       lodMid: Math.max(12, cfg.lodMid !== undefined ? cfg.lodMid : preset.lodMid),
       lodFar: Math.max(24, cfg.lodFar !== undefined ? cfg.lodFar : preset.lodFar),
@@ -76,6 +78,20 @@ export function buildHtml5VegetationRuntimeScript(): string {
       leaves: Object.assign({}, defLeaves, cfg.leaves || {}),
       instances: Array.isArray(cfg.instances) ? cfg.instances : []
     };
+  }
+
+  function nxResolveVegInteractingActors(cfg, candidates) {
+    var mode = (cfg && cfg.interactionMode) || 'player_auto';
+    var ids = (cfg && cfg.interactionTargetIds) || [];
+    var sel = new Set(ids);
+    if (mode === 'selected') {
+      if (sel.size === 0) return [];
+      return candidates.filter(function (c) { return sel.has(c.id); });
+    }
+    if (mode === 'all_actors') {
+      return candidates.filter(function (c) { return Boolean(c.isPlayer || c.isDynamic || sel.has(c.id)); });
+    }
+    return candidates.filter(function (c) { return Boolean(c.isPlayer || sel.has(c.id)); });
   }
 
   function extractTreeTrunkColliders(cfgInput, parentT3) {
@@ -99,22 +115,31 @@ export function buildHtml5VegetationRuntimeScript(): string {
   }
 
   function nxCreateTrampleTracker() {
-    var pts = [], lastX = NaN, lastZ = NaN;
+    var pts = [];
+    function recordActorPosition(x, z, radius, squash) {
+      if (!isFinite(x) || !isFinite(z)) return;
+      radius = Math.max(0.35, radius || 1.15);
+      squash = Math.max(0, Math.min(1, squash !== undefined ? squash : 1));
+      var closestIdx = -1, closestDist = 0.42;
+      for (var i = pts.length - 1; i >= 0; i--) {
+        var d = Math.hypot(x - pts[i].x, z - pts[i].z);
+        if (d < closestDist) { closestDist = d; closestIdx = i; }
+      }
+      if (closestIdx >= 0) {
+        var cur = pts[closestIdx];
+        cur.x = x; cur.z = z; cur.squash = Math.max(cur.squash, squash); cur.radius = Math.max(cur.radius, radius);
+        return;
+      }
+      pts.push({ x: x, z: z, squash: squash, radius: radius });
+      if (pts.length > NX_VEG_TRAMPLE_SLOTS) pts.shift();
+    }
     return {
-      recordActorPosition: function (x, z, radius, squash) {
-        if (!isFinite(x) || !isFinite(z)) return;
-        radius = Math.max(0.35, radius || 1.15);
-        squash = Math.max(0, Math.min(1, squash !== undefined ? squash : 1));
-        if (isFinite(lastX) && Math.hypot(x - lastX, z - lastZ) < 0.35) {
-          if (pts.length > 0) {
-            var cur = pts[pts.length - 1];
-            cur.x = x; cur.z = z; cur.squash = Math.max(cur.squash, squash); cur.radius = radius;
-          }
-          return;
+      recordActorPosition: recordActorPosition,
+      recordActorPositions: function (actors, defRad, squash) {
+        for (var i = 0; i < actors.length; i++) {
+          var a = actors[i];
+          recordActorPosition(a.x, a.z, a.radius !== undefined ? a.radius : defRad, squash);
         }
-        lastX = x; lastZ = z;
-        pts.push({ x: x, z: z, squash: squash, radius: radius });
-        if (pts.length > NX_VEG_TRAMPLE_SLOTS) pts.shift();
       },
       step: function (dt, recoverySec) {
         if (dt <= 0 || pts.length === 0) return;
@@ -210,6 +235,7 @@ export function buildHtml5VegetationRuntimeScript(): string {
       uGustResponse: { value: cfg.gustResponse },
       uShakeVsBend: { value: (ov && ov.shakeVsBend !== undefined) ? ov.shakeVsBend : cfg.shakeVsBend },
       uRefHeight: { value: (ov && ov.refHeight !== undefined) ? ov.refHeight : defRefH },
+      uBaseY: { value: (ov && ov.baseY !== undefined) ? ov.baseY : 0.0 },
       uTrunkAnchorFrac: { value: (ov && ov.trunkAnchorFrac !== undefined) ? ov.trunkAnchorFrac : defAnchor },
       uPlayerPos: { value: new THREE.Vector3(9999, -999, 9999) },
       uInteractionRadius: { value: cfg.interactionRadius },
@@ -218,7 +244,7 @@ export function buildHtml5VegetationRuntimeScript(): string {
   }
 
   function nxApplyVegShader(mat, u, cacheKey) {
-    mat.customProgramCacheKey = function () { return 'nx_veg_v3_' + (cacheKey || 'v3'); };
+    mat.customProgramCacheKey = function () { return 'nx_veg_v4_' + (cacheKey || 'v4'); };
     mat.onBeforeCompile = function (shader) {
       Object.keys(u).forEach(function (k) { shader.uniforms[k] = u[k]; });
       shader.vertexShader = NX_VEG_UNIFORMS_GLSL + shader.vertexShader.replace('#include <begin_vertex>', NX_VEG_VERTEX_GLSL);
@@ -607,14 +633,25 @@ export function buildHtml5VegetationRuntimeScript(): string {
       mesh: group,
       uniforms: primaryUniforms,
       uniformsList: uniformsList,
+      resolvedConfig: cfg,
       update: function (elapsedTime, dt, camPos, playerPos, camera) {
-        if (playerPos && cfg.trampleRecoverySec > 0) {
-          trampleTracker.recordActorPosition(playerPos.x, playerPos.z, cfg.interactionRadius * 0.72, 1.0);
+        var actors = Array.isArray(playerPos) ? playerPos : (playerPos ? [playerPos] : []);
+        if (cfg.trampleRecoverySec > 0) {
+          if (actors.length > 0) trampleTracker.recordActorPositions(actors, cfg.interactionRadius * 0.72, 0.85);
           trampleTracker.step(dt, cfg.trampleRecoverySec);
+        }
+        var primaryA = actors[0] || null;
+        if (actors.length > 1) {
+          var rx = camPos ? camPos.x : group.position.x, rz = camPos ? camPos.z : group.position.z, bestD = Infinity;
+          for (var ai = 0; ai < actors.length; ai++) {
+            var ad2 = (actors[ai].x - rx) * (actors[ai].x - rx) + (actors[ai].z - rz) * (actors[ai].z - rz);
+            if (ad2 < bestD) { bestD = ad2; primaryA = actors[ai]; }
+          }
         }
         for (var ui = 0; ui < uniformsList.length; ui++) {
           uniformsList[ui].uTime.value = elapsedTime;
-          if (playerPos) uniformsList[ui].uPlayerPos.value.set(playerPos.x, playerPos.y, playerPos.z);
+          if (primaryA) uniformsList[ui].uPlayerPos.value.set(primaryA.x, primaryA.y, primaryA.z);
+          else uniformsList[ui].uPlayerPos.value.set(9999, -999, 9999);
           trampleTracker.writeUniforms(uniformsList[ui].uTramplePoints.value);
         }
         if (updateCullFn) updateCullFn(camPos, camera);

@@ -1,5 +1,6 @@
 export type PortalTargetId =
   | 'web'
+  | 'playboost'
   | 'poki'
   | 'crazygames'
   | 'playgama'
@@ -37,6 +38,25 @@ export const PORTAL_TARGETS: PortalTargetSpec[] = [
       'assets/*',
     ],
     lifecycleNotes: 'Sin SDK externo. Persistencia de variables y ranking local con localStorage.',
+  },
+  {
+    id: 'playboost',
+    name: 'Playboost (NexusPortal SDK)',
+    shortLabel: 'Playboost',
+    description:
+      'Inyecta el puente real window.NexusPortal y window.__NEXUS_PORTAL__ para publicar directamente en tu portal Playboost con eventos en tiempo real vía postMessage.',
+    sdkScriptUrl: null,
+    injectedFiles: [
+      'index.html (con NexusPortal Playboost)',
+      'js/portal-sdk.js',
+      'js/nexus-runtime.js',
+      'js/game-data.js',
+      'js/nexus-offline-assets.js',
+      'data/game.json',
+      'assets/*',
+    ],
+    lifecycleNotes:
+      'Envía eventos portal:init, loadingFinished, gameplayStart/Stop, adRequest, track y score al contenedor padre de Playboost.',
   },
   {
     id: 'poki',
@@ -156,6 +176,8 @@ export const PORTAL_TARGETS: PortalTargetSpec[] = [
 
 export interface Html5CompileOptions {
   portal: PortalTargetId;
+  playboostGameId?: string;
+  playboostStudioUrl?: string;
   customSdkUrl?: string;
   gameDistributionId?: string;
   scaleMode: 'letterbox' | 'cover';

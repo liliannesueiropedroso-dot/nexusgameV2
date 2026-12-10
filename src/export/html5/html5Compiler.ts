@@ -132,6 +132,9 @@ export async function compileProjectToHtml5Zip(
     formatVersion: '1.0.0',
     mode: projectMode,
     portal: normalizedOptions.portal,
+    ...(normalizedOptions.portal === 'playboost' && normalizedOptions.playboostGameId
+      ? { playboostGameId: normalizedOptions.playboostGameId }
+      : {}),
     name: project.name,
     settings: structuredClone(project.settings),
     initialSceneId: project.initialSceneId ?? project.activeSceneId,

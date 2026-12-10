@@ -455,5 +455,46 @@ test('3D HTML5 export preserves unpacked GLB nodes, UV transforms, and condition
   assert.equal(exportedSword.boneSocket.visibilityCondition.variableName, 'arma_equipada');
 });
 
+test('compileProjectToHtml5Zip injects Playboost NexusPortal SDK and normalizes endpoints cleanly', async () => {
+  const { project, blobs } = makeTestProject('3d');
+  const { normalizePlayboostGameId, isValidPlayboostEndpointUrl } = await import('./playboostPublisher');
+
+  assert.equal(normalizePlayboostGameId('  Mi Juego 3D! ', project.name), 'mi-juego-3d');
+  assert.equal(isValidPlayboostEndpointUrl('https://playboost.example.com/api/publish'), true);
+  assert.equal(isValidPlayboostEndpointUrl('/api/playboost/upload'), true);
+  assert.equal(isValidPlayboostEndpointUrl('javascript:alert(1)'), false);
+  assert.equal(isValidPlayboostEndpointUrl('//evil.example.com'), false);
+
+  const pbRes = await compileProjectToHtml5Zip(
+    project,
+    blobs,
+    {
+      portal: 'playboost',
+      playboostGameId: 'aventura-galaxia',
+      scaleMode: 'letterbox',
+      touchControls: true,
+      showFullscreenButton: false,
+      offlineAssets: true,
+    },
+    undefined,
+    '/* three */'
+  );
+
+  const pbZip = await JSZip.loadAsync(await pbRes.blob.arrayBuffer());
+  const indexHtml = await pbZip.file('index.html')!.async('string');
+  const portalJs = await pbZip.file('js/portal-sdk.js')!.async('string');
+  const gameJson = JSON.parse(await pbZip.file('data/game.json')!.async('string'));
+
+  assert.ok(indexHtml.includes('window.__NEXUS_PORTAL__'));
+  assert.ok(indexHtml.includes('"portal": "playboost"') || indexHtml.includes('portal: "playboost"'));
+  assert.ok(indexHtml.includes('aventura-galaxia'));
+  assert.ok(portalJs.includes('nexus-portal-sdk'));
+  assert.ok(portalJs.includes('portal:gameplayStart'));
+  assert.ok(portalJs.includes('portal:track'));
+  assert.equal(gameJson.portal, 'playboost');
+  assert.equal(gameJson.playboostGameId, 'aventura-galaxia');
+});
+
+
 
 

@@ -44,6 +44,17 @@ export function generateIndexHtml(
     };
   </script>
   <script src="https://html5.api.gamedistribution.com/main.min.js"></script>\n`;
+  } else if (options.portal === 'playboost') {
+    const pbId = escapeHtml(
+      (options.playboostGameId || gameTitle || 'nexus-game').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || 'nexus-game'
+    );
+    sdkHeadScript = `  <script>
+    window.__NEXUS_PORTAL__ = {
+      portal: "playboost",
+      gameId: "${pbId}",
+      sdkVersion: "1.0.0"
+    };
+  </script>\n`;
   } else if (options.portal === 'custom' && options.customSdkUrl?.trim()) {
     sdkHeadScript = `  <script src="${escapeHtml(options.customSdkUrl.trim())}"></script>\n`;
   }
@@ -309,12 +320,44 @@ html, body, #nx-root {
 export function generatePortalSdkJs(options: Html5CompileOptions): string {
   return `(function () {
   var TARGET = ${JSON.stringify(options.portal)};
+  var PLAYBOOST_GAME_ID = ${JSON.stringify((options.playboostGameId || '').trim() || 'nexus-game')};
   var IS_FILE_PROTOCOL = typeof window !== 'undefined' && window.location && window.location.protocol === 'file:';
   var initialized = false;
   var playing = false;
   var memStorage = {};
   var yandexSdk = null;
   var yandexPlayer = null;
+  var pendingAdResolve = null;
+
+  function postPlayboostMessage(type, payload) {
+    if (TARGET !== 'playboost') return;
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({
+          source: 'nexus-portal-sdk',
+          gameId: PLAYBOOST_GAME_ID,
+          type: type,
+          payload: payload || {}
+        }, '*');
+      }
+    } catch (_) {}
+  }
+
+  try {
+    window.addEventListener('message', function (ev) {
+      var msg = ev && ev.data;
+      if (!msg || msg.source !== 'nexus-portal-sdk') return;
+      if (msg.type === 'portal:pause') {
+        emitPauseSignal(true);
+      } else if (msg.type === 'portal:resume') {
+        emitPauseSignal(false);
+      } else if (msg.type === 'portal:adResult' && pendingAdResolve) {
+        var rFn = pendingAdResolve;
+        pendingAdResolve = null;
+        rFn(Boolean(msg.payload && msg.payload.rewarded !== false));
+      }
+    });
+  } catch (_) {}
 
   function emitPortalEvent(type) {
     try {
@@ -361,7 +404,9 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
     try { window.localStorage.setItem('nx_portal_' + key, str); } catch (_) {}
     if (IS_FILE_PROTOCOL) return;
     try {
-      if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.data) {
+      if (TARGET === 'playboost') {
+        postPlayboostMessage('portal:storageSet', { key: key, value: str });
+      } else if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.data) {
         window.CrazyGames.SDK.data.setItem(key, str);
       } else if (TARGET === 'playgama' && window.bridge && window.bridge.storage) {
         window.bridge.storage.set(key, str).catch(function () {});
@@ -398,7 +443,9 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
     try { window.localStorage.setItem('nx_leaderboard', json); } catch (_) {}
     if (!IS_FILE_PROTOCOL) {
       try {
-        if (TARGET === 'playgama' && window.bridge && window.bridge.leaderboards && window.bridge.leaderboards.setScore) {
+        if (TARGET === 'playboost') {
+          postPlayboostMessage('portal:score', { boardId: boardId || 'default', score: cleanScore, playerName: String(playerName || 'Jugador') });
+        } else if (TARGET === 'playgama' && window.bridge && window.bridge.leaderboards && window.bridge.leaderboards.setScore) {
           window.bridge.leaderboards.setScore({ id: boardId || 'default', score: cleanScore }).catch(function () {});
         } else if (TARGET === 'yandex' && yandexSdk && yandexSdk.getLeaderboards) {
           yandexSdk.getLeaderboards().then(function (lbs) {
@@ -410,12 +457,20 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
     return list;
   }
 
+  function track(eventName, data) {
+    if (TARGET === 'playboost') {
+      postPlayboostMessage('portal:track', { event: String(eventName || ''), data: data || {} });
+    }
+  }
+
   async function init() {
     if (initialized) return;
     initialized = true;
     if (IS_FILE_PROTOCOL) return;
     try {
-      if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.init) {
+      if (TARGET === 'playboost') {
+        postPlayboostMessage('portal:init', { sdkVersion: '1.0.0' });
+      } else if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.init) {
         await withTimeout(window.PokiSDK.init(), 2500);
       } else if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.init) {
         await withTimeout(window.CrazyGames.SDK.init(), 2500);
@@ -444,7 +499,9 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
   function loadingFinished() {
     if (IS_FILE_PROTOCOL) return;
     try {
-      if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.gameLoadingFinished) {
+      if (TARGET === 'playboost') {
+        postPlayboostMessage('portal:loadingFinished', {});
+      } else if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.gameLoadingFinished) {
         window.PokiSDK.gameLoadingFinished();
       } else if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.game) {
         window.CrazyGames.SDK.game.loadingStop();
@@ -463,7 +520,9 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
     playing = true;
     if (IS_FILE_PROTOCOL) return;
     try {
-      if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.gameplayStart) {
+      if (TARGET === 'playboost') {
+        postPlayboostMessage('portal:gameplayStart', {});
+      } else if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.gameplayStart) {
         window.PokiSDK.gameplayStart();
       } else if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.game) {
         window.CrazyGames.SDK.game.gameplayStart();
@@ -480,7 +539,9 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
     playing = false;
     if (IS_FILE_PROTOCOL) return;
     try {
-      if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.gameplayStop) {
+      if (TARGET === 'playboost') {
+        postPlayboostMessage('portal:gameplayStop', {});
+      } else if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.gameplayStop) {
         window.PokiSDK.gameplayStop();
       } else if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.game) {
         window.CrazyGames.SDK.game.gameplayStop();
@@ -497,7 +558,13 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
     emitPauseSignal(true);
     if (!IS_FILE_PROTOCOL) {
       try {
-        if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.commercialBreak) {
+        if (TARGET === 'playboost') {
+          await withTimeout(new Promise(function (resolve) {
+            pendingAdResolve = resolve;
+            postPlayboostMessage('portal:adRequest', { kind: 'interstitial' });
+          }), 1800);
+          pendingAdResolve = null;
+        } else if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.commercialBreak) {
           await window.PokiSDK.commercialBreak();
         } else if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.ad) {
           await window.CrazyGames.SDK.ad.requestAd('midgame');
@@ -527,7 +594,13 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
       rewarded = true;
     } else {
       try {
-        if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.rewardedBreak) {
+        if (TARGET === 'playboost') {
+          rewarded = await withTimeout(new Promise(function (resolve) {
+            pendingAdResolve = resolve;
+            postPlayboostMessage('portal:adRequest', { kind: 'rewarded' });
+          }), 1800);
+          if (pendingAdResolve) { pendingAdResolve = null; rewarded = true; }
+        } else if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.rewardedBreak) {
           rewarded = Boolean(await window.PokiSDK.rewardedBreak());
         } else if (TARGET === 'crazygames' && window.CrazyGames && window.CrazyGames.SDK && window.CrazyGames.SDK.ad) {
           await window.CrazyGames.SDK.ad.requestAd('rewarded');
@@ -565,6 +638,7 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
 
   window.NexusPortal = {
     target: TARGET,
+    gameId: PLAYBOOST_GAME_ID,
     isLocalFile: IS_FILE_PROTOCOL,
     init: init,
     loadingFinished: loadingFinished,
@@ -576,7 +650,8 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
     storageGet: storageGet,
     storageSet: storageSet,
     submitScore: submitScore,
-    getLeaderboard: getLeaderboard
+    getLeaderboard: getLeaderboard,
+    track: track
   };
 })();
 `;
@@ -2548,39 +2623,146 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         pText.anchor.set(ax, ay);
         node = pText;
       } else if (obj.type === 'ui_panel') {
-        var pg = new PIXI.Graphics();
         var p = obj.uiPanel || {};
         var lP = -w * ax;
         var tP = -h * ay;
-        var radP = Math.min(p.borderRadius !== undefined ? p.borderRadius : 10, w / 2, h / 2);
-        if (radP > 0) pg.roundRect(lP, tP, w, h, radP);
-        else pg.rect(lP, tP, w, h);
-        pg.fill({ color: parseColor(p.bgColor, 0x18181f), alpha: 0.94 });
-        if ((p.borderWidth !== undefined ? p.borderWidth : 2) > 0) pg.stroke({ width: p.borderWidth !== undefined ? p.borderWidth : 2, color: parseColor(p.borderColor, 0x3b82f6) });
-        node = pg;
+        var pSkRef = p.skin ? (p.skin.background || null) : null;
+        var pSkTex = pSkRef && pSkRef.assetId ? textures.get(pSkRef.assetId) : null;
+        if (pSkTex && pSkTex.width > 0 && pSkTex.height > 0) {
+          var pMode = (p.skin && p.skin.imageMode) || 'nine_slice';
+          var pTint = parseColor(p.skin && p.skin.tint, 0xffffff);
+          if (pMode === 'tile') {
+            var ptSpr = new PIXI.TilingSprite({ texture: pSkTex, width: Math.max(4, w), height: Math.max(4, h) });
+            ptSpr.position.set(lP, tP); ptSpr.tint = pTint;
+            node = ptSpr;
+          } else if (pMode === 'nine_slice' && p.skin && p.skin.nineSlice !== null) {
+            var pNs = p.skin.nineSlice || { top: 12, right: 12, bottom: 12, left: 12 };
+            var pMaxX = Math.max(1, Math.floor(Math.min(pSkTex.width, w) * 0.45));
+            var pMaxY = Math.max(1, Math.floor(Math.min(pSkTex.height, h) * 0.45));
+            var pNine = new PIXI.NineSliceSprite({
+              texture: pSkTex,
+              leftWidth: Math.max(1, Math.min(pMaxX, Number(pNs.left || 12))),
+              topHeight: Math.max(1, Math.min(pMaxY, Number(pNs.top || 12))),
+              rightWidth: Math.max(1, Math.min(pMaxX, Number(pNs.right || 12))),
+              bottomHeight: Math.max(1, Math.min(pMaxY, Number(pNs.bottom || 12))),
+              width: Math.max(4, w),
+              height: Math.max(4, h)
+            });
+            pNine.position.set(lP, tP); pNine.tint = pTint;
+            node = pNine;
+          } else {
+            var pSpr = new PIXI.Sprite(pSkTex);
+            pSpr.position.set(lP, tP); pSpr.width = Math.max(4, w); pSpr.height = Math.max(4, h); pSpr.tint = pTint;
+            node = pSpr;
+          }
+        } else {
+          var pg = new PIXI.Graphics();
+          var radP = Math.min(p.borderRadius !== undefined ? p.borderRadius : 10, w / 2, h / 2);
+          if (radP > 0) pg.roundRect(lP, tP, w, h, radP);
+          else pg.rect(lP, tP, w, h);
+          pg.fill({ color: parseColor(p.bgColor, 0x18181f), alpha: 0.94 });
+          if ((p.borderWidth !== undefined ? p.borderWidth : 2) > 0) pg.stroke({ width: p.borderWidth !== undefined ? p.borderWidth : 2, color: parseColor(p.borderColor, 0x3b82f6) });
+          node = pg;
+        }
       } else if (obj.type === 'ui_button') {
         var bc = new PIXI.Container();
         var b = obj.uiButton || {};
         var lB = -w * ax;
         var tB = -h * ay;
-        var radB = Math.min(b.borderRadius !== undefined ? b.borderRadius : 8, w / 2, h / 2);
-        var bg = new PIXI.Graphics();
-        if (radB > 0) bg.roundRect(lB, tB, w, h, radB);
-        else bg.rect(lB, tB, w, h);
-        bg.fill({ color: parseColor(b.bgColor, 0x2563eb), alpha: 1 });
-        bg.stroke({ width: 2, color: parseColor(b.borderColor, 0x60a5fa) });
+        var bSkBaseRef = b.skin ? (b.skin.background || null) : null;
+        var bSkHoverRef = b.skin ? (b.skin.hover || bSkBaseRef) : null;
+        var bSkBaseTex = bSkBaseRef && bSkBaseRef.assetId ? textures.get(bSkBaseRef.assetId) : null;
+        var bSkHoverTex = bSkHoverRef && bSkHoverRef.assetId ? textures.get(bSkHoverRef.assetId) : bSkBaseTex;
+        if (bSkBaseTex && bSkBaseTex.width > 0 && bSkBaseTex.height > 0) {
+          var bMode = (b.skin && b.skin.imageMode) || 'nine_slice';
+          var bTint = parseColor(b.skin && b.skin.tint, 0xffffff);
+          var bSkinNode = null;
+          if (bMode === 'tile') {
+            bSkinNode = new PIXI.TilingSprite({ texture: bSkBaseTex, width: Math.max(4, w), height: Math.max(4, h) });
+          } else if (bMode === 'nine_slice' && b.skin && b.skin.nineSlice !== null) {
+            var bNs = b.skin.nineSlice || { top: 12, right: 12, bottom: 12, left: 12 };
+            var bMaxX = Math.max(1, Math.floor(Math.min(bSkBaseTex.width, w) * 0.45));
+            var bMaxY = Math.max(1, Math.floor(Math.min(bSkBaseTex.height, h) * 0.45));
+            bSkinNode = new PIXI.NineSliceSprite({
+              texture: bSkBaseTex,
+              leftWidth: Math.max(1, Math.min(bMaxX, Number(bNs.left || 12))),
+              topHeight: Math.max(1, Math.min(bMaxY, Number(bNs.top || 12))),
+              rightWidth: Math.max(1, Math.min(bMaxX, Number(bNs.right || 12))),
+              bottomHeight: Math.max(1, Math.min(bMaxY, Number(bNs.bottom || 12))),
+              width: Math.max(4, w),
+              height: Math.max(4, h)
+            });
+          } else {
+            bSkinNode = new PIXI.Sprite(bSkBaseTex);
+            bSkinNode.width = Math.max(4, w);
+            bSkinNode.height = Math.max(4, h);
+          }
+          bSkinNode.position.set(lB, tB);
+          bSkinNode.tint = bTint;
+          bc.addChild(bSkinNode);
+          bc.__btnSkinSprite = bSkinNode;
+          bc.__btnSkinBaseTex = bSkBaseTex;
+          bc.__btnSkinHoverTex = bSkHoverTex || bSkBaseTex;
+        } else {
+          var radB = Math.min(b.borderRadius !== undefined ? b.borderRadius : 8, w / 2, h / 2);
+          var bg = new PIXI.Graphics();
+          if (radB > 0) bg.roundRect(lB, tB, w, h, radB);
+          else bg.rect(lB, tB, w, h);
+          bg.fill({ color: parseColor(b.bgColor, 0x2563eb), alpha: 1 });
+          bg.stroke({ width: 2, color: parseColor(b.borderColor, 0x60a5fa) });
+          bc.addChild(bg);
+          bc.__btnGraphics = bg;
+        }
+        var bIconTex = b.skin && b.skin.icon && b.skin.icon.assetId ? textures.get(b.skin.icon.assetId) : null;
+        var blOffset = 0;
+        if (bIconTex && bIconTex.width > 0) {
+          var icSz = Math.max(12, Math.min(h * 0.62, 32));
+          var icSp = new PIXI.Sprite(bIconTex);
+          icSp.width = icSz; icSp.height = icSz;
+          icSp.position.set(lB + 10, tB + (h - icSz) * 0.5);
+          bc.addChild(icSp);
+          blOffset = Math.round(icSz * 0.35);
+        }
         var bl = new PIXI.Text({
           text: b.text || 'Botón',
           style: new PIXI.TextStyle({ fontFamily: 'sans-serif', fontSize: Math.max(10, b.fontSize || 18), fontWeight: '700', fill: parseColor(b.textColor, 0xffffff), align: 'center' })
         });
         bl.anchor.set(0.5, 0.5);
-        bl.position.set(lB + w * 0.5, tB + h * 0.5);
-        bc.addChild(bg);
+        bl.position.set(lB + w * 0.5 + blOffset, tB + h * 0.5);
         bc.addChild(bl);
-        bc.__btnGraphics = bg;
         node = bc;
       } else if (obj.type === 'ui_progress_bar') {
         var pbc = new PIXI.Container();
+        var pbCfg = obj.uiProgressBar || {};
+        var pbSkRef = pbCfg.skin ? (pbCfg.skin.background || null) : null;
+        var pbSkTex = pbSkRef && pbSkRef.assetId ? textures.get(pbSkRef.assetId) : null;
+        if (pbSkTex && pbSkTex.width > 0 && pbSkTex.height > 0) {
+          var pbMode = (pbCfg.skin && pbCfg.skin.imageMode) || 'nine_slice';
+          var pbTint = parseColor(pbCfg.skin && pbCfg.skin.tint, 0xffffff);
+          var pbBgNode = null;
+          if (pbMode === 'nine_slice' && pbCfg.skin && pbCfg.skin.nineSlice !== null) {
+            var pbNs = pbCfg.skin.nineSlice || { top: 12, right: 12, bottom: 12, left: 12 };
+            var pbMaxX = Math.max(1, Math.floor(Math.min(pbSkTex.width, w) * 0.45));
+            var pbMaxY = Math.max(1, Math.floor(Math.min(pbSkTex.height, h) * 0.45));
+            pbBgNode = new PIXI.NineSliceSprite({
+              texture: pbSkTex,
+              leftWidth: Math.max(1, Math.min(pbMaxX, Number(pbNs.left || 12))),
+              topHeight: Math.max(1, Math.min(pbMaxY, Number(pbNs.top || 12))),
+              rightWidth: Math.max(1, Math.min(pbMaxX, Number(pbNs.right || 12))),
+              bottomHeight: Math.max(1, Math.min(pbMaxY, Number(pbNs.bottom || 12))),
+              width: Math.max(4, w),
+              height: Math.max(4, h)
+            });
+          } else {
+            pbBgNode = new PIXI.Sprite(pbSkTex);
+            pbBgNode.width = Math.max(4, w);
+            pbBgNode.height = Math.max(4, h);
+          }
+          pbBgNode.position.set(-w * ax, -h * ay);
+          pbBgNode.tint = pbTint;
+          pbc.addChild(pbBgNode);
+          pbc.__pbHasSkinBg = true;
+        }
         pbc.__pbGraphics = new PIXI.Graphics();
         pbc.__pbLabel = new PIXI.Text({
           text: '',
@@ -6836,14 +7018,21 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
           var l = -w * obj.transform.anchorX; var t = -h * obj.transform.anchorY;
           var g = node.__pbGraphics;
           g.clear();
-          g.roundRect(l, t, w, h, Math.min(6, h / 2));
-          g.fill({ color: parseColor(bar.bgColor, 0x1e293b), alpha: 1 });
-          if (ratio > 0) {
-            g.roundRect(l + 2, t + 2, Math.max(4, (w - 4) * ratio), Math.max(4, h - 4), Math.min(4, h / 2));
-            g.fill({ color: parseColor(bar.fillColor, 0x10b981), alpha: 1 });
+          if (node.__pbHasSkinBg) {
+            if (ratio > 0) {
+              g.roundRect(l + 3, t + 3, Math.max(4, (w - 6) * ratio), Math.max(4, h - 6), Math.min(4, h / 2));
+              g.fill({ color: parseColor(bar.fillColor, 0x10b981), alpha: 0.92 });
+            }
+          } else {
+            g.roundRect(l, t, w, h, Math.min(6, h / 2));
+            g.fill({ color: parseColor(bar.bgColor, 0x1e293b), alpha: 1 });
+            if (ratio > 0) {
+              g.roundRect(l + 2, t + 2, Math.max(4, (w - 4) * ratio), Math.max(4, h - 4), Math.min(4, h / 2));
+              g.fill({ color: parseColor(bar.fillColor, 0x10b981), alpha: 1 });
+            }
+            g.roundRect(l, t, w, h, Math.min(6, h / 2));
+            g.stroke({ width: 1.5, color: parseColor(bar.borderColor, 0x475569) });
           }
-          g.roundRect(l, t, w, h, Math.min(6, h / 2));
-          g.stroke({ width: 1.5, color: parseColor(bar.borderColor, 0x475569) });
           if (node.__pbLabel) { node.__pbLabel.visible = bar.showLabel !== false; node.__pbLabel.text = Math.round(rawV) + ' / ' + maxV; }
         } else if (obj.type === 'ui_leaderboard' && node.__lbRowsContainer && sim.leaderboardDirty) {
           var rc = node.__lbRowsContainer;
@@ -6863,6 +7052,12 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
               var st = new PIXI.Text({ text: String(ent.score), style: new PIXI.TextStyle({ fontFamily: 'monospace', fontSize: 12, fontWeight: '700', fill: parseColor(lb.accentColor, 0xf59e0b) }) });
               st.anchor.set(1, 0); st.position.set(ll + lw - 14, ry); rc.addChild(st);
             });
+          }
+        } else if (obj.type === 'ui_button' && obj.uiButton && node.__btnSkinSprite) {
+          var isHs = sim.hoveredObjectId === obj.id;
+          var nextTex = isHs ? node.__btnSkinHoverTex : node.__btnSkinBaseTex;
+          if (nextTex && node.__btnSkinSprite.texture !== nextTex) {
+            node.__btnSkinSprite.texture = nextTex;
           }
         } else if (obj.type === 'ui_button' && obj.uiButton && node.__btnGraphics) {
           var isH = sim.hoveredObjectId === obj.id;

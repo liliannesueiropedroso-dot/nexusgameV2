@@ -41,7 +41,10 @@ export interface VegetationFieldHandle {
     elapsedTime: number,
     dt: number,
     cameraPos?: { x: number; y: number; z: number } | null,
-    playerPos?: { x: number; y: number; z: number } | null,
+    playerPos?:
+      | { x: number; y: number; z: number }
+      | ReadonlyArray<{ x: number; y: number; z: number; radius?: number }>
+      | null,
     camera?: THREE.Camera | null
   ) => void;
 }
@@ -664,14 +667,37 @@ export function createUnifiedVegetationField(
       visibleChunks,
     }),
     update(elapsedTime, dt, cameraPos, playerPos, camera) {
-      if (playerPos && cfg.trampleRecoverySec > 0) {
-        trampleTracker.recordActorPosition(playerPos.x, playerPos.z, cfg.interactionRadius * 0.72, 1.0);
+      const actors = Array.isArray(playerPos)
+        ? playerPos
+        : playerPos
+          ? [playerPos]
+          : [];
+      if (cfg.trampleRecoverySec > 0) {
+        if (actors.length > 0) {
+          trampleTracker.recordActorPositions(actors, cfg.interactionRadius * 0.72, 0.85);
+        }
         trampleTracker.step(dt, cfg.trampleRecoverySec);
+      }
+      let primaryActor = actors[0] ?? null;
+      if (actors.length > 1) {
+        const refX = cameraPos?.x ?? this.mesh.position.x;
+        const refZ = cameraPos?.z ?? this.mesh.position.z;
+        let bestDistSq = Infinity;
+        for (let ai = 0; ai < actors.length; ai++) {
+          const a = actors[ai];
+          const d2 = (a.x - refX) * (a.x - refX) + (a.z - refZ) * (a.z - refZ);
+          if (d2 < bestDistSq) {
+            bestDistSq = d2;
+            primaryActor = a;
+          }
+        }
       }
       for (const u of uniformsList) {
         u.uTime.value = elapsedTime;
-        if (playerPos) {
-          u.uPlayerPos.value.set(playerPos.x, playerPos.y, playerPos.z);
+        if (primaryActor) {
+          u.uPlayerPos.value.set(primaryActor.x, primaryActor.y, primaryActor.z);
+        } else {
+          u.uPlayerPos.value.set(9999, -999, 9999);
         }
         trampleTracker.writeToVector4Array(u.uTramplePoints.value);
       }

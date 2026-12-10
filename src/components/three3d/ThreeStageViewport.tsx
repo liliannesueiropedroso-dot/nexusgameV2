@@ -93,7 +93,9 @@ import {
   groundHeightAt,
 } from '../../engine/three3d/terrainSystem';
 import {
+  applyVegetationWindShader,
   createUnifiedVegetationField,
+  createVegetationWindUniforms,
   eraseVegetationInstances,
   getSpeciesPreset,
   resolveWindFoliageConfig,
@@ -1481,7 +1483,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
         fh.update(shaderTime, 0.033, camera.position, null, camera);
       }
       for (const cp of ctx.clothPreviewSims) {
-        stepSoftBodySimulation(cp.sim, 0.016, () => -999);
+        stepSoftBodySimulation(cp.sim, 0.016, (wx, wz) => groundHeightAt(latestRef.current.scene, wx, wz));
         syncObjectToSoftBodyDeformer(cp.deformer, cp.sim);
       }
       ctx.requestRender();
@@ -1820,6 +1822,34 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
               });
               if (protoMesh) {
                 const srcMesh = protoMesh as THREE.Mesh;
+                const srcGeo = srcMesh.geometry;
+                const rawSrcMat = Array.isArray(srcMesh.material) ? srcMesh.material[0] : srcMesh.material;
+                const resolvedGlbCfg = resolveWindFoliageConfig(fCfg);
+                const isTreeScatter = resolvedGlbCfg.kind === 'tree';
+                if (!srcGeo.boundingBox) srcGeo.computeBoundingBox();
+                const glbBb = srcGeo.boundingBox;
+                const glbBaseY = glbBb ? glbBb.min.y : 0;
+                const glbRefH = glbBb ? Math.max(0.25, glbBb.max.y - glbBb.min.y) : 1.0;
+                const glbPosAttr = srcGeo.getAttribute('position');
+                const glbLeafMask = srcGeo.getAttribute('aLeafMask')
+                  ? null
+                  : new THREE.BufferAttribute(new Float32Array(glbPosAttr ? glbPosAttr.count : 0), 1);
+                const glbUniforms = !isTreeScatter
+                  ? createVegetationWindUniforms(resolvedGlbCfg, {
+                      baseY: glbBaseY,
+                      refHeight: glbRefH,
+                      trunkAnchorFrac: 0.0,
+                    })
+                  : null;
+                const glbMat =
+                  !isTreeScatter && glbUniforms && rawSrcMat
+                    ? (() => {
+                        const cloned = rawSrcMat.clone();
+                        applyVegetationWindShader(cloned, glbUniforms, `ed_glb_${obj.id}`);
+                        return disposer.trackMaterial(cloned);
+                      })()
+                    : rawSrcMat;
+
                 const CHUNK_SZ = 18;
                 const chunkMap = new Map<string, typeof fCfg.instances>();
                 for (const inst of fCfg.instances) {
@@ -1840,7 +1870,18 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
                 const scatterChunks: Array<{ instMesh: THREE.InstancedMesh; center: THREE.Vector3; radius: number }> = [];
 
                 for (const chunkInsts of chunkMap.values()) {
-                  const instMesh = new THREE.InstancedMesh(srcMesh.geometry, srcMesh.material, chunkInsts.length);
+                  const cGeom = new THREE.BufferGeometry();
+                  cGeom.index = srcGeo.index;
+                  cGeom.attributes = { ...srcGeo.attributes };
+                  if (glbLeafMask) cGeom.setAttribute('aLeafMask', glbLeafMask);
+                  const varArr = new Float32Array(chunkInsts.length);
+                  for (let vi = 0; vi < chunkInsts.length; vi++) {
+                    varArr[vi] = ((chunkInsts[vi].seed ?? vi * 17) % 997) / 997;
+                  }
+                  cGeom.setAttribute('aVariant', new THREE.InstancedBufferAttribute(varArr, 1));
+                  disposer.trackGeometry(cGeom);
+
+                  const instMesh = new THREE.InstancedMesh(cGeom, glbMat, chunkInsts.length);
                   instMesh.castShadow = mCfg.castShadow && !ctx.isSoftwareGl;
                   instMesh.receiveShadow = mCfg.receiveShadow && !ctx.isSoftwareGl;
                   instMesh.frustumCulled = true;
@@ -1884,13 +1925,13 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
                 const cProj = new THREE.Matrix4();
                 const cFrust = new THREE.Frustum();
                 const cSph = new THREE.Sphere();
-                const glbHandle = {
+                const glbHandle: VegetationFieldHandle = {
                   mesh: group,
-                  uniforms: {} as VegetationFieldHandle['uniforms'],
-                  uniformsList: [],
+                  uniforms: glbUniforms ?? ({} as VegetationFieldHandle['uniforms']),
+                  uniformsList: glbUniforms ? [glbUniforms] : [],
                   disposableGeometries: [],
                   disposableMaterials: [],
-                  resolvedConfig: resolveWindFoliageConfig(fCfg),
+                  resolvedConfig: resolvedGlbCfg,
                   trampleTracker: null as unknown as VegetationFieldHandle['trampleTracker'],
                   getCullingStats: () => ({
                     totalInstances: fCfg.instances.length,
@@ -1898,7 +1939,12 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
                     totalChunks: scatterChunks.length,
                     visibleChunks: scatterChunks.filter((c) => c.instMesh.visible).length,
                   }),
-                  update: (_t: number, _dt: number, camPos?: { x: number; y: number; z: number } | null, _p?: { x: number; y: number; z: number } | null, cam?: THREE.Camera | null) => {
+                  update: (t: number, _dt: number, camPos?: { x: number; y: number; z: number } | null, playerPos?: { x: number; y: number; z: number } | ReadonlyArray<{ x: number; y: number; z: number; radius?: number }> | null, cam?: THREE.Camera | null) => {
+                    if (glbUniforms) {
+                      glbUniforms.uTime.value = t;
+                      const primaryP = Array.isArray(playerPos) ? playerPos[0] : playerPos;
+                      if (primaryP) glbUniforms.uPlayerPos.value.set(primaryP.x, primaryP.y, primaryP.z);
+                    }
                     if (cam) {
                       cam.updateMatrixWorld();
                       cProj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
@@ -2415,7 +2461,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
         sbRigidMat.elements
       );
       for (let wi = 0; wi < 14; wi++) {
-        stepSoftBodySimulation(sb, 0.016, () => -999);
+        stepSoftBodySimulation(sb, 0.016, (wx, wz) => groundHeightAt(scene, wx, wz));
       }
 
       const deformer = bindObjectToSoftBodyDeformer(ownerNode, sb, obj.softBody, bounds, {

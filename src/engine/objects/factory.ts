@@ -487,6 +487,8 @@ export function createGameObject(
           deadzoneW: 1.5,
           deadzoneH: 1.5,
           collideWithWalls: true,
+          interiorFadeEnabled: true,
+          interiorFadeOpacity: 0.25,
           useBounds: false,
           boundsMinX: -60,
           boundsMaxX: 60,

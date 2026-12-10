@@ -101,16 +101,16 @@ const HELP_TABS: HelpTabDef[] = [
     id: 'pro3d',
     step: '90%',
     label: 'Motor 3D, Terreno, Física y Mundo Abierto',
-    keywords: '3d rotar alambre vista arriba lateral terreno agua csg soft body tela soga cadena estudio anclas huellas brujula animal vehiculo polvo vehiculos navmesh ia vfx particulas lod mundo abierto chunks culling 60 fps',
-    summary: 'Cámara fluida, Huellas 2.0 con brújula, Estudio Soft-Body real y Mundo Abierto a 60 FPS.',
+    keywords: '3d rotar alambre vista arriba lateral terreno agua csg soft body tela soga cadena estudio anclas huellas brujula animal vehiculo polvo vehiculos navmesh ia vfx particulas lod mundo abierto chunks culling 60 fps camara interiores techo pared raycast opacidad esfera dinamica empujar rodar rebote',
+    summary: 'Cámara en interiores con fade Raycast, físicas dinámicas rodantes, Soft-Body real y Mundo Abierto a 60 FPS.',
     icon: Box,
   },
   {
     id: 'export',
     step: '100%',
-    label: 'Exportar HTML5, JS y Atajos',
-    keywords: 'exportar html5 zip poki crazygames playgama instalar local pwa scripts javascript gamepad tactil atajos',
-    summary: 'Empaqueta tu juego offline, instala Nexus en local o amplía con Scripts JS.',
+    label: 'Exportar HTML5, Playboost, JS y Atajos',
+    keywords: 'exportar html5 zip playboost sdk nexusportal poki crazygames playgama instalar local pwa scripts javascript gamepad tactil atajos',
+    summary: 'Publica directo a Playboost, empaqueta tu juego HTML5 offline o amplía con Scripts JS.',
     icon: Download,
   },
 ];
@@ -551,17 +551,17 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
                   </div>
 
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-sky-300">Optimización Mundo Abierto (60 FPS)</h4>
+                    <h4 className="font-semibold text-sky-300">Cámara en Interiores y Mundo Abierto (60 FPS)</h4>
                     <ul className="mt-2 list-disc space-y-1.5 pl-4">
-                      <li><strong>Chunks espaciales 18×18m:</strong> la hierba, flores, arbustos y árboles dispersados se dividen por sectores; todo lo que queda detrás de la cámara o lejos desaparece al instante sin coste de GPU.</li>
-                      <li><strong>Perfil Mundo Abierto (60 FPS):</strong> aplica en un clic <em>Frustum Culling</em>, <em>LOD</em> y <em>Dist. desaparición (m)</em> a cualquier edificio, árbol o enemigo del nivel.</li>
+                      <li><strong>Fade Raycast en interiores:</strong> en el objeto <em>Cámara 3D</em> activa <em>Desvanecer techos/paredes en interiores</em> y elige la escala de opacidad (desde <strong>Ninguna 0%</strong> hasta <strong>100%</strong>) para volver semitransparentes los muros o techos entre cámara y personaje sin ocultar casas ni edificios cercanos.</li>
+                      <li><strong>Chunks 18×18m y Perfil 60 FPS:</strong> la vegetación y los modelos usan volumen exacto relativo al objeto para no desaparecer al acercar la cámara ni recortar interiores.</li>
                     </ul>
                   </div>
 
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-amber-300">Visor 3D, NavMesh IA y Estudio VFX</h4>
+                    <h4 className="font-semibold text-amber-300">Física Dinámica 3D, NavMesh IA y VFX</h4>
                     <ul className="mt-2 list-disc space-y-1.5 pl-4">
-                      <li><strong>Cámara fluida y vistas rápidas:</strong> cambia entre <em>Perspectiva</em>, <em>Desde Arriba</em>, <em>Lateral</em> y modo <em>Alambre</em> para revisar polígonos.</li>
+                      <li><strong>Empuje, rebote y rodado real:</strong> añade física <strong>Dinámica</strong> a esferas o cajas para que el jugador, enemigos y vehículos las empujen, reboten contra muros según su restitución y giren al rodar por el terreno.</li>
                       <li><strong>NavMesh IA y VFX:</strong> hornea rutas automáticas A* evitando obstáculos y combina partículas con paridad 1:1 al exportar a HTML5.</li>
                     </ul>
                   </div>
@@ -584,11 +584,11 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
 
                 <div className="grid gap-3 md:grid-cols-2">
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-blue-300">Exportar y Controles Táctiles / Mando</h4>
+                    <h4 className="font-semibold text-blue-300">Playboost SDK, Portales y Controles</h4>
                     <ul className="mt-2 list-disc space-y-1.5 pl-4">
-                      <li><strong>HTML5 Estándar, Poki, CrazyGames y Playgama:</strong> genera un <code>.zip</code> autónomo con todas tus mecánicas, UIs, modelos GLB y audios incluidos.</li>
-                      <li><strong>Joystick Táctil 360° + Gamepad:</strong> activa controles táctiles para móviles y compatibilidad automática con mandos Bluetooth/USB.</li>
-                      <li><strong>Instalar en local:</strong> desde el Gestor de Proyectos pulsa <strong>Instalar en local</strong> para instalar Nexus como app de escritorio offline o ver el comando local.</li>
+                      <li><strong>Publicación directa en Playboost (<code>window.NexusPortal</code>):</strong> selecciona <strong>Playboost</strong> en Exportar, indica tu <em>Slug / Game ID</em> (y endpoint opcional) y pulsa <strong>Publicar en Playboost</strong> para enviar o descargar el paquete listo con eventos en tiempo real.</li>
+                      <li><strong>HTML5 Estándar, Poki, CrazyGames y Playgama:</strong> genera un <code>.zip</code> autónomo con todas tus mecánicas, UIs, modelos GLB, Joystick 360° y soporte Gamepad.</li>
+                      <li><strong>Instalar en local:</strong> desde el Gestor de Proyectos pulsa <strong>Instalar en local</strong> para usar Nexus offline como aplicación de escritorio.</li>
                     </ul>
                   </div>
 
