@@ -72,6 +72,7 @@ import {
   applyDynamicBodyRollingAndDamping3D,
   isControlledActorBody,
   resolveDynamicBodyPair3D,
+  sortDynamicBodiesBottomUp3D,
 } from './dynamicBodySolver';
 import { ParticlePool } from '../vfx/particlePool';
 import {
@@ -465,6 +466,7 @@ export function createSimulation3DState(
     }
   }
   const inWaterObjects = new Set<string>();
+  const inWaterDepths = new Map<string, number>();
   let lastSplashPos = { x: 9999, y: -999, z: 9999, time: -10 };
   const waterTrackers = new Map<string, WaterEntityTracker>();
   const waterInteractionQueue: WaterInteractionEvent[] = [];
@@ -544,6 +546,45 @@ export function createSimulation3DState(
   let lastStreamCamX = Number.NaN;
   let lastStreamCamZ = Number.NaN;
   const descendantSeenSet = new Set<string>();
+  const stepObjIdSet = new Set<string>();
+  const stepDynamicBodies: Sim3DObjectState[] = [];
+  const stepDynamicIdSet = new Set<string>();
+  const stepStaticSolids: Sim3DObjectState[] = [];
+  const stepCurrentCollisions = new Set<string>();
+  const stepNextAreasPool = new Set<string>();
+  const stepScriptOverlapPool: Sim3DObjectState[] = [];
+  const stepOccludersPool: CameraWallOccluder3D[] = [];
+  const stepAiObstacleBoxes: Array<{
+    id: string;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    minZ: number;
+    maxZ: number;
+  }> = [];
+  const stepTreeTrunkPool: Array<{
+    ownerId: string;
+    cx: number;
+    cy: number;
+    cz: number;
+    radius: number;
+    halfHeight: number;
+  }> = [];
+  const treeTrunkCache = new Map<
+    string,
+    {
+      sig: string;
+      trunks: Array<{
+        ownerId: string;
+        cx: number;
+        cy: number;
+        cz: number;
+        radius: number;
+        halfHeight: number;
+      }>;
+    }
+  >();
   const chunkManifest: ChunkManifest | null = scene.worldStreaming?.enabled
     ? buildChunkManifest(scene, scene.worldStreaming)
     : null;
@@ -2295,10 +2336,14 @@ export function createSimulation3DState(
     }
 
     const prevProgressForEvents = obj.animProgress ?? 0;
+    const isWaterActive = inWaterObjects.has(motionRef.id) || inWaterObjects.has(obj.id);
+    const activeWaterDepth = inWaterDepths.get(motionRef.id) ?? inWaterDepths.get(obj.id) ?? 0;
     const res = stepAnimationFSM(fsm, obj.currentAnimState, {
       speed: Math.hypot(motionRef.vx, motionRef.vz),
       vy: motionRef.vy,
       isGrounded: motionRef.isGrounded,
+      isInWater: isWaterActive,
+      waterDepth: activeWaterDepth,
       animFinished: Boolean(obj.animFinished),
       animProgress: prevProgressForEvents,
       heldKeys: activeHeldKeys,
@@ -2553,7 +2598,9 @@ export function createSimulation3DState(
         }
       }
     }
-    for (const obj of [...objects]) {
+    const snapLenStart = objects.length;
+    for (let oiStart = 0; oiStart < snapLenStart; oiStart++) {
+      const obj = objects[oiStart];
       if (!isVis3D(obj)) continue;
       for (const b of obj.source.scriptBindings ?? []) {
         if (!b.enabled) continue;
@@ -2625,33 +2672,51 @@ export function createSimulation3DState(
         );
       }
     }
-    const aiObstacleBoxes = objects
-      .filter(
-        (o) =>
-          isVis3D(o) &&
-          o.type === 'mesh_3d' &&
-          o.source.mesh3d?.shape !== 'grass_field' &&
-          o.source.mesh3d?.shape !== 'terrain' &&
-          o.source.mesh3d?.shape !== 'water' &&
-          o.source.mesh3d?.shape !== 'plane' &&
-          (o.source.physics3d?.enabled ?? true) &&
-          (o.source.physics3d?.bodyType ?? 'static') === 'static' &&
-          !o.source.physics3d?.isTrigger
-      )
-      .map((s) => {
-        const sw = getWorldT3(s);
-        const he = getHalfExtents3D(s);
-        const off = getColliderWorldOffset(sw, s.source.physics3d?.offset);
-        return {
-          id: s.id,
+    stepAiObstacleBoxes.length = 0;
+    const anyAiActorInScene = objects.some(
+      (o) =>
+        isVis3D(o) &&
+        (Boolean(o.source.aiAgent?.enabled && o.source.aiAgent.mode !== 'idle') ||
+          (o.source.components ?? []).some(
+            (c) =>
+              c.enabled &&
+              (c.type === 'chase_player' ||
+                c.type === 'ai.enemy_chaser' ||
+                c.type === 'patrol' ||
+                c.type === 'ai.stealth_sensor')
+          ))
+    );
+    if (anyAiActorInScene) {
+      for (let oi = 0; oi < objects.length; oi++) {
+        const o = objects[oi];
+        if (
+          !isVis3D(o) ||
+          o.type !== 'mesh_3d' ||
+          o.source.mesh3d?.shape === 'grass_field' ||
+          o.source.mesh3d?.shape === 'terrain' ||
+          o.source.mesh3d?.shape === 'water' ||
+          o.source.mesh3d?.shape === 'plane' ||
+          !(o.source.physics3d?.enabled ?? true) ||
+          (o.source.physics3d?.bodyType ?? 'static') !== 'static' ||
+          o.source.physics3d?.isTrigger
+        ) {
+          continue;
+        }
+        const sw = getWorldT3(o);
+        const he = getHalfExtents3D(o);
+        const off = getColliderWorldOffset(sw, o.source.physics3d?.offset);
+        stepAiObstacleBoxes.push({
+          id: o.id,
           minX: sw.x + off.x - he.x,
           maxX: sw.x + off.x + he.x,
           minY: sw.y + off.y - he.y,
           maxY: sw.y + off.y + he.y,
           minZ: sw.z + off.z - he.z,
           maxZ: sw.z + off.z + he.z,
-        };
-      });
+        });
+      }
+    }
+    const aiObstacleBoxes = stepAiObstacleBoxes;
 
     const hasAiLineOfSight = (
       ax: number,
@@ -3040,6 +3105,12 @@ export function createSimulation3DState(
             obj.vz *= Math.max(0, 1 - 12 * dt);
           }
 
+          const inWaterNow = inWaterObjects.has(obj.id);
+          if (inWaterNow && len > 0.02) {
+            obj.vx *= 0.78;
+            obj.vz *= 0.78;
+          }
+
           if (obj.isGrounded) {
             obj.coyoteTimer = 0.12;
             obj.jumpsUsed = 0;
@@ -3049,20 +3120,22 @@ export function createSimulation3DState(
           if (activeJustPressedKeys.has('Space')) obj.jumpBufferTimer = 0.14;
           else obj.jumpBufferTimer = Math.max(0, obj.jumpBufferTimer - dt);
 
-          const canCoyoteJump = obj.jumpBufferTimer > 0 && obj.coyoteTimer > 0;
+          const canCoyoteJump = obj.jumpBufferTimer > 0 && (obj.coyoteTimer > 0 || inWaterNow);
           const canAirJump =
             obj.jumpBufferTimer > 0 &&
             maxJumps > 1 &&
             (obj.jumpsUsed ?? 0) < maxJumps;
 
           if (canCoyoteJump || canAirJump) {
-            obj.vy = jumpForce;
+            obj.vy = inWaterNow ? Math.max(obj.vy, jumpForce * 0.74) : jumpForce;
             obj.isGrounded = false;
             obj.coyoteTimer = 0;
             obj.jumpBufferTimer = 0;
             obj.jumpsUsed = (obj.jumpsUsed ?? 0) + 1;
             const jmpSnd = String(comp.config.jumpSoundAssetId ?? '');
             audioHooks?.playSfx?.(jmpSnd || 'jump', 0.8);
+          } else if (inWaterNow && activeHeldKeys.has('Space')) {
+            obj.vy = Math.min(4.2, obj.vy + 14 * dt);
           }
         } else if (comp.type === 'chase_player' || comp.type === 'ai.enemy_chaser') {
           if (actPolicy && actPolicy.aiStride > 1 && streamingFrame % actPolicy.aiStride !== 0) {
@@ -3859,7 +3932,9 @@ export function createSimulation3DState(
     }
 
     // 3. Física 3D (gravedad + integración + terreno procedural + agua + colisión AABB/Rampa/Trimesh)
-    const objIdSet = new Set(objects.map((o) => o.id));
+    stepObjIdSet.clear();
+    for (let oi = 0; oi < objects.length; oi++) stepObjIdSet.add(objects[oi].id);
+    const objIdSet = stepObjIdSet;
     const hasParentInScene = (o: Sim3DObjectState) =>
       Boolean(o.source.parentId && o.source.parentId !== o.id && objIdSet.has(o.source.parentId));
     const hasDynamicBehavior = (o: Sim3DObjectState) =>
@@ -3875,30 +3950,39 @@ export function createSimulation3DState(
             c.type === 'ai.enemy_chaser')
       ) || Boolean(o.source.aiAgent?.enabled && o.source.aiAgent.mode !== 'idle');
 
-    const dynamicBodies = objects.filter((o) => {
-      if (mountedActorId === o.id && activeMountedVehicleId) return false;
-      if (!isVis3D(o) || hasParentInScene(o)) return false;
+    stepDynamicBodies.length = 0;
+    stepDynamicIdSet.clear();
+    for (let oi = 0; oi < objects.length; oi++) {
+      const o = objects[oi];
+      if (mountedActorId === o.id && activeMountedVehicleId) continue;
+      if (!isVis3D(o) || hasParentInScene(o)) continue;
       if (o.id !== primaryPlayer?.id && o.id !== activeMountedVehicleId) {
         const physPolicy = getObjectPolicy(o.id);
         if (physPolicy && (physPolicy.physics === 'none' || physPolicy.physics === 'sleeping')) {
-          return false;
+          continue;
         }
       }
-      if (o.type !== 'mesh_3d' && o.type !== 'container') return false;
+      if (o.type !== 'mesh_3d' && o.type !== 'container') continue;
       if (
         o.type === 'mesh_3d' &&
         (o.source.mesh3d?.shape === 'terrain' ||
           o.source.mesh3d?.shape === 'water' ||
           o.source.mesh3d?.shape === 'grass_field')
       ) {
-        return false;
+        continue;
       }
-      if (o.source.vehicle?.enabled) return true;
-      if (o.source.physics3d?.enabled && o.source.physics3d.bodyType === 'dynamic') return true;
-      if (o.source.physics3d?.bodyType === 'kinematic') return false;
-      return hasDynamicBehavior(o);
-    });
-    const dynamicIdSet = new Set(dynamicBodies.map((b) => b.id));
+      let isDyn = false;
+      if (o.source.vehicle?.enabled) isDyn = true;
+      else if (o.source.physics3d?.enabled && o.source.physics3d.bodyType === 'dynamic') isDyn = true;
+      else if (o.source.physics3d?.bodyType === 'kinematic') isDyn = false;
+      else isDyn = hasDynamicBehavior(o);
+      if (isDyn) {
+        stepDynamicBodies.push(o);
+        stepDynamicIdSet.add(o.id);
+      }
+    }
+    const dynamicBodies = stepDynamicBodies;
+    const dynamicIdSet = stepDynamicIdSet;
     const isDescendantOfDynamic = (o: Sim3DObjectState): boolean => {
       let pid: string | null | undefined = o.source.parentId;
       if (!pid) return false;
@@ -3914,8 +3998,10 @@ export function createSimulation3DState(
       return false;
     };
 
-    const staticSolids = objects.filter(
-      (o) =>
+    stepStaticSolids.length = 0;
+    for (let oi = 0; oi < objects.length; oi++) {
+      const o = objects[oi];
+      if (
         isVis3D(o) &&
         !dynamicIdSet.has(o.id) &&
         !isDescendantOfDynamic(o) &&
@@ -3923,17 +4009,15 @@ export function createSimulation3DState(
         o.source.mesh3d?.shape !== 'grass_field' &&
         (o.source.physics3d?.enabled ?? true) &&
         (o.source.physics3d?.bodyType ?? 'static') !== 'dynamic'
-    );
+      ) {
+        stepStaticSolids.push(o);
+      }
+    }
+    const staticSolids = stepStaticSolids;
 
-    const treeTrunkColliders: Array<{
-      ownerId: string;
-      cx: number;
-      cy: number;
-      cz: number;
-      radius: number;
-      halfHeight: number;
-    }> = [];
-    for (const fObj of objects) {
+    stepTreeTrunkPool.length = 0;
+    for (let oi = 0; oi < objects.length; oi++) {
+      const fObj = objects[oi];
       if (
         !isVis3D(fObj) ||
         fObj.type !== 'mesh_3d' ||
@@ -3942,21 +4026,34 @@ export function createSimulation3DState(
       ) {
         continue;
       }
-      const trunks = extractTreeTrunkColliders(fObj.source.mesh3d.foliageConfig, getWorldT3(fObj));
-      for (const t of trunks) {
-        treeTrunkColliders.push({
-          ownerId: fObj.id,
-          cx: t.cx,
-          cy: t.cy,
-          cz: t.cz,
-          radius: t.radius,
-          halfHeight: t.halfHeight,
-        });
+      const fCfg = fObj.source.mesh3d.foliageConfig;
+      const wF = getWorldT3(fObj);
+      const tSig = `${wF.x.toFixed(2)},${wF.y.toFixed(2)},${wF.z.toFixed(2)},${wF.ry.toFixed(1)},${wF.sx.toFixed(2)},${wF.sy.toFixed(2)},${wF.sz.toFixed(2)}|${fCfg.kind}|${fCfg.instances?.length ?? 0}`;
+      let cachedTr = treeTrunkCache.get(fObj.id);
+      if (!cachedTr || cachedTr.sig !== tSig) {
+        const extracted = extractTreeTrunkColliders(fCfg, wF);
+        cachedTr = {
+          sig: tSig,
+          trunks: extracted.map((t) => ({
+            ownerId: fObj.id,
+            cx: t.cx,
+            cy: t.cy,
+            cz: t.cz,
+            radius: t.radius,
+            halfHeight: t.halfHeight,
+          })),
+        };
+        treeTrunkCache.set(fObj.id, cachedTr);
+      }
+      for (let ti = 0; ti < cachedTr.trunks.length; ti++) {
+        stepTreeTrunkPool.push(cachedTr.trunks[ti]);
       }
     }
+    const treeTrunkColliders = stepTreeTrunkPool;
 
     const GRAVITY_Y = -20;
-    const currentCollisions = new Set<string>();
+    stepCurrentCollisions.clear();
+    const currentCollisions = stepCurrentCollisions;
 
     for (const body of dynamicBodies) {
       // Resolver vehículos multi-modo (Auto, Moto, Bote, Avión, Nave Espacial 6DOF) con LOD
@@ -4298,6 +4395,9 @@ export function createSimulation3DState(
       const subSteps = Math.min(4, Math.max(1, Math.ceil(stepHoriz / (minHeHoriz * 0.55))));
       const subDt = dt / subSteps;
 
+      let bodyInWaterThisStep = false;
+      let maxWaterDepthThisStep = 0;
+
       for (let sub = 0; sub < subSteps; sub++) {
         body.t3.x += body.vx * subDt;
         body.t3.y += body.vy * subDt;
@@ -4326,44 +4426,80 @@ export function createSimulation3DState(
             continue;
           }
 
-          // Agua / Río interactivo (flotación + corriente + salpicadura)
+          // Agua / Océano / Río / Cascada interactiva (flotación realista + corriente + salpicadura)
           if (solM3?.shape === 'water' && solM3.waterConfig) {
             if (sub > 0) continue;
             const wc = solM3.waterConfig;
-            const hw = Math.max(2, wc.width * 0.5);
-            const hd = Math.max(2, wc.depth * 0.5);
-            const inWater =
-              Math.abs(bCx - solW.x) <= hw &&
-              Math.abs(bCz - solW.z) <= hd &&
-              bCy - heA.y <= solW.y + 0.35;
-            if (inWater) {
-              body.vx += (wc.flowX ?? 0) * 1.8 * dt;
-              body.vz += (wc.flowZ ?? 0) * 1.8 * dt;
-              body.vy += 12 * dt; // flotación suave
-              body.vy *= Math.max(0, 1 - 2.5 * dt);
-              if (!inWaterObjects.has(body.id)) {
-                inWaterObjects.add(body.id);
-                lastSplashPos = { x: bCx, y: solW.y, z: bCz, time: elapsedTime };
-                particlePool.burst(sol.id, bCx, solW.y + 0.25, bCz, 18, {
-                  enabled: true,
-                  preset: 'sparks',
-                  rate: 20,
-                  maxParticles: 80,
-                  speedMin: 30,
-                  speedMax: 90,
-                  angleDeg: -90,
-                  spreadDeg: 180,
-                  gravity: 220,
-                  sizeStart: 0.35,
-                  sizeEnd: 0.05,
-                  lifetime: 0.55,
-                  colorStart: '#e0f2fe',
-                  colorEnd: '#38bdf8',
-                  blendAlpha: 0.9,
-                }, true);
+            if (wc.preset === 'waterfall') {
+              const hwWf = Math.max(1.5, (wc.width || 8) * 0.5 * Math.abs(solW.sx || 1));
+              const hhWf = Math.max(2, (wc.depth || 12) * 0.5 * Math.abs(solW.sy || 1));
+              if (
+                Math.abs(bCx - solW.x) <= hwWf &&
+                Math.abs(bCy - solW.y) <= hhWf &&
+                Math.abs(bCz - solW.z) <= 2.2
+              ) {
+                bodyInWaterThisStep = true;
+                maxWaterDepthThisStep = Math.max(maxWaterDepthThisStep, 0.8);
+                body.vy -= 4.5 * dt;
+                body.vz += 1.4 * dt;
               }
-            } else {
-              inWaterObjects.delete(body.id);
+              continue;
+            }
+            const scaledW = Math.max(2, (wc.width || 24) * Math.max(0.2, Math.abs(solW.sx || 1)));
+            const scaledD = Math.max(2, (wc.depth || 24) * Math.max(0.2, Math.abs(solW.sz || 1)));
+            const waveY = sampleWaterWaveHeightAt(
+              {
+                id: sol.id,
+                x: solW.x,
+                y: solW.y,
+                z: solW.z,
+                config: { ...wc, width: scaledW, depth: scaledD },
+              },
+              bCx,
+              bCz,
+              elapsedTime
+            );
+            if (waveY !== null) {
+              const bottomY = bCy - heA.y;
+              const depthSub = waveY - bottomY;
+              if (depthSub >= -0.18) {
+                bodyInWaterThisStep = true;
+                maxWaterDepthThisStep = Math.max(maxWaterDepthThisStep, Math.max(0, depthSub));
+                const drag = Math.max(0.5, wc.buoyancyDrag ?? 1.25);
+                const bodyHeight = Math.max(0.4, heA.y * 2);
+                const subRatio = Math.max(0, Math.min(1.5, depthSub / bodyHeight));
+                // Equilibrio de flotación alrededor del torso/pecho del personaje u objeto
+                const targetFloatRatio = wc.preset === 'swamp' ? 0.45 : 0.62;
+                const springBuoy = (subRatio - targetFloatRatio) * 28.0 + 9.81 * gScale * 1.05;
+                body.vx += (wc.flowX ?? 0) * 1.65 * dt;
+                body.vz += (wc.flowZ ?? 0) * 1.65 * dt;
+                body.vx *= Math.max(0, 1 - drag * 0.85 * dt);
+                body.vz *= Math.max(0, 1 - drag * 0.85 * dt);
+                body.vy += springBuoy * dt;
+                body.vy *= Math.max(0, 1 - drag * 2.1 * dt);
+                if (!inWaterObjects.has(body.id)) {
+                  inWaterObjects.add(body.id);
+                  lastSplashPos = { x: bCx, y: waveY, z: bCz, time: elapsedTime };
+                  particlePool.burst(sol.id, bCx, waveY + 0.25, bCz, 18, {
+                    enabled: true,
+                    preset: 'sparks',
+                    rate: 20,
+                    maxParticles: 80,
+                    speedMin: 30,
+                    speedMax: 90,
+                    angleDeg: -90,
+                    spreadDeg: 180,
+                    gravity: 220,
+                    sizeStart: 0.35,
+                    sizeEnd: 0.05,
+                    lifetime: 0.55,
+                    colorStart: '#e0f2fe',
+                    colorEnd: wc.shallowColor || '#38bdf8',
+                    blendAlpha: 0.9,
+                    textureAssetId: wc.splashTextureAssetId ?? undefined,
+                  }, true);
+                }
+              }
             }
             continue;
           }
@@ -4518,6 +4654,14 @@ export function createSimulation3DState(
         }
       }
 
+      if (bodyInWaterThisStep) {
+        inWaterObjects.add(body.id);
+        inWaterDepths.set(body.id, maxWaterDepthThisStep);
+      } else {
+        inWaterObjects.delete(body.id);
+        inWaterDepths.delete(body.id);
+      }
+
       applyDynamicBodyRollingAndDamping3D(body, dt, primaryPlayer?.id, activeMountedVehicleId);
 
       // Suelo de seguridad mínimo para evitar caída infinita si el usuario borra el suelo
@@ -4527,8 +4671,9 @@ export function createSimulation3DState(
       }
     }
 
-    // Colisión e impulso físico real entre cuerpos dinámicos (jugador <-> esfera/caja, esfera <-> esfera, etc.)
-    for (let iter = 0; iter < 2; iter++) {
+    // Colisión e impulso físico real entre cuerpos dinámicos ordenados de abajo hacia arriba para pilas estables
+    sortDynamicBodiesBottomUp3D(dynamicBodies);
+    for (let iter = 0; iter < 5; iter++) {
       for (let i = 0; i < dynamicBodies.length; i++) {
         const bodyA = dynamicBodies[i];
         for (let j = i + 1; j < dynamicBodies.length; j++) {
@@ -4548,61 +4693,64 @@ export function createSimulation3DState(
       }
     }
 
-    // Asegurar que cuerpos empujados en pares dinámicos no queden hundidos en el terreno
+    // Asegurar que cuerpos apilados o empujados en pares dinámicos nunca queden hundidos en terreno o suelo
     for (const body of dynamicBodies) {
       if (isControlledActorBody(body, primaryPlayer?.id, activeMountedVehicleId)) continue;
       const heClamp = getHalfExtents3D(body);
       const offClamp = getColliderWorldOffset(body.t3, body.source.physics3d?.offset);
       const gH = groundHeightAt(scene, body.t3.x + offClamp.x, body.t3.z + offClamp.z);
-      if (Number.isFinite(gH) && body.t3.y + offClamp.y - heClamp.y < gH - 0.02) {
-        for (const sol of staticSolids) {
-          if (sol.source.mesh3d?.shape === 'terrain' && sol.source.mesh3d.terrainData) {
-            const sy = sampleTerrainHeightAt({ ...sol.source, transform3d: getWorldT3(sol) }, body.t3.x + offClamp.x, body.t3.z + offClamp.z);
-            if (sy !== null && body.t3.y + offClamp.y - heClamp.y < sy) {
-              body.t3.y = sy + heClamp.y - offClamp.y;
-              if (body.vy < 0) body.vy = 0;
-              body.isGrounded = true;
-            }
-          }
-        }
+      if (Number.isFinite(gH) && body.t3.y + offClamp.y - heClamp.y < gH - 0.005) {
+        body.t3.y = gH + heClamp.y - offClamp.y;
+        if (body.vy < 0) body.vy = 0;
+        body.isGrounded = true;
       }
     }
 
     // Detección adicional de solapamiento para pares con scripts onCollisionEnter (kinematic/trigger)
+    stepScriptOverlapPool.length = 0;
     for (let i = 0; i < objects.length; i++) {
       const a = objects[i];
       if (!isVis3D(a)) continue;
-      const aHas = (a.source.scriptBindings ?? []).some(
-        (b) => b.enabled && typeof compiledScripts.get(b.scriptId)?.hooks.onCollisionEnter === 'function'
-      );
-      for (let j = i + 1; j < objects.length; j++) {
-        const b = objects[j];
-        if (!isVis3D(b)) continue;
-        const bHas = (b.source.scriptBindings ?? []).some(
-          (bind) => bind.enabled && typeof compiledScripts.get(bind.scriptId)?.hooks.onCollisionEnter === 'function'
-        );
-        if (!aHas && !bHas) continue;
-        const pair = [a.id, b.id].sort().join('|');
-        if (currentCollisions.has(pair)) continue;
+      const binds = a.source.scriptBindings;
+      if (!binds || binds.length === 0) continue;
+      for (let bi = 0; bi < binds.length; bi++) {
+        const b = binds[bi];
+        if (b.enabled && typeof compiledScripts.get(b.scriptId)?.hooks.onCollisionEnter === 'function') {
+          stepScriptOverlapPool.push(a);
+          break;
+        }
+      }
+    }
+    if (stepScriptOverlapPool.length > 0) {
+      for (let si = 0; si < stepScriptOverlapPool.length; si++) {
+        const a = stepScriptOverlapPool[si];
         const wA = getWorldT3(a);
-        const wB = getWorldT3(b);
         const heA = getHalfExtents3D(a);
-        const heB = getHalfExtents3D(b);
-        if (
-          Math.abs(wA.x - wB.x) < heA.x + heB.x &&
-          Math.abs(wA.y - wB.y) < heA.y + heB.y &&
-          Math.abs(wA.z - wB.z) < heA.z + heB.z
-        ) {
-          currentCollisions.add(pair);
+        for (let j = 0; j < objects.length; j++) {
+          const b = objects[j];
+          if (b === a || !isVis3D(b)) continue;
+          const pair = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
+          if (currentCollisions.has(pair)) continue;
+          const wB = getWorldT3(b);
+          const heB = getHalfExtents3D(b);
+          if (
+            Math.abs(wA.x - wB.x) < heA.x + heB.x &&
+            Math.abs(wA.y - wB.y) < heA.y + heB.y &&
+            Math.abs(wA.z - wB.z) < heA.z + heB.z
+          ) {
+            currentCollisions.add(pair);
+          }
         }
       }
     }
 
     // 4. Emitir colisiones enter / stay / exit & triggers & scripts onCollisionEnter (simétrico para ambos objetos)
     for (const pair of currentCollisions) {
-      const [idA, idB] = pair.split('|');
-      const objA = objects.find((o) => o.id === idA);
-      const objB = objects.find((o) => o.id === idB);
+      const sep = pair.indexOf('|');
+      const idA = pair.slice(0, sep);
+      const idB = pair.slice(sep + 1);
+      const objA = objById.get(idA);
+      const objB = objById.get(idB);
       if (objA && objB) {
         const isTrigPair = Boolean(objA.source.physics3d?.isTrigger || objB.source.physics3d?.isTrigger);
         if (isTrigPair) {
@@ -4651,9 +4799,11 @@ export function createSimulation3DState(
     }
     for (const oldPair of prevCollisions) {
       if (!currentCollisions.has(oldPair)) {
-        const [idA, idB] = oldPair.split('|');
-        const objA = objects.find((o) => o.id === idA);
-        const objB = objects.find((o) => o.id === idB);
+        const sep = oldPair.indexOf('|');
+        const idA = oldPair.slice(0, sep);
+        const idB = oldPair.slice(sep + 1);
+        const objA = objById.get(idA);
+        const objB = objById.get(idB);
         if (objA && objB) {
           runMechanicsForEvent('collision.exit', objA, objB);
           runMechanicsForEvent('collision.exit', objB, objA);
@@ -4679,7 +4829,9 @@ export function createSimulation3DState(
         }
       }
     }
-    for (const obj of [...objects]) {
+    const snapLenUpd = objects.length;
+    for (let oiUpd = 0; oiUpd < snapLenUpd; oiUpd++) {
+      const obj = objects[oiUpd];
       if (!isVis3D(obj)) continue;
       const scPolicy = obj.id === primaryPlayer?.id ? null : getObjectPolicy(obj.id);
       const skipScriptsByActivity =
@@ -4857,48 +5009,91 @@ export function createSimulation3DState(
       }
       if (isVis3D(obj) && obj.source.mesh3d?.shape === 'water' && obj.source.mesh3d.waterConfig) {
         const wc = obj.source.mesh3d.waterConfig;
-        const candidates = objects
-          .filter((ent) => isVis3D(ent) && ent.id !== obj.id && (ent.type === 'mesh_3d' || Boolean(ent.source.vehicle?.enabled)))
-          .map((ent) => {
-            const he = getHalfExtents3D(ent);
-            return {
-              id: ent.id,
-              x: ent.t3.x,
-              y: ent.t3.y,
-              z: ent.t3.z,
-              halfY: he.y,
-              speed: Math.hypot(ent.vx, ent.vz),
-            };
-          });
-        const wEvents = evaluateWaterEntityInteractions(
-          { id: obj.id, x: obj.t3.x, y: obj.t3.y, z: obj.t3.z, config: wc },
-          candidates,
-          waterTrackers,
-          elapsedTime,
-          dt
-        );
-        for (const ev of wEvents) {
-          waterInteractionQueue.push(ev);
-          if (ev.kind === 'splash') {
-            lastSplashPos = { x: ev.x, y: ev.y, z: ev.z, time: elapsedTime };
-            particlePool.burst(obj.id, ev.x, ev.y + 0.25, ev.z, 16, {
-              enabled: true,
-              preset: 'sparks',
-              rate: 20,
-              maxParticles: 80,
-              speedMin: 28,
-              speedMax: 85,
-              angleDeg: -90,
-              spreadDeg: 180,
-              gravity: 210,
-              sizeStart: 0.34,
-              sizeEnd: 0.05,
-              lifetime: 0.55,
-              colorStart: '#e0f2fe',
-              colorEnd: '#38bdf8',
-              blendAlpha: 0.9,
-              textureAssetId: wc.splashTextureAssetId ?? undefined,
-            }, true);
+        if (wc.preset === 'waterfall') {
+          const mist = wc.waterfallMistIntensity ?? 1.25;
+          if (mist > 0.05 && Math.random() < Math.min(0.65, dt * 16 * mist)) {
+            const wpWf = getWorldT3(obj);
+            const hwWf = Math.max(1, (wc.width || 8) * 0.5 * Math.abs(wpWf.sx || 1));
+            const hhWf = Math.max(1, (wc.depth || 12) * 0.5 * Math.abs(wpWf.sy || 1));
+            const spreadX = (Math.random() - 0.5) * hwWf * 1.6;
+            const curveOff = (wc.waterfallCurve ?? 0.45) * 1.2;
+            particlePool.burst(
+              obj.id,
+              wpWf.x + spreadX,
+              wpWf.y - hhWf + 0.3,
+              wpWf.z + curveOff,
+              2,
+              {
+                enabled: true,
+                preset: 'smoke',
+                rate: 12,
+                maxParticles: 64,
+                speedMin: 12,
+                speedMax: 36,
+                angleDeg: -90,
+                spreadDeg: 140,
+                gravity: -25,
+                sizeStart: 0.45,
+                sizeEnd: 1.1,
+                lifetime: 0.85,
+                colorStart: '#f0f9ff',
+                colorEnd: '#bae6fd',
+                blendAlpha: 0.42,
+                textureAssetId: wc.splashTextureAssetId ?? undefined,
+              },
+              true
+            );
+          }
+        } else {
+          const candidates = objects
+            .filter((ent) => isVis3D(ent) && ent.id !== obj.id && (ent.type === 'mesh_3d' || Boolean(ent.source.vehicle?.enabled)))
+            .map((ent) => {
+              const he = getHalfExtents3D(ent);
+              return {
+                id: ent.id,
+                x: ent.t3.x,
+                y: ent.t3.y,
+                z: ent.t3.z,
+                halfY: he.y,
+                speed: Math.hypot(ent.vx, ent.vz),
+              };
+            });
+          const wpWater = getWorldT3(obj);
+          const scaledWc = {
+            ...wc,
+            width: Math.max(2, (wc.width || 24) * Math.max(0.2, Math.abs(wpWater.sx || 1))),
+            depth: Math.max(2, (wc.depth || 24) * Math.max(0.2, Math.abs(wpWater.sz || 1))),
+          };
+          const wEvents = evaluateWaterEntityInteractions(
+            { id: obj.id, x: wpWater.x, y: wpWater.y, z: wpWater.z, config: scaledWc },
+            candidates,
+            waterTrackers,
+            elapsedTime,
+            dt
+          );
+          for (const ev of wEvents) {
+            waterInteractionQueue.push(ev);
+            if (ev.kind === 'splash') {
+              lastSplashPos = { x: ev.x, y: ev.y, z: ev.z, time: elapsedTime };
+              particlePool.burst(obj.id, ev.x, ev.y + 0.25, ev.z, 16, {
+                enabled: true,
+                preset: 'sparks',
+                rate: 20,
+                maxParticles: 80,
+                speedMin: 28,
+                speedMax: 85,
+                angleDeg: -90,
+                spreadDeg: 180,
+                gravity: 210,
+                sizeStart: 0.34,
+                sizeEnd: 0.05,
+                lifetime: 0.55,
+                colorStart: '#e0f2fe',
+                colorEnd: wc.shallowColor || '#38bdf8',
+                blendAlpha: 0.9,
+                textureAssetId: wc.splashTextureAssetId ?? undefined,
+              }, true);
+            }
           }
         }
       }
@@ -4957,7 +5152,8 @@ export function createSimulation3DState(
     const sortedMechs3d = (scene.mechanics ?? [])
       .filter((m) => (rulesStore.ruleEnabledOverrides.has(m.id) ? rulesStore.ruleEnabledOverrides.get(m.id)! : m.enabled))
       .sort((a, b) => b.priority - a.priority);
-    const nextAreas3d = new Set<string>();
+    stepNextAreasPool.clear();
+    const nextAreas3d = stepNextAreasPool;
     for (const m of sortedMechs3d) {
       const ev = m.trigger.event;
       if (ev === 'timer.elapsed') {
@@ -5067,7 +5263,8 @@ export function createSimulation3DState(
     }
     activeAreas3d.clear();
     for (const ak of nextAreas3d) activeAreas3d.add(ak);
-    prevVariables3d = new Map(variables.entries());
+    prevVariables3d.clear();
+    for (const [vk, vv] of variables.entries()) prevVariables3d.set(vk, vv);
 
     // Acceso rápido integrado Tecla E para subir/bajar de cualquier vehículo aunque no tenga mecánica manual
     if (!vehicleToggledThisStep && activeJustPressedKeys.has('KeyE')) {
@@ -5222,115 +5419,125 @@ export function createSimulation3DState(
       resolveObjectRef(camCfg.targetObjectId) ??
       primaryActor;
 
-    const occluders: CameraWallOccluder3D[] = [];
-    for (const s of objects) {
-      if (!isVis3D(s) || s.type !== 'mesh_3d' || dynamicIdSet.has(s.id) || isDescendantOfDynamic(s)) {
-        continue;
-      }
-      const p3 = s.source.physics3d;
-      if (p3?.isTrigger) continue;
-      const camCol = p3?.cameraCollision ?? 'auto';
-      if (camCol === 'never') continue;
-
-      const sw = getWorldT3(s);
-      const isTiltedXZ = Math.abs(sw.rx) > 2 || Math.abs(sw.rz) > 2;
-      const shape3d = s.source.mesh3d?.shape;
-      if (camCol === 'auto') {
-        if (p3?.enabled === false) continue;
-        if (p3?.bodyType === 'dynamic') continue;
-        if (
-          shape3d === 'terrain' ||
-          shape3d === 'water' ||
-          shape3d === 'grass_field' ||
-          (shape3d === 'plane' && !isTiltedXZ && sw.y <= 0.65)
-        ) {
+    stepOccludersPool.length = 0;
+    const occluders = stepOccludersPool;
+    const needCamWallOccluders =
+      !cameraManualLock &&
+      Boolean(camCfg.collideWithWalls) &&
+      camCfg.mode !== 'fixed' &&
+      camCfg.mode !== 'first_person' &&
+      Boolean(camTarget);
+    if (needCamWallOccluders) {
+      for (let oi = 0; oi < objects.length; oi++) {
+        const s = objects[oi];
+        if (!isVis3D(s) || s.type !== 'mesh_3d' || dynamicIdSet.has(s.id) || isDescendantOfDynamic(s)) {
           continue;
         }
-      } else {
-        // cameraCollision === 'always': solo excluir campos de hierba decorativos
-        if (shape3d === 'grass_field') continue;
-      }
+        const p3 = s.source.physics3d;
+        if (p3?.isTrigger) continue;
+        const camCol = p3?.cameraCollision ?? 'auto';
+        if (camCol === 'never') continue;
 
-      let tri = trimeshCache.get(s.id);
-      if (
-        tri === undefined &&
-        (p3?.shape === 'mesh_exact' ||
-          shape3d === 'arch' ||
-          shape3d === 'stairs' ||
-          shape3d === 'csg' ||
-          isTiltedXZ)
-      ) {
-        tri = buildWorldTrimeshData({ ...s.source, transform3d: sw });
-        trimeshCache.set(s.id, tri);
-      }
+        const sw = getWorldT3(s);
+        const isTiltedXZ = Math.abs(sw.rx) > 2 || Math.abs(sw.rz) > 2;
+        const shape3d = s.source.mesh3d?.shape;
+        if (camCol === 'auto') {
+          if (p3?.enabled === false) continue;
+          if (p3?.bodyType === 'dynamic') continue;
+          if (
+            shape3d === 'terrain' ||
+            shape3d === 'water' ||
+            shape3d === 'grass_field' ||
+            (shape3d === 'plane' && !isTiltedXZ && sw.y <= 0.65)
+          ) {
+            continue;
+          }
+        } else {
+          // cameraCollision === 'always': solo excluir campos de hierba decorativos
+          if (shape3d === 'grass_field') continue;
+        }
 
-      const useExactTri =
-        Boolean(
-          tri &&
-            tri.triangles.length >= 9 &&
-            tri.triangles.length <= 216000 &&
-            (p3?.shape === 'mesh_exact' ||
-              shape3d === 'arch' ||
-              shape3d === 'stairs' ||
-              shape3d === 'csg' ||
-              shape3d === 'glb' ||
-              isTiltedXZ)
-        );
+        let tri = trimeshCache.get(s.id);
+        if (
+          tri === undefined &&
+          (p3?.shape === 'mesh_exact' ||
+            shape3d === 'arch' ||
+            shape3d === 'stairs' ||
+            shape3d === 'csg' ||
+            isTiltedXZ)
+        ) {
+          tri = buildWorldTrimeshData({ ...s.source, transform3d: sw });
+          trimeshCache.set(s.id, tri);
+        }
 
-      if (tri && tri.triangles.length >= 9 && (useExactTri || shape3d === 'glb')) {
-        const bw = tri.maxX - tri.minX;
-        const bh = tri.maxY - tri.minY;
-        const bd = tri.maxZ - tri.minZ;
+        const useExactTri =
+          Boolean(
+            tri &&
+              tri.triangles.length >= 9 &&
+              tri.triangles.length <= 216000 &&
+              (p3?.shape === 'mesh_exact' ||
+                shape3d === 'arch' ||
+                shape3d === 'stairs' ||
+                shape3d === 'csg' ||
+                shape3d === 'glb' ||
+                isTiltedXZ)
+          );
+
+        if (tri && tri.triangles.length >= 9 && (useExactTri || shape3d === 'glb')) {
+          const bw = tri.maxX - tri.minX;
+          const bh = tri.maxY - tri.minY;
+          const bd = tri.maxZ - tri.minZ;
+          const isWideHorizontalSpan = Math.max(bw, bd) >= 2.0 && Math.min(bw, bd) >= 1.5;
+          const isElevatedSlab = tri.minY >= 1.35 && Math.max(bw, bd) >= 1.5;
+          const isSmallProp =
+            camCol !== 'always' &&
+            !isWideHorizontalSpan &&
+            !isElevatedSlab &&
+            (bh < 1.25 || (bw < 0.7 && bd < 0.7 && bh < 2.0) || Math.max(bw, bd) < 0.85);
+          occluders.push({
+            minX: tri.minX,
+            maxX: tri.maxX,
+            minY: tri.minY,
+            maxY: tri.maxY,
+            minZ: tri.minZ,
+            maxZ: tri.maxZ,
+            yawDeg: 0,
+            isSmallProp,
+            cameraCollision: camCol,
+            triangles: useExactTri ? tri.triangles : undefined,
+          });
+          continue;
+        }
+
+        const he = {
+          x: p3?.halfExtents?.x ?? Math.max(0.2, Math.abs(sw.sx) * 0.5),
+          y: p3?.halfExtents?.y ?? Math.max(0.05, Math.abs(sw.sy) * 0.5),
+          z: p3?.halfExtents?.z ?? Math.max(0.2, Math.abs(sw.sz) * 0.5),
+        };
+        const off = getColliderWorldOffset(sw, p3?.offset);
+        const bw = he.x * 2;
+        const bh = he.y * 2;
+        const bd = he.z * 2;
+        const minYBox = sw.y + off.y - he.y;
         const isWideHorizontalSpan = Math.max(bw, bd) >= 2.0 && Math.min(bw, bd) >= 1.5;
-        const isElevatedSlab = tri.minY >= 1.35 && Math.max(bw, bd) >= 1.5;
+        const isElevatedSlab = minYBox >= 1.35 && Math.max(bw, bd) >= 1.5;
         const isSmallProp =
           camCol !== 'always' &&
           !isWideHorizontalSpan &&
           !isElevatedSlab &&
           (bh < 1.25 || (bw < 0.7 && bd < 0.7 && bh < 2.0) || Math.max(bw, bd) < 0.85);
         occluders.push({
-          minX: tri.minX,
-          maxX: tri.maxX,
-          minY: tri.minY,
-          maxY: tri.maxY,
-          minZ: tri.minZ,
-          maxZ: tri.maxZ,
-          yawDeg: 0,
+          minX: sw.x + off.x - he.x,
+          maxX: sw.x + off.x + he.x,
+          minY: minYBox,
+          maxY: sw.y + off.y + he.y,
+          minZ: sw.z + off.z - he.z,
+          maxZ: sw.z + off.z + he.z,
+          yawDeg: sw.ry ?? 0,
           isSmallProp,
           cameraCollision: camCol,
-          triangles: useExactTri ? tri.triangles : undefined,
         });
-        continue;
       }
-
-      const he = {
-        x: p3?.halfExtents?.x ?? Math.max(0.2, Math.abs(sw.sx) * 0.5),
-        y: p3?.halfExtents?.y ?? Math.max(0.05, Math.abs(sw.sy) * 0.5),
-        z: p3?.halfExtents?.z ?? Math.max(0.2, Math.abs(sw.sz) * 0.5),
-      };
-      const off = getColliderWorldOffset(sw, p3?.offset);
-      const bw = he.x * 2;
-      const bh = he.y * 2;
-      const bd = he.z * 2;
-      const minYBox = sw.y + off.y - he.y;
-      const isWideHorizontalSpan = Math.max(bw, bd) >= 2.0 && Math.min(bw, bd) >= 1.5;
-      const isElevatedSlab = minYBox >= 1.35 && Math.max(bw, bd) >= 1.5;
-      const isSmallProp =
-        camCol !== 'always' &&
-        !isWideHorizontalSpan &&
-        !isElevatedSlab &&
-        (bh < 1.25 || (bw < 0.7 && bd < 0.7 && bh < 2.0) || Math.max(bw, bd) < 0.85);
-      occluders.push({
-        minX: sw.x + off.x - he.x,
-        maxX: sw.x + off.x + he.x,
-        minY: minYBox,
-        maxY: sw.y + off.y + he.y,
-        minZ: sw.z + off.z - he.z,
-        maxZ: sw.z + off.z + he.z,
-        yawDeg: sw.ry ?? 0,
-        isSmallProp,
-        cameraCollision: camCol,
-      });
     }
 
     const camTargetWorld = camTarget ? getWorldT3(camTarget) : null;

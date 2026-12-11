@@ -11,6 +11,8 @@ export interface AnimFsmRuntimeContext {
   speed: number;
   vy: number;
   isGrounded: boolean;
+  isInWater?: boolean;
+  waterDepth?: number;
   animFinished?: boolean;
   animProgress?: number;
   moveX?: number;
@@ -224,11 +226,33 @@ function evalAtomicCondition(raw: string, ctx: AnimFsmRuntimeContext): boolean {
   if (cond === '!animFinished' || cond === 'animFinished == false') {
     return !(ctx.animFinished || (ctx.animProgress !== undefined && ctx.animProgress >= 0.99));
   }
+  if (
+    cond === 'inWater' ||
+    cond === 'isInWater' ||
+    cond === 'swimming' ||
+    cond === 'inWater == true' ||
+    cond === 'isInWater == true'
+  ) {
+    return Boolean(ctx.isInWater);
+  }
+  if (
+    cond === '!inWater' ||
+    cond === '!isInWater' ||
+    cond === '!swimming' ||
+    cond === 'inWater == false' ||
+    cond === 'isInWater == false'
+  ) {
+    return !ctx.isInWater;
+  }
+  if (cond.startsWith('waterDepth')) {
+    const m = cond.match(/^waterDepth\s*(>=|<=|>|<|==|!=)\s*(-?\d+(?:\.\d+)?)$/);
+    if (m) return compareValues(ctx.waterDepth ?? 0, m[1] as '>', Number(m[2]));
+  }
   if (cond === 'falling' || cond === 'isFalling' || cond === 'isFalling == true') {
-    return !ctx.isGrounded && ctx.vy <= 0.05;
+    return !ctx.isGrounded && !ctx.isInWater && ctx.vy <= 0.05;
   }
   if (cond === '!falling' || cond === 'isFalling == false') {
-    return ctx.isGrounded || ctx.vy > 0.05;
+    return ctx.isGrounded || Boolean(ctx.isInWater) || ctx.vy > 0.05;
   }
   if (cond === '!isGrounded') {
     return !ctx.isGrounded;
@@ -264,6 +288,10 @@ function evalAtomicCondition(raw: string, ctx: AnimFsmRuntimeContext): boolean {
     const m = cond.match(/^isGrounded\s*(==|!=)\s*(true|false)$/);
     if (m) return compareValues(String(ctx.isGrounded), m[1] as '==', m[2]);
   }
+  if (cond.startsWith('inWater') || cond.startsWith('isInWater')) {
+    const m = cond.match(/^(?:isInWater|inWater)\s*(==|!=)\s*(true|false)$/);
+    if (m) return compareValues(String(Boolean(ctx.isInWater)), m[1] as '==', m[2]);
+  }
   if (cond.startsWith('var:')) {
     const m = cond.slice(4).match(/^([a-zA-Z0-9_]+)\s*(>=|<=|>|<|==|!=)\s*(.+)$/);
     if (m) {
@@ -292,6 +320,10 @@ export function suggestInverseCondition(expr: string): string {
   const c = expr.trim();
   if (c === 'speed > 0.1') return 'speed <= 0.1';
   if (c === 'speed <= 0.1') return 'speed > 0.1';
+  if (c === 'inWater == true' || c === 'inWater' || c === 'isInWater') return '!inWater';
+  if (c === '!inWater' || c === 'inWater == false') return 'inWater == true';
+  if (c === 'inWater == true && speed <= 0.15') return 'inWater == true && speed > 0.15';
+  if (c === 'inWater == true && speed > 0.15') return 'inWater == true && speed <= 0.15';
   if (c === 'isGrounded == false') return 'isGrounded == true';
   if (c === 'isGrounded == true') return 'isGrounded == false';
   if (c === 'isGrounded == false && vy > 0') return 'isGrounded == false && vy <= 0';
@@ -303,6 +335,145 @@ export function suggestInverseCondition(expr: string): string {
   if (c.startsWith('keyPressed:')) return 'isGrounded == true';
   if (c === 'var:salud <= 0') return 'var:salud > 0';
   return 'manual';
+}
+
+export function isAnySwimStateNode(node: AnimStateNode): boolean {
+  const label = `${node.name} ${node.clipName}`.toLowerCase();
+  const cond = (node.conditionExpr ?? '').toLowerCase();
+  return (
+    /(swim|nadar|nado|flot|float|tread)/.test(label) ||
+    cond.includes('inwater') ||
+    cond.includes('swimming')
+  );
+}
+
+export function isSwimIdleStateNode(node: AnimStateNode): boolean {
+  if (!isAnySwimStateNode(node)) return false;
+  const label = `${node.name} ${node.clipName}`.toLowerCase();
+  return /(swim_?idle|swimidle|idle|reposo|quiet|flot|float|tread)/.test(label);
+}
+
+export function isSwimMoveStateNode(node: AnimStateNode): boolean {
+  return isAnySwimStateNode(node) && !isSwimIdleStateNode(node);
+}
+
+export function hasWaterSwimFsmStates(fsm: AnimationStateMachineConfig | undefined | null): boolean {
+  if (!fsm || !Array.isArray(fsm.states)) return false;
+  return fsm.states.some((s) => isAnySwimStateNode(s));
+}
+
+function defaultGenId(prefix: string, salt: number): string {
+  return `${prefix}_${Math.random().toString(36).slice(2, 7)}_${salt}`;
+}
+
+/**
+ * Asegura que una FSM tenga los estados SwimIdle (flotando en agua) y Swim (nadando),
+ * conectando transiciones automáticas con Idle/Walk/Any sin duplicar nodos existentes.
+ */
+export function ensureWaterSwimFsmStates(
+  fsm: AnimationStateMachineConfig,
+  clipNames: string[] = [],
+  makeId: (prefix: string) => string = (p) => defaultGenId(p, Math.floor(Math.random() * 9999))
+): { config: AnimationStateMachineConfig; changed: boolean } {
+  const states = [...(fsm.states ?? [])];
+  const transitions = [...(fsm.transitions ?? [])];
+  let changed = false;
+
+  const findClip = (patterns: RegExp[], fallback: string): string => {
+    for (const re of patterns) {
+      const m = clipNames.find((c) => re.test(c.toLowerCase()));
+      if (m) return m;
+    }
+    return fallback;
+  };
+
+  let swimIdle = states.find((s) => isSwimIdleStateNode(s));
+  let swimMove = states.find((s) => isSwimMoveStateNode(s));
+
+  if (!swimIdle) {
+    const idleClip = findClip([/tread|float|swim.*idle|flot/, /idle|reposo/], clipNames[0] ?? 'swim_idle');
+    swimIdle = {
+      id: makeId('st'),
+      name: 'SwimIdle',
+      clipName: idleClip,
+      timeScale: 0.85,
+      loopMode: 'LoopRepeat',
+      conditionExpr: 'inWater == true && speed <= 0.15',
+      x: 560,
+      y: 95,
+    };
+    states.push(swimIdle);
+    changed = true;
+  }
+
+  if (!swimMove) {
+    const swimClip = findClip([/swim(?!.*idle)|nadar|nado|crawl/, /walk|run/], clipNames[0] ?? 'swim');
+    swimMove = {
+      id: makeId('st'),
+      name: 'Swim',
+      clipName: swimClip,
+      timeScale: 1.05,
+      loopMode: 'LoopRepeat',
+      conditionExpr: 'inWater == true && speed > 0.15',
+      x: 560,
+      y: 255,
+    };
+    states.push(swimMove);
+    changed = true;
+  }
+
+  const pushLink = (fromStateId: string, toStateId: string, conditionExpr: string, blend = 0.2) => {
+    if (!fromStateId || !toStateId || fromStateId === toStateId) return;
+    const exists = transitions.some(
+      (tr) => tr.fromStateId === fromStateId && tr.toStateId === toStateId && tr.conditionExpr === conditionExpr
+    );
+    if (!exists) {
+      transitions.push({
+        id: makeId('tr'),
+        fromStateId,
+        toStateId,
+        conditionExpr,
+        blendDuration: blend,
+      });
+      changed = true;
+    }
+  };
+
+  const idleNode =
+    states.find((s) => s.id === fsm.initialStateId && !isAnySwimStateNode(s)) ??
+    states.find((s) => !isAnySwimStateNode(s) && /\b(idle|reposo|quieto|stand)\b/i.test(`${s.name} ${s.clipName}`)) ??
+    states.find((s) => !isAnySwimStateNode(s));
+  const walkNode = states.find(
+    (s) => !isAnySwimStateNode(s) && /\b(walk|caminar|camina|andar|move)\b/i.test(`${s.name} ${s.clipName}`)
+  );
+
+  pushLink('*', swimIdle.id, 'inWater == true && speed <= 0.15', 0.22);
+  pushLink('*', swimMove.id, 'inWater == true && speed > 0.15', 0.2);
+  pushLink(swimIdle.id, swimMove.id, 'inWater == true && speed > 0.15', 0.18);
+  pushLink(swimMove.id, swimIdle.id, 'inWater == true && speed <= 0.15', 0.18);
+
+  if (idleNode) {
+    pushLink(swimIdle.id, idleNode.id, '!inWater', 0.2);
+    if (!walkNode) {
+      pushLink(swimMove.id, idleNode.id, '!inWater', 0.2);
+    }
+  }
+  if (walkNode) {
+    pushLink(swimMove.id, walkNode.id, '!inWater && speed > 0.15', 0.2);
+    if (idleNode) {
+      pushLink(swimMove.id, idleNode.id, '!inWater && speed <= 0.15', 0.2);
+    }
+  }
+
+  return {
+    config: {
+      ...fsm,
+      initialStateId: fsm.initialStateId || states[0]?.id || '',
+      states,
+      transitions,
+    },
+    changed,
+  };
 }
 
 function isTerminalStateNode(node: AnimStateNode): boolean {
@@ -319,6 +490,7 @@ function isTerminalStateNode(node: AnimStateNode): boolean {
 
 function isLocomotionBaseNode(node: AnimStateNode, initialStateId: string): boolean {
   if (node.id === initialStateId) return true;
+  if (isAnySwimStateNode(node)) return true;
   const label = `${node.name} ${node.clipName}`.toLowerCase();
   return /(idle|reposo|quiet|stand|walk|camin|andar|run|corr|sprint|move|mover)/.test(label);
 }
@@ -350,7 +522,7 @@ function resolveSmartLocomotionTarget(
   curNode: AnimStateNode,
   ctx: AnimFsmRuntimeContext
 ): AnimStateNode | null {
-  const states = fsm.states.filter((s) => s.id !== curNode.id);
+  const states = fsm.states.filter((s) => s.id !== curNode.id && !isAnySwimStateNode(s));
   if (states.length === 0) return null;
 
   const findByPattern = (re: RegExp) =>
@@ -425,7 +597,7 @@ function shouldNodeAutoReturn(node: AnimStateNode, ctx: AnimFsmRuntimeContext): 
   }
 
   if (on === 'grounded') {
-    return Boolean(ctx.isGrounded && ctx.vy <= 0.15);
+    return Boolean((ctx.isGrounded || ctx.isInWater) && ctx.vy <= 0.15);
   }
   if (on === 'animFinished') {
     return Boolean(ctx.animFinished || (ctx.animProgress !== undefined && ctx.animProgress >= 0.99));
@@ -434,6 +606,20 @@ function shouldNodeAutoReturn(node: AnimStateNode, ctx: AnimFsmRuntimeContext): 
     return trigKey ? !hasKey(ctx.heldKeys, trigKey) : false;
   }
   return false;
+}
+
+function isLandAirTransitionWhileSwimming(expr: string, targetNode?: AnimStateNode): boolean {
+  const low = expr.toLowerCase();
+  const targetLow = targetNode ? `${targetNode.name} ${targetNode.clipName}`.toLowerCase() : '';
+  if (low.includes('water') || low.includes('swim') || /(swim|nadar|flot)/.test(targetLow)) {
+    return false;
+  }
+  return (
+    low.includes('isgrounded == false') ||
+    low.includes('falling') ||
+    low.includes('isfalling') ||
+    /jump|salt|fall|caer/.test(targetLow)
+  );
 }
 
 export function stepAnimationFSM(
@@ -512,9 +698,59 @@ export function stepAnimationFSM(
   if (!currentlyTerminal) {
     for (const node of fsm.states) {
       if (node.id === curNode.id || !node.fromAnyState || isTerminalStateNode(node)) continue;
+      if (ctx.isInWater && isLandAirTransitionWhileSwimming(node.conditionExpr ?? '', node)) continue;
       if (nodeTriggerMatches(node, ctx)) {
         return makeTransitionResult(node, 0.12);
       }
+    }
+  }
+
+  // 2.5) Integración inteligente Agua <-> FSM:
+  // Si el personaje está dentro del agua, transiciona a SwimIdle (flotando) / Swim (nadando),
+  // o evita quedarse atascado reproduciendo Walk cuando se detiene en el agua.
+  if (!currentlyTerminal && ctx.isInWater) {
+    const swimIdleNode = fsm.states.find((s) => isSwimIdleStateNode(s));
+    const swimMoveNode = fsm.states.find((s) => isSwimMoveStateNode(s));
+    const desiredSwim =
+      ctx.speed > 0.15 ? swimMoveNode ?? swimIdleNode : swimIdleNode ?? swimMoveNode;
+
+    if (desiredSwim && desiredSwim.id !== curNode.id) {
+      const curIsWaterOrLocomotion =
+        isAnySwimStateNode(curNode) ||
+        isLocomotionBaseNode(curNode, fsm.initialStateId) ||
+        /jump|salt|fall|caer/.test(`${curNode.name} ${curNode.clipName}`.toLowerCase());
+      if (curIsWaterOrLocomotion) {
+        return makeTransitionResult(desiredSwim, 0.18);
+      }
+    } else if (!swimIdleNode && !swimMoveNode) {
+      // Sin estados de natación configurados: evitar que quede atascado en "Walk" al flotar quieto
+      const isCurrentlyWalkOrAir = /(walk|camin|andar|run|corr|jump|salt|fall|caer)/i.test(
+        `${curNode.name} ${curNode.clipName}`
+      );
+      if (isCurrentlyWalkOrAir && ctx.speed <= 0.18) {
+        const idleFallback =
+          fsm.states.find((s) => /\b(idle|reposo|quieto|quieta|stand)\b/i.test(`${s.name} ${s.clipName}`)) ??
+          findTarget(fsm.initialStateId);
+        if (idleFallback && idleFallback.id !== curNode.id) {
+          return makeTransitionResult(idleFallback, 0.18);
+        }
+      }
+    }
+  } else if (!currentlyTerminal && !ctx.isInWater && isAnySwimStateNode(curNode)) {
+    // Salió del agua desde un estado de natación -> regresar limpiamente a Idle / Walk / Run
+    const directOut = transitions.filter(
+      (tr) => tr.fromStateId === curNode!.id && tr.toStateId !== curNode!.id
+    );
+    for (const tr of directOut) {
+      if (!evaluateAnimConditionExpr(tr.conditionExpr, ctx)) continue;
+      const nextNode = findTarget(tr.toStateId);
+      if (nextNode && nextNode.id !== curNode.id) {
+        return makeTransitionResult(nextNode, tr.blendDuration ?? 0.2);
+      }
+    }
+    const smartLand = resolveSmartLocomotionTarget(fsm, curNode, ctx);
+    if (smartLand && smartLand.id !== curNode.id) {
+      return makeTransitionResult(smartLand, 0.2);
     }
   }
 
@@ -523,17 +759,19 @@ export function stepAnimationFSM(
     (tr) => tr.fromStateId === curNode!.id && tr.toStateId !== curNode!.id
   );
   for (const tr of directOutgoing) {
-    if (!evaluateAnimConditionExpr(tr.conditionExpr, ctx)) continue;
     const nextNode = findTarget(tr.toStateId);
+    if (ctx.isInWater && isLandAirTransitionWhileSwimming(tr.conditionExpr, nextNode)) continue;
+    if (!evaluateAnimConditionExpr(tr.conditionExpr, ctx)) continue;
     if (nextNode && nextNode.id !== curNode.id) {
       return makeTransitionResult(nextNode, tr.blendDuration ?? 0.22);
     }
   }
 
-  // 4) Tarjetas con tecla/condición propia sin flechas conectadas desde estados base (Idle / Walk / Run)
+  // 4) Tarjetas con tecla/condición propia sin flechas conectadas desde estados base (Idle / Walk / Run / Swim)
   if (!currentlyTerminal && isLocomotionBaseNode(curNode, fsm.initialStateId)) {
     for (const node of fsm.states) {
       if (node.id === curNode.id || node.fromAnyState) continue;
+      if (ctx.isInWater && isLandAirTransitionWhileSwimming(node.conditionExpr ?? '', node)) continue;
       if (nodeTriggerMatches(node, ctx)) {
         return makeTransitionResult(node, 0.12);
       }
@@ -548,8 +786,9 @@ export function stepAnimationFSM(
       !wildcardTerminal.includes(tr)
   );
   for (const tr of wildcardGeneral) {
-    if (!evaluateAnimConditionExpr(tr.conditionExpr, ctx)) continue;
     const nextNode = findTarget(tr.toStateId);
+    if (ctx.isInWater && isLandAirTransitionWhileSwimming(tr.conditionExpr, nextNode)) continue;
+    if (!evaluateAnimConditionExpr(tr.conditionExpr, ctx)) continue;
     if (nextNode && nextNode.id !== curNode.id) {
       return makeTransitionResult(nextNode, tr.blendDuration ?? 0.2);
     }

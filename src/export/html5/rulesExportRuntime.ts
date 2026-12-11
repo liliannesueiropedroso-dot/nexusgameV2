@@ -1546,6 +1546,21 @@ export function buildHtml5RulesRuntimeScript(): string {
 
   function nxSyncOverlayDom(host, store, onDialogueChoice) {
     if (!host || !store) return;
+    var isIdleOverlay = (!store.weather || store.weather.kind === 'clear') &&
+      !store.cameraLetterbox &&
+      (!store.cameraFade || store.cameraFade.alpha <= 0.01) &&
+      (!store.subtitles || !store.subtitles.text) &&
+      !store.popup &&
+      !store.gameOutcome &&
+      (!store.notifications || store.notifications.length === 0) &&
+      (!store.floatingNumbers || store.floatingNumbers.length === 0) &&
+      !store.dialogueState;
+    if (isIdleOverlay) {
+      if (host.__lastNxSig === '__idle__') return;
+      host.__lastNxSig = '__idle__';
+      host.innerHTML = '';
+      return;
+    }
     var sig = JSON.stringify({
       w: store.weather,
       lb: store.cameraLetterbox,

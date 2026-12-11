@@ -1408,7 +1408,17 @@ export interface TerrainData {
   horizonColor?: string;
 }
 
+export type WaterPresetId =
+  | 'ocean_beach'
+  | 'river'
+  | 'waterfall'
+  | 'lake'
+  | 'tropical_lagoon'
+  | 'swamp'
+  | 'custom';
+
 export interface WaterConfig {
+  preset?: WaterPresetId;
   width: number;
   depth: number;
   flowX: number;
@@ -1418,6 +1428,22 @@ export interface WaterConfig {
   shallowColor: string;
   deepColor: string;
   foamIntensity: number;
+  /** Ancho de la espuma/rompiente de orilla donde el agua toca tierra u obstáculos (en metros) */
+  shoreFoamWidth?: number;
+  /** Velocidad de las olas rompiendo suavemente en la orilla/playa */
+  shoreWaveSpeed?: number;
+  /** Escala de repetición de la textura de espuma */
+  foamScale?: number;
+  /** Intensidad de cáusticas luminosas bajo el agua poco profunda */
+  causticsIntensity?: number;
+  /** Intensidad del reflejo Fresnel en ángulo rasante */
+  fresnelIntensity?: number;
+  /** Opacidad base del volumen de agua (0.35..0.98) */
+  transparency?: number;
+  /** Curvatura superior de cascada (solo preset 'waterfall') */
+  waterfallCurve?: number;
+  /** Intensidad de neblina/espuma en la caída de cascada */
+  waterfallMistIntensity?: number;
   /** IDs de objetos que interactúan dejando estela y salpicaduras al cruzar la superficie */
   interactingEntities?: string[];
   /** Activa cinta de estela en agua detrás de embarcaciones u objetos rápidos */
@@ -1426,7 +1452,7 @@ export interface WaterConfig {
   planarReflections?: boolean;
   /** Amortiguación hidrodinámica */
   buoyancyDrag?: number;
-  /** Textura PNG opcional para la espuma animada en superficie */
+  /** Textura PNG opcional para la espuma animada en superficie y orillas */
   foamTextureAssetId?: string | null;
   /** Textura PNG opcional para salpicaduras al entrar o moverse en el agua */
   splashTextureAssetId?: string | null;
@@ -1434,6 +1460,8 @@ export interface WaterConfig {
   rippleTextureAssetId?: string | null;
   /** Normal map opcional para detalle de micro-olas */
   normalTextureAssetId?: string | null;
+  /** Textura PNG opcional para chorros verticales y espuma de cascada */
+  waterfallTextureAssetId?: string | null;
 }
 
 export type VegetationKind =
@@ -1949,6 +1977,14 @@ export interface SceneLightingConfig {
   skyDomeAssetId?: string | null;
   cloudsEnabled?: boolean;
   cloudDensity?: number;
+  /** Velocidad de deriva de las nubes (default 0.006 suave) */
+  cloudSpeed?: number;
+  /** Escala / tamaño de las formaciones nubosas (default 1.0) */
+  cloudScale?: number;
+  /** Opacidad / cobertura visual de las nubes (0..1) */
+  cloudOpacity?: number;
+  /** Color base personalizado de las nubes (ej. #f8fafc) */
+  cloudTint?: string;
 }
 
 export type NavMeshObjectRole = 'auto' | 'terrain' | 'obstacle' | 'ignore';

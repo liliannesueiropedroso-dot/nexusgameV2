@@ -20,6 +20,8 @@ import {
   Sprout,
   Sun,
   Trash2,
+  Upload,
+  Waves,
   Wifi,
 } from 'lucide-react';
 import { buildNavMeshFromScene } from '../../engine/ai3d/navmesh';
@@ -122,6 +124,11 @@ import {
   expandTerrainData,
   generateProceduralTerrain,
 } from '../../engine/three3d/terrainSystem';
+import {
+  applyWaterPresetConfig,
+  WATER_PRESETS,
+} from '../../engine/three3d/waterEffects';
+import { ensureWaterSwimFsmStates } from '../../engine/runtime/animFsmEvaluator';
 import {
   computeSelectionCentroid3D,
   resolveMultiTransformTargetIds,
@@ -1547,11 +1554,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         <div className="grid grid-cols-2 gap-1.5 items-center">
                           <NumberField
                             id="scene-day-speed"
-                            label="Vel. ciclo"
+                            label="Vel. ciclo (h/s)"
                             value={lighting.dayCycleSpeed ?? 0}
                             min={0}
-                            max={6}
-                            step={0.1}
+                            max={4}
+                            step={0.01}
                             onChange={(dayCycleSpeed) => patchLighting({ dayCycleSpeed })}
                           />
                           <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
@@ -1564,6 +1571,66 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             <span>Nubes 3D</span>
                           </label>
                         </div>
+                        <div className="text-[10px] text-zinc-400">
+                          {(lighting.dayCycleSpeed ?? 0) <= 0.001
+                            ? 'Ciclo pausado (hora fija)'
+                            : `Ciclo 24h completo: ${(24 / (lighting.dayCycleSpeed ?? 0.04) / 60).toFixed(1)} min (${Math.round(24 / (lighting.dayCycleSpeed ?? 0.04))} s)`}
+                        </div>
+                        {lighting.cloudsEnabled !== false && (
+                          <div className="space-y-1.5 rounded border border-sky-500/25 bg-sky-500/5 p-1.5">
+                            <div className="text-[10px] font-semibold text-sky-300">
+                              Personalización de Nubes
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <NumberField
+                                id="sky-cloud-speed"
+                                label="Vel. nubes"
+                                value={lighting.cloudSpeed ?? 0.006}
+                                min={0}
+                                max={0.06}
+                                step={0.002}
+                                onChange={(cloudSpeed) => patchLighting({ cloudSpeed })}
+                              />
+                              <NumberField
+                                id="sky-cloud-density"
+                                label="Densidad"
+                                value={lighting.cloudDensity ?? 0.55}
+                                min={0}
+                                max={1}
+                                step={0.05}
+                                onChange={(cloudDensity) => patchLighting({ cloudDensity })}
+                              />
+                              <NumberField
+                                id="sky-cloud-scale"
+                                label="Escala"
+                                value={lighting.cloudScale ?? 1.0}
+                                min={0.4}
+                                max={2.8}
+                                step={0.1}
+                                onChange={(cloudScale) => patchLighting({ cloudScale })}
+                              />
+                              <NumberField
+                                id="sky-cloud-opacity"
+                                label="Opacidad"
+                                value={lighting.cloudOpacity ?? 0.55}
+                                min={0}
+                                max={1}
+                                step={0.05}
+                                onChange={(cloudOpacity) => patchLighting({ cloudOpacity })}
+                              />
+                            </div>
+                            <div className="flex items-center justify-between text-[11px] text-zinc-300">
+                              <span>Color de nubes</span>
+                              <input
+                                type="color"
+                                aria-label="Color de nubes"
+                                value={lighting.cloudTint ?? '#f8fafc'}
+                                onChange={(e) => patchLighting({ cloudTint: e.target.value })}
+                                className="h-6 w-12 rounded border border-[#32323c] bg-[#141416] p-0.5"
+                              />
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -1621,48 +1688,92 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <button
                   type="button"
                   onClick={() =>
-                    onUpdateScene((s) => ({
-                      ...s,
-                      objects: [
-                        ...s.objects,
-                        createGameObject('mesh_3d', s.objects, {
-                          name: 'Agua_Lago',
-                          shape3d: 'water',
-                          x3d: 0,
-                          y3d: -0.25,
-                          z3d: 0,
-                        }),
-                      ],
-                    }))
+                    onUpdateScene((s) => {
+                      const nextWater = createGameObject('mesh_3d', s.objects, {
+                        name: 'Oceano_Playa',
+                        shape3d: 'water',
+                        x3d: 0,
+                        y3d: -0.25,
+                        z3d: 0,
+                      });
+                      const updatedObjs = s.objects.map((o) => {
+                        if (!o.animStateMachine) return o;
+                        const fsmRes = ensureWaterSwimFsmStates(
+                          o.animStateMachine,
+                          o.mesh3d?.clipNames ?? [],
+                          createId
+                        );
+                        return fsmRes.changed ? { ...o, animStateMachine: fsmRes.config } : o;
+                      });
+                      return {
+                        ...s,
+                        objects: [...updatedObjs, nextWater],
+                      };
+                    })
                   }
                   className="inline-flex items-center justify-center gap-1 rounded border border-cyan-500/40 bg-cyan-600/15 px-2 py-1 text-[11px] font-medium text-cyan-200 hover:bg-cyan-600/25"
                 >
                   <Droplets className="h-3.5 w-3.5" />
-                  <span>+ Agua / Río</span>
+                  <span>+ Agua / Océano</span>
                 </button>
                 <button
                   type="button"
                   onClick={() =>
-                    onUpdateScene((s) => ({
-                      ...s,
-                      objects: [
-                        ...s.objects,
-                        createGameObject('mesh_3d', s.objects, {
-                          name: 'Hierba_Viento',
-                          shape3d: 'grass_field',
-                          x3d: 0,
-                          y3d: 0,
-                          z3d: 0,
-                        }),
-                      ],
-                    }))
+                    onUpdateScene((s) => {
+                      const wfObj = createGameObject('mesh_3d', s.objects, {
+                        name: 'Cascada_3D',
+                        shape3d: 'water',
+                        x3d: 0,
+                        y3d: 5.5,
+                        z3d: -6,
+                      });
+                      wfObj.mesh3d = {
+                        ...wfObj.mesh3d!,
+                        waterConfig: applyWaterPresetConfig('waterfall', wfObj.mesh3d?.waterConfig, false),
+                      };
+                      const updatedObjs = s.objects.map((o) => {
+                        if (!o.animStateMachine) return o;
+                        const fsmRes = ensureWaterSwimFsmStates(
+                          o.animStateMachine,
+                          o.mesh3d?.clipNames ?? [],
+                          createId
+                        );
+                        return fsmRes.changed ? { ...o, animStateMachine: fsmRes.config } : o;
+                      });
+                      return {
+                        ...s,
+                        objects: [...updatedObjs, wfObj],
+                      };
+                    })
                   }
-                  className="inline-flex items-center justify-center gap-1 rounded border border-lime-500/40 bg-lime-600/15 px-2 py-1 text-[11px] font-medium text-lime-200 hover:bg-lime-600/25"
+                  className="inline-flex items-center justify-center gap-1 rounded border border-sky-500/40 bg-sky-600/15 px-2 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-600/25"
                 >
-                  <Sprout className="h-3.5 w-3.5" />
-                  <span>+ Hierba Viento</span>
+                  <Waves className="h-3.5 w-3.5" />
+                  <span>+ Cascada</span>
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateScene((s) => ({
+                    ...s,
+                    objects: [
+                      ...s.objects,
+                      createGameObject('mesh_3d', s.objects, {
+                        name: 'Hierba_Viento',
+                        shape3d: 'grass_field',
+                        x3d: 0,
+                        y3d: 0,
+                        z3d: 0,
+                      }),
+                    ],
+                  }))
+                }
+                className="inline-flex items-center justify-center gap-1 rounded border border-lime-500/40 bg-lime-600/15 px-2 py-1 text-[11px] font-medium text-lime-200 hover:bg-lime-600/25"
+              >
+                <Sprout className="h-3.5 w-3.5" />
+                <span>+ Hierba Viento</span>
+              </button>
             </div>
 
             <div className="space-y-1.5 rounded border border-[#2f2f38] bg-[#151519] p-2">
@@ -4408,37 +4519,144 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               })()}
 
               {m3.shape === 'water' && (() => {
-                const wc = m3.waterConfig ?? {
-                  width: 24,
-                  depth: 24,
-                  flowX: 0.6,
-                  flowZ: 0.2,
-                  waveAmplitude: 0.14,
-                  waveSpeed: 1.8,
-                  shallowColor: '#38bdf8',
-                  deepColor: '#0c4a6e',
-                  foamIntensity: 0.85,
-                };
+                const wc = m3.waterConfig ?? applyWaterPresetConfig('ocean_beach');
                 const patchWater = (p: Partial<typeof wc>) => patchM3({ waterConfig: { ...wc, ...p } });
-                return (
-                  <div className="space-y-1.5 rounded border border-cyan-500/30 bg-cyan-500/5 p-2">
-                    <div className="text-[10px] font-semibold uppercase tracking-wide text-cyan-300">
-                      Agua / Corriente / Espuma
+                const handleUploadTex = async (
+                  field:
+                    | 'foamTextureAssetId'
+                    | 'rippleTextureAssetId'
+                    | 'splashTextureAssetId'
+                    | 'normalTextureAssetId'
+                    | 'waterfallTextureAssetId',
+                  files: FileList | null
+                ) => {
+                  if (!files || files.length === 0 || !onImportFiles) return;
+                  const imported = await onImportFiles(Array.from(files));
+                  const first = Array.isArray(imported) ? imported[0] : null;
+                  if (first?.id) {
+                    patchWater({ [field]: first.id });
+                  }
+                };
+                const renderTexPicker = (
+                  id: string,
+                  label: string,
+                  fallbackLabel: string,
+                  field:
+                    | 'foamTextureAssetId'
+                    | 'rippleTextureAssetId'
+                    | 'splashTextureAssetId'
+                    | 'normalTextureAssetId'
+                    | 'waterfallTextureAssetId'
+                ) => (
+                  <div>
+                    <div className="flex items-center justify-between mb-0.5">
+                      <label htmlFor={id} className="block text-[9px] text-zinc-400">
+                        {label}
+                      </label>
+                      {onImportFiles && (
+                        <label
+                          className="inline-flex items-center gap-0.5 rounded bg-cyan-600/30 px-1 py-0.5 text-[8.5px] font-semibold text-cyan-200 hover:bg-cyan-500/40 cursor-pointer"
+                          title="Subir imagen personalizada desde tu dispositivo"
+                        >
+                          <Upload className="h-2.5 w-2.5" />
+                          <span>Subir</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="sr-only"
+                            onChange={(e) => {
+                              void handleUploadTex(field, e.target.files);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      )}
                     </div>
+                    <select
+                      id={id}
+                      value={(wc[field] as string | null | undefined) ?? ''}
+                      onChange={(e) => patchWater({ [field]: e.target.value || null })}
+                      className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[10px] text-zinc-100"
+                    >
+                      <option value="">{fallbackLabel}</option>
+                      {imageAssets.map((a) => (
+                        <option key={a.id} value={a.id}>{a.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                );
+
+                return (
+                  <div className="space-y-2 rounded border border-cyan-500/30 bg-cyan-500/5 p-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-semibold uppercase tracking-wide text-cyan-300">
+                        Agua Dinámica / Orilla / Cascada
+                      </span>
+                      <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-cyan-200">
+                        {WATER_PRESETS[(wc.preset && wc.preset !== 'custom' ? wc.preset : 'ocean_beach') as keyof typeof WATER_PRESETS]?.label ?? 'Personalizado'}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="text-[9.5px] text-zinc-400">Presets profesionales</div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {Object.values(WATER_PRESETS).map((pr) => {
+                          const isActive = wc.preset === pr.id;
+                          return (
+                            <button
+                              key={pr.id}
+                              type="button"
+                              title={pr.description}
+                              onClick={() => patchM3({ waterConfig: applyWaterPresetConfig(pr.id, wc, false) })}
+                              className={`rounded border px-1.5 py-1 text-[9.5px] font-semibold transition-colors ${
+                                isActive
+                                  ? 'border-cyan-400 bg-cyan-500/25 text-white'
+                                  : 'border-[#32323c] bg-[#141416] text-zinc-300 hover:border-cyan-500/50 hover:text-white'
+                              }`}
+                            >
+                              {pr.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-2 gap-1.5">
-                      <NumberField id="wat-w" label="Ancho" value={wc.width} min={4} max={200} onChange={(width) => patchWater({ width })} />
-                      <NumberField id="wat-d" label="Fondo" value={wc.depth} min={4} max={200} onChange={(depth) => patchWater({ depth })} />
+                      <NumberField id="wat-w" label="Ancho" value={wc.width} min={2} max={240} onChange={(width) => patchWater({ width })} />
+                      <NumberField id="wat-d" label={wc.preset === 'waterfall' ? 'Alto caída' : 'Fondo'} value={wc.depth} min={2} max={240} onChange={(depth) => patchWater({ depth })} />
                       <NumberField id="wat-fx" label="Flujo X" value={wc.flowX} min={-5} max={5} step={0.1} onChange={(flowX) => patchWater({ flowX })} />
                       <NumberField id="wat-fz" label="Flujo Z" value={wc.flowZ} min={-5} max={5} step={0.1} onChange={(flowZ) => patchWater({ flowZ })} />
-                      <NumberField id="wat-amp" label="Olas" value={wc.waveAmplitude} min={0} max={1.5} step={0.02} onChange={(waveAmplitude) => patchWater({ waveAmplitude })} />
+                      <NumberField id="wat-amp" label="Altura olas" value={wc.waveAmplitude} min={0} max={1.5} step={0.02} onChange={(waveAmplitude) => patchWater({ waveAmplitude })} />
+                      <NumberField id="wat-wspd" label="Vel. olas" value={wc.waveSpeed} min={0.1} max={6} step={0.1} onChange={(waveSpeed) => patchWater({ waveSpeed })} />
                       <NumberField id="wat-foam" label="Espuma" value={wc.foamIntensity} min={0} max={2} step={0.05} onChange={(foamIntensity) => patchWater({ foamIntensity })} />
-                      <NumberField id="wat-drag" label="Arrastre" value={wc.buoyancyDrag ?? 1.2} min={0.1} max={5} step={0.1} onChange={(buoyancyDrag) => patchWater({ buoyancyDrag })} />
+                      <NumberField id="wat-drag" label="Arrastre / Flote" value={wc.buoyancyDrag ?? 1.2} min={0.1} max={5} step={0.1} onChange={(buoyancyDrag) => patchWater({ buoyancyDrag })} />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5 border-t border-cyan-500/20 pt-1.5">
+                      <NumberField id="wat-shore-w" label="Espuma orilla" value={wc.shoreFoamWidth ?? 1.6} min={0} max={6} step={0.1} onChange={(shoreFoamWidth) => patchWater({ shoreFoamWidth })} />
+                      <NumberField id="wat-shore-spd" label="Vel. rompiente" value={wc.shoreWaveSpeed ?? 1.4} min={0.1} max={5} step={0.1} onChange={(shoreWaveSpeed) => patchWater({ shoreWaveSpeed })} />
+                      <NumberField id="wat-fscale" label="Escala espuma" value={wc.foamScale ?? 1.2} min={0.4} max={3.5} step={0.1} onChange={(foamScale) => patchWater({ foamScale })} />
+                      <NumberField id="wat-caust" label="Cáusticas" value={wc.causticsIntensity ?? 0.8} min={0} max={2} step={0.05} onChange={(causticsIntensity) => patchWater({ causticsIntensity })} />
+                      <NumberField id="wat-fres" label="Fresnel cielo" value={wc.fresnelIntensity ?? 0.9} min={0} max={2} step={0.05} onChange={(fresnelIntensity) => patchWater({ fresnelIntensity })} />
+                      <NumberField id="wat-opac" label="Opacidad" value={wc.transparency ?? 0.84} min={0.25} max={1} step={0.02} onChange={(transparency) => patchWater({ transparency })} />
+                    </div>
+
+                    {wc.preset === 'waterfall' && (
+                      <div className="grid grid-cols-2 gap-1.5 rounded border border-sky-500/30 bg-sky-500/10 p-1.5">
+                        <NumberField id="wat-wf-curve" label="Curva caída" value={wc.waterfallCurve ?? 0.45} min={0.05} max={1.5} step={0.05} onChange={(waterfallCurve) => patchWater({ waterfallCurve })} />
+                        <NumberField id="wat-wf-mist" label="Neblina base" value={wc.waterfallMistIntensity ?? 1.25} min={0} max={3} step={0.1} onChange={(waterfallMistIntensity) => patchWater({ waterfallMistIntensity })} />
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-1.5 items-center">
+                      <div className="text-[10px] text-zinc-400">Colores Somero / Profundo</div>
                       <div className="grid grid-cols-2 gap-1">
                         <input type="color" aria-label="Color agua superficial" value={wc.shallowColor} onChange={(e) => patchWater({ shallowColor: e.target.value })} className="h-7 w-full rounded border border-[#32323c] bg-[#141416] p-0.5" />
                         <input type="color" aria-label="Color agua profunda" value={wc.deepColor} onChange={(e) => patchWater({ deepColor: e.target.value })} className="h-7 w-full rounded border border-[#32323c] bg-[#141416] p-0.5" />
                       </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-1.5 text-[11px] text-zinc-200 pt-1">
+
+                    <div className="grid grid-cols-2 gap-1.5 text-[11px] text-zinc-200 pt-0.5">
                       <label className="flex items-center gap-1.5 cursor-pointer">
                         <input
                           type="checkbox"
@@ -4522,65 +4740,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     </div>
                     <div className="space-y-1.5 border-t border-cyan-500/20 pt-1.5">
                       <div className="text-[10px] font-medium text-cyan-200">
-                        Texturas de Agua (Espuma, Ondas, Salpicadura y Normals)
+                        Texturas Personalizadas (Espuma, Orilla, Ripples y Cascada)
                       </div>
                       <div className="grid grid-cols-2 gap-1.5">
-                        <div>
-                          <label htmlFor="wat-foam-tex" className="block text-[9px] text-zinc-400">Textura Espuma</label>
-                          <select
-                            id="wat-foam-tex"
-                            value={wc.foamTextureAssetId ?? ''}
-                            onChange={(e) => patchWater({ foamTextureAssetId: e.target.value || null })}
-                            className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[10px] text-zinc-100"
-                          >
-                            <option value="">Procedural (espuma)</option>
-                            {imageAssets.map((a) => (
-                              <option key={a.id} value={a.id}>{a.name}</option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <label htmlFor="wat-rip-tex" className="block text-[9px] text-zinc-400">Textura Ondas/Ripples</label>
-                          <select
-                            id="wat-rip-tex"
-                            value={wc.rippleTextureAssetId ?? ''}
-                            onChange={(e) => patchWater({ rippleTextureAssetId: e.target.value || null })}
-                            className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[10px] text-zinc-100"
-                          >
-                            <option value="">Procedural (anillos)</option>
-                            {imageAssets.map((a) => (
-                              <option key={a.id} value={a.id}>{a.name}</option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <label htmlFor="wat-spl-tex" className="block text-[9px] text-zinc-400">Textura Salpicadura</label>
-                          <select
-                            id="wat-spl-tex"
-                            value={wc.splashTextureAssetId ?? ''}
-                            onChange={(e) => patchWater({ splashTextureAssetId: e.target.value || null })}
-                            className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[10px] text-zinc-100"
-                          >
-                            <option value="">Procedural (gotas)</option>
-                            {imageAssets.map((a) => (
-                              <option key={a.id} value={a.id}>{a.name}</option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <label htmlFor="wat-nrm-tex" className="block text-[9px] text-zinc-400">Normal Map Agua</label>
-                          <select
-                            id="wat-nrm-tex"
-                            value={wc.normalTextureAssetId ?? ''}
-                            onChange={(e) => patchWater({ normalTextureAssetId: e.target.value || null })}
-                            className="w-full rounded border border-[#32323c] bg-[#141416] px-1.5 py-1 text-[10px] text-zinc-100"
-                          >
-                            <option value="">Procedural (micro-olas)</option>
-                            {imageAssets.map((a) => (
-                              <option key={a.id} value={a.id}>{a.name}</option>
-                            ))}
-                          </select>
-                        </div>
+                        {renderTexPicker('wat-foam-tex', 'Textura Espuma', 'Procedural (espuma)', 'foamTextureAssetId')}
+                        {renderTexPicker('wat-rip-tex', 'Textura Ondas/Ripples', 'Procedural (anillos)', 'rippleTextureAssetId')}
+                        {renderTexPicker('wat-spl-tex', 'Textura Salpicadura', 'Procedural (gotas)', 'splashTextureAssetId')}
+                        {renderTexPicker('wat-nrm-tex', 'Normal Map Agua', 'Procedural (micro-olas)', 'normalTextureAssetId')}
+                        {wc.preset === 'waterfall' && renderTexPicker('wat-wf-tex', 'Textura Chorros Cascada', 'Procedural (cascada)', 'waterfallTextureAssetId')}
                       </div>
                     </div>
                   </div>

@@ -72,6 +72,10 @@ import {
 import { pickInteractiveUiAt } from '../../engine/renderer2d/hitTest';
 import { PixiStageRenderer } from '../../engine/renderer2d/PixiStageRenderer';
 import { RuntimeSceneManager } from '../../engine/runtime/sceneManager';
+import {
+  computeRulesOverlaySignature,
+  planFixedStepPacing,
+} from '../../engine/runtime/framePacing';
 import { FIXED_DT, type InputState } from '../../engine/runtime/stepGameSimulation';
 import { type WidgetBridgeCallbacks } from '../../engine/scripting/scriptRuntime';
 import { buildModularGeometry } from '../../engine/three3d/geometryBuilders';
@@ -88,6 +92,7 @@ import {
   type SoftBodyMeshDeformerHandle,
 } from '../../engine/three3d/softBodyMeshDeformer';
 import {
+  buildSceneWaterDepthTexture,
   computeDayNightLighting,
   createSkyDomeMesh,
   createWaterSurfaceMesh,
@@ -999,6 +1004,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       let lastHudSig = '';
       let lastVarsSig = '';
       let lastUiOvSig = '';
+      let last2dRulesSig = '';
 
       const loop = (now: number) => {
         if (!mounted) return;
@@ -1151,7 +1157,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             const twText = rs.activeTypewriter
               ? rs.activeTypewriter.fullText.slice(0, Math.floor(rs.activeTypewriter.elapsed * Math.max(1, rs.activeTypewriter.charsPerSec)))
               : null;
-            setRulesOverlay({
+            const rulesInput = {
               weather: rs.weather,
               letterboxEnabled: rs.letterboxEnabled,
               cameraFadeAlpha: rs.cameraFade?.alpha ?? 0,
@@ -1160,10 +1166,20 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               activeDialogueChoice: rs.activeDialogueChoice,
               activeSubtitle: rs.activeSubtitle?.text ?? null,
               typewriterText: twText,
-              floatingNumbers: rs.floatingNumbers.map((f) => ({ id: f.id, x: f.x, y: f.y, value: f.value, color: f.color })),
+              floatingNumbers: rs.floatingNumbers,
               gameOutcome: rs.gameOutcome,
               gameOutcomeMessage: rs.gameOutcomeMessage,
-            });
+            };
+            const rulesSig = computeRulesOverlaySignature(rulesInput);
+            if (rulesSig !== last2dRulesSig) {
+              last2dRulesSig = rulesSig;
+              setRulesOverlay({
+                ...rulesInput,
+                floatingNumbers: rs.floatingNumbers.map((f) => ({ id: f.id, x: f.x, y: f.y, value: f.value, color: f.color })),
+              });
+            }
+          } else if (last2dRulesSig !== '') {
+            last2dRulesSig = '';
           }
 
           if (showLiveInspectorRef.current) {
@@ -1388,6 +1404,21 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     const sbSyncQuat = new THREE.Quaternion();
     const sbSyncRigid = new THREE.Matrix4();
     const sbUnitOne = new THREE.Vector3(1, 1, 1);
+    const simObjByIdPool = new Map<string, ReturnType<typeof createSimulation3DState>['objects'][number]>();
+    const vegCandidatesPool: VegetationActorCandidate[] = [];
+    const waterTargetIdsPool = new Set<string>();
+    const occludedMeshesPool = new Set<THREE.Mesh>();
+    const fadeCandidateRootsPool: THREE.Object3D[] = [];
+    const camFadeSegVec = new THREE.Vector3();
+    const camFadeToObjVec = new THREE.Vector3();
+    const CAM_FADE_RAY_OFFSETS: ReadonlyArray<readonly [number, number]> = [
+      [0, 0],
+      [0.36, 0],
+      [-0.36, 0],
+      [0, 0.28],
+      [0, -0.22],
+    ];
+    let sourceObjectMap3d = buildObjectMap(initialBase3d.objects);
 
     const getLocalCullBounds = (rootNode: THREE.Object3D): { cx: number; cy: number; cz: number; r: number } => {
       const cached = rootNode.userData.__nxLocalCullCache as
@@ -1462,19 +1493,15 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         const origTransparent = Boolean(m.userData.__nxOrigTransparent ?? false);
         const origDepthWrite = Boolean(m.userData.__nxOrigDepthWrite ?? true);
         if (restoreOriginal) {
-          const changedTrans = m.transparent !== origTransparent;
           m.opacity = origOpacity;
           m.transparent = origTransparent;
           m.depthWrite = origDepthWrite;
-          if (changedTrans) m.needsUpdate = true;
         } else {
           const targetOp = Math.min(origOpacity, Math.max(0, Math.min(1, alpha)));
           const needTrans = origTransparent || targetOp < 0.995;
-          const changedTrans = m.transparent !== needTrans;
           m.transparent = needTrans;
           m.opacity = targetOp;
           m.depthWrite = targetOp > 0.92 ? origDepthWrite : false;
-          if (changedTrans) m.needsUpdate = true;
         }
       }
     };
@@ -1563,7 +1590,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     let sim3d!: ReturnType<typeof createSimulation3DState>;
     let activeSkyRef: {
       mesh: THREE.Mesh;
-      uniforms: { uZenith: { value: THREE.Color }; uHorizon: { value: THREE.Color }; uTime: { value: number }; uClouds: { value: number } };
+      uniforms: ReturnType<typeof createSkyDomeMesh>['uniforms'];
       sun: THREE.DirectionalLight;
       hemi: THREE.HemisphereLight | null;
       ambient: THREE.AmbientLight;
@@ -1907,6 +1934,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
       for (const r of ripplePool) r.active = false;
       activeSkyRef = null;
       syncedSpawnVersion = 0;
+      sourceObjectMap3d = buildObjectMap(targetScene.objects);
 
       threeScene.background = new THREE.Color(targetScene.backgroundColor || '#131622');
       threeScene.environment = envTarget.texture;
@@ -2006,7 +2034,16 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         const skyRes = createSkyDomeMesh(
           dnInit.zenithColor,
           dnInit.horizonColor,
-          lighting.cloudsEnabled !== false
+          {
+            cloudsEnabled: lighting.cloudsEnabled !== false,
+            cloudDensity: lighting.cloudDensity ?? 0.55,
+            cloudSpeed: lighting.cloudSpeed ?? 0.006,
+            cloudScale: lighting.cloudScale ?? 1.0,
+            cloudOpacity: lighting.cloudOpacity ?? 0.55,
+            cloudTint: lighting.cloudTint ?? '#f8fafc',
+            sunPosition: dnInit.sunPosition,
+            duskWeight: dnInit.duskWeight,
+          }
         );
         skyRes.mesh.visible = !lighting.skyDomeAssetId;
         disposer.trackGeometry(skyRes.mesh.geometry);
@@ -2174,9 +2211,15 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             };
             const waterFoamTex = resolveLinearAssetTex(wCfg.foamTextureAssetId, true) ?? getProceduralWaterFoamTexture();
             const waterNormalTex = resolveLinearAssetTex(wCfg.normalTextureAssetId, false) ?? getProceduralWaterNormalTexture();
+            const waterFallTex = resolveLinearAssetTex(wCfg.waterfallTextureAssetId, true);
+            const waterDepthTex = buildSceneWaterDepthTexture(targetScene, obj);
+            if (waterDepthTex) disposer.trackTexture(waterDepthTex);
             const waterRes = createWaterSurfaceMesh(wCfg, obstaclePositions, {
               foamTexture: waterFoamTex,
               normalTexture: waterNormalTex,
+              waterfallTexture: waterFallTex,
+              depthTexture: waterDepthTex,
+              waterWorldPos: { x: obj.transform3d?.x ?? 0, z: obj.transform3d?.z ?? 0 },
             });
             waterRes.mesh.userData.objectId = obj.id;
             disposer.trackGeometry(waterRes.mesh.geometry);
@@ -3354,6 +3397,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     let last3dHudSig = '';
     let last3dVarsSig = '';
     let last3dUiOvSig = '';
+    let last3dRulesSig = '';
     let lastTime = performance.now();
     let hudTimer = 0;
     let frameAcc = 0;
@@ -3424,11 +3468,12 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         if (dashNow && !touchBtnsRef.current.prevDash) justPressedKeys.add('ShiftLeft');
         touchBtnsRef.current.prevDash = dashNow;
 
-        sim3dAccumulator = Math.min(0.1, sim3dAccumulator + dt);
-        let subSteps = 0;
-        while (sim3dAccumulator >= FIXED_3D_DT && subSteps < 4) {
+        const pacing = planFixedStepPacing(sim3dAccumulator, dt, FIXED_3D_DT, 3, 0.055);
+        sim3dAccumulator = pacing.nextAccumulator;
+        const subSteps = pacing.steps;
+        for (let stepIdx = 0; stepIdx < subSteps; stepIdx++) {
           sim3d.step({
-            dt: FIXED_3D_DT,
+            dt: pacing.stepDt,
             heldKeys,
             justPressedKeys,
             moveAxisX: mx,
@@ -3439,8 +3484,6 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           justPressedKeys.clear();
           orbitYawDelta = 0;
           orbitPitchDelta = 0;
-          sim3dAccumulator -= FIXED_3D_DT;
-          subSteps++;
         }
         if (subSteps === 0 && (orbitYawDelta !== 0 || orbitPitchDelta !== 0)) {
           sim3d.cameraState.orbitYawDeg += orbitYawDelta;
@@ -3473,6 +3516,8 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             const dn = computeDayNightLighting(activeSkyRef.lighting, curHour);
             activeSkyRef.uniforms.uZenith.value.set(dn.zenithColor);
             activeSkyRef.uniforms.uHorizon.value.set(dn.horizonColor);
+            activeSkyRef.uniforms.uSunDir.value.set(...dn.sunDirection);
+            activeSkyRef.uniforms.uDusk.value = dn.duskWeight;
             activeSkyRef.sun.color.set(dn.sunColor);
             activeSkyRef.sun.intensity = dn.sunIntensity;
             activeSkyRef.sun.position.set(...dn.sunPosition);
@@ -3495,42 +3540,50 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           }
         }
 
-        const vegCandidates: VegetationActorCandidate[] = [];
-        for (const o of sim3d.objects) {
-          if (!o.visible) continue;
-          const isPlayer = Boolean(playerActor && o.id === playerActor.id);
-          const isDyn = Boolean(
-            isPlayer ||
-              o.source.vehicle?.enabled ||
-              o.source.aiAgent?.enabled ||
-              o.source.physics3d?.bodyType === 'dynamic' ||
-              o.source.components.some(
-                (c) =>
-                  c.enabled &&
-                  (c.type === 'chase_player' ||
-                    c.type === 'patrol' ||
-                    c.type === 'wander' ||
-                    c.type === 'ai.enemy_chaser')
-              )
-          );
-          const sx = Math.abs(o.t3.sx ?? 1);
-          const sz = Math.abs(o.t3.sz ?? 1);
-          vegCandidates.push({
-            id: o.id,
-            x: o.t3.x,
-            y: o.t3.y,
-            z: o.t3.z,
-            radius: Math.max(0.55, Math.min(3.5, Math.max(sx, sz) * 0.75)),
-            isPlayer,
-            isDynamic: isDyn,
-          });
-        }
-        for (const fh of activeFoliageHandles) {
-          const interacting = resolveVegetationInteractingActors(fh.resolvedConfig, vegCandidates);
-          fh.update(simElapsed, dt, camera.position, interacting, camera);
+        if (activeFoliageHandles.length > 0) {
+          vegCandidatesPool.length = 0;
+          for (let oi = 0; oi < sim3d.objects.length; oi++) {
+            const o = sim3d.objects[oi];
+            if (!o.visible) continue;
+            const isPlayer = Boolean(playerActor && o.id === playerActor.id);
+            const isDyn = Boolean(
+              isPlayer ||
+                o.source.vehicle?.enabled ||
+                o.source.aiAgent?.enabled ||
+                o.source.physics3d?.bodyType === 'dynamic' ||
+                o.source.components.some(
+                  (c) =>
+                    c.enabled &&
+                    (c.type === 'chase_player' ||
+                      c.type === 'patrol' ||
+                      c.type === 'wander' ||
+                      c.type === 'ai.enemy_chaser')
+                )
+            );
+            const sx = Math.abs(o.t3.sx ?? 1);
+            const sz = Math.abs(o.t3.sz ?? 1);
+            vegCandidatesPool.push({
+              id: o.id,
+              x: o.t3.x,
+              y: o.t3.y,
+              z: o.t3.z,
+              radius: Math.max(0.55, Math.min(3.5, Math.max(sx, sz) * 0.75)),
+              isPlayer,
+              isDynamic: isDyn,
+            });
+          }
+          for (const fh of activeFoliageHandles) {
+            const interacting = resolveVegetationInteractingActors(fh.resolvedConfig, vegCandidatesPool);
+            fh.update(simElapsed, dt, camera.position, interacting, camera);
+          }
         }
 
-        const simObjById = new Map(sim3d.objects.map((o) => [o.id, o]));
+        simObjByIdPool.clear();
+        for (let oi = 0; oi < sim3d.objects.length; oi++) {
+          const so = sim3d.objects[oi];
+          simObjByIdPool.set(so.id, so);
+        }
+        const simObjById = simObjByIdPool;
 
         // Sincronizar Cuerpos Blandos directamente sobre las mallas reales del escenario
         for (const [sbId, sbSim] of sim3d.softBodySims.entries()) {
@@ -3594,8 +3647,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                     ? (proceduralSplashTex ?? proceduralRippleTex)
                     : proceduralRippleTex;
             if (rmMat.map !== (customRip ?? null)) {
+              const hadMap = Boolean(rmMat.map);
               rmMat.map = customRip ?? null;
-              rmMat.needsUpdate = true;
+              if (hadMap !== Boolean(rmMat.map)) rmMat.needsUpdate = true;
             }
           }
         }
@@ -3690,8 +3744,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               const slotInfo = fpSys.slotTextures.get(dec.slotKey);
               const dMat = dm.material as THREE.MeshBasicMaterial;
               if (slotInfo && dMat.map !== slotInfo.tex) {
+                const hadMap = Boolean(dMat.map);
                 dMat.map = slotInfo.tex;
-                dMat.needsUpdate = true;
+                if (hadMap !== Boolean(dMat.map)) dMat.needsUpdate = true;
               }
               dm.position.set(dec.x, dec.y, dec.z);
               fpNormVec.set(dec.normalX, dec.normalY, dec.normalZ).normalize();
@@ -3708,17 +3763,18 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         for (const wObj of cachedWaterObjs) {
           if (!wObj.visible) continue;
           const wCfg = wObj.source.mesh3d!.waterConfig!;
-          if (wCfg.enableWakeTrail === false) continue;
-          const targetIds = new Set<string>(wCfg.interactingEntities ?? []);
-          if (targetIds.size === 0 && playerActor) targetIds.add(playerActor.id);
-          for (const [vid, vs] of sim3d.vehicleSims.entries()) {
-            const vSource = sim3d.objects.find((o) => o.id === vid);
-            if (vSource?.source.vehicle?.vehicleKind === 'boat') targetIds.add(vid);
-            void vs;
+          if (wCfg.preset === 'waterfall' || wCfg.enableWakeTrail === false) continue;
+          waterTargetIdsPool.clear();
+          const listIds = wCfg.interactingEntities ?? [];
+          for (let ii = 0; ii < listIds.length; ii++) waterTargetIdsPool.add(listIds[ii]);
+          if (waterTargetIdsPool.size === 0 && playerActor) waterTargetIdsPool.add(playerActor.id);
+          for (const [vid] of sim3d.vehicleSims.entries()) {
+            const vSource = simObjById.get(vid);
+            if (vSource?.source.vehicle?.vehicleKind === 'boat') waterTargetIdsPool.add(vid);
           }
-          for (const eid of targetIds) {
-            const ent = sim3d.objects.find((o) => o.id === eid && o.visible);
-            if (!ent) continue;
+          for (const eid of waterTargetIdsPool) {
+            const ent = simObjById.get(eid);
+            if (!ent || !ent.visible) continue;
             const waveY = sampleWaterWaveHeightAt(
               { id: wObj.id, x: wObj.t3.x, y: wObj.t3.y, z: wObj.t3.z, config: wCfg },
               ent.t3.x,
@@ -3750,7 +3806,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
 
         // Sincronizar ruedas procedurales, ruedas hijas compuestas y hélices de Vehículos 3D
         for (const [vehId, vState] of sim3d.vehicleSims.entries()) {
-          const vObj = sim3d.objects.find((o) => o.id === vehId);
+          const vObj = simObjById.get(vehId);
           const parts = vObj?.source.vehicle?.parts;
           const wMeshes = vehicleWheelVisuals.get(vehId);
           if (wMeshes) {
@@ -3773,10 +3829,11 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             const cosTilt = Math.max(0.35, cosR * cosP);
             const minLocalY = -(restLen * 1.45 + 0.35);
             const maxLocalY = restLen * 0.45 + 0.35;
-            partIds.forEach((pid, idx) => {
-              if (!pid) return;
+            for (let idx = 0; idx < partIds.length; idx++) {
+              const pid = partIds[idx];
+              if (!pid) continue;
               const pNode = meshBindings.get(pid);
-              const pState = sim3d.objects.find((o) => o.id === pid);
+              const pState = simObjById.get(pid);
               const w = vState.wheels[idx];
               if (pNode && pState && w) {
                 const targetLocalY =
@@ -3794,10 +3851,10 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                 wSteerQ.setFromAxisAngle(wAxisY, -w.steerAngleRad);
                 pNode.quaternion.copy(wSteerQ).multiply(wSpinQ).multiply(wBaseQ);
               }
-            });
+            }
             if (parts.propellerId) {
               const propNode = meshBindings.get(parts.propellerId);
-              const propState = sim3d.objects.find((o) => o.id === parts.propellerId);
+              const propState = simObjById.get(parts.propellerId);
               if (propNode && propState) {
                 if (vObj?.source.vehicle?.vehicleKind === 'helicopter') {
                   propNode.rotation.set(
@@ -3818,7 +3875,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             }
             if (parts.tailRotorId) {
               const tailNode = meshBindings.get(parts.tailRotorId);
-              const tailState = sim3d.objects.find((o) => o.id === parts.tailRotorId);
+              const tailState = simObjById.get(parts.tailRotorId);
               if (tailNode && tailState) {
                 tailNode.rotation.set(
                   vState.propellerSpinRad * 2.1,
@@ -4005,7 +4062,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
 
             if (showObj && !skipFrustumObj) {
               const cBounds = getLocalCullBounds(mesh);
-              const wPose = objState.source.parentId ? getWorldTransform3D(objState.source, buildObjectMap(currentScene3d.objects)) : objState.t3;
+              const wPose = objState.source.parentId ? getWorldTransform3D(objState.source, sourceObjectMap3d) : objState.t3;
               const maxSc = Math.max(
                 1.0,
                 Math.abs(wPose.sx || 1),
@@ -4234,8 +4291,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             const tex = getParticleTexture(pt.textureAssetId, pt.cols || 1, pt.rows || 1, frameIdx);
             const mat = sp.material as THREE.SpriteMaterial;
             if (tex && mat.map !== tex) {
+              const hadMap = Boolean(mat.map);
               mat.map = tex;
-              mat.needsUpdate = true;
+              if (hadMap !== Boolean(mat.map)) mat.needsUpdate = true;
             }
             mat.color.set(pt.color || pt.colorStart || '#ffffff');
             mat.opacity = Math.max(0, Math.min(1, pt.alpha));
@@ -4280,20 +4338,20 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
         // Raycasting de oclusión en interiores: desvanece gradualmente techos y paredes entre cámara y jugador
         {
           const activeCamObjFade =
-            sim3d.objects.find((o) => o.id === sim3d.cameraState.activeCameraId) ??
+            (sim3d.cameraState.activeCameraId ? simObjById.get(sim3d.cameraState.activeCameraId) : undefined) ??
             sim3d.objects.find((o) => o.type === 'camera_3d') ??
             null;
           const activeCamCfgFade = activeCamObjFade?.source.camera3d ?? currentScene3d.cameraConfig?.smartCamera;
           const fadeEnabled = activeCamCfgFade?.interiorFadeEnabled !== false;
           const fadeMode = activeCamCfgFade?.mode ?? 'smooth_follow';
           const fadeTargetAlpha = Math.max(0, Math.min(1, activeCamCfgFade?.interiorFadeOpacity ?? 0.25));
-          const occludedThisFrame = new Set<THREE.Mesh>();
+          occludedMeshesPool.clear();
 
           if (fadeEnabled && fadeMode !== 'first_person' && fadeTargetAlpha < 0.99) {
             const fadeTgtRef = activeCamCfgFade?.targetObjectId;
             const fadeTgtObj =
               (fadeTgtRef
-                ? sim3d.objects.find((o) => o.id === fadeTgtRef || o.name === fadeTgtRef)
+                ? (simObjById.get(fadeTgtRef) ?? sim3d.objects.find((o) => o.name === fadeTgtRef))
                 : null) ?? playerActor;
             const mountedVehId = sim3d.getMountedActorId?.() ?? null;
             const tgtMinY = fadeTgtObj ? fadeTgtObj.t3.y + 0.25 : cs.lookAtY - 0.55;
@@ -4303,41 +4361,62 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               camFadeOrigin.set(cs.lookAtX, cs.lookAtY, cs.lookAtZ);
             }
 
-            const candidateRoots: THREE.Object3D[] = [];
-            for (const cand of sim3d.objects) {
-              if (!cand.visible || cand.type !== 'mesh_3d') continue;
-              if (fadeTgtObj && cand.id === fadeTgtObj.id) continue;
-              if (mountedVehId && cand.id === mountedVehId) continue;
-              const cm3 = cand.source.mesh3d;
-              if (cm3?.shape === 'terrain' || cm3?.shape === 'water' || cm3?.shape === 'grass_field') continue;
-              if (cand.source.softBody?.enabled) continue;
-              const cp3 = cand.source.physics3d;
-              if (cp3?.isTrigger || cp3?.bodyType === 'dynamic' || cp3?.cameraCollision === 'never') continue;
-              if (cand.source.optimization?.fadeEnabled) continue;
-              const cMesh = meshBindings.get(cand.id);
-              if (cMesh && cMesh.visible) candidateRoots.push(cMesh);
-            }
+            camera.updateMatrixWorld();
+            camFadeForward.subVectors(camera.position, camFadeOrigin);
+            const baseDist = camFadeForward.length();
+            if (baseDist > 0.25) {
+              camFadeSegVec.subVectors(camera.position, camFadeOrigin);
+              const segLenSq = camFadeSegVec.lengthSq();
+              const maxFadeRange = Math.max(6, baseDist + 4.5);
 
-            if (candidateRoots.length > 0) {
-              camera.updateMatrixWorld(true);
-              camFadeForward.subVectors(camera.position, camFadeOrigin);
-              const baseDist = camFadeForward.length();
-              if (baseDist > 0.25) {
+              fadeCandidateRootsPool.length = 0;
+              for (let ci = 0; ci < sim3d.objects.length; ci++) {
+                const cand = sim3d.objects[ci];
+                if (!cand.visible || cand.type !== 'mesh_3d') continue;
+                if (fadeTgtObj && cand.id === fadeTgtObj.id) continue;
+                if (mountedVehId && cand.id === mountedVehId) continue;
+                const cm3 = cand.source.mesh3d;
+                if (cm3?.shape === 'terrain' || cm3?.shape === 'water' || cm3?.shape === 'grass_field') continue;
+                if (cand.source.softBody?.enabled) continue;
+                const cp3 = cand.source.physics3d;
+                if (cp3?.isTrigger || cp3?.bodyType === 'dynamic' || cp3?.cameraCollision === 'never') continue;
+                if (cand.source.optimization?.fadeEnabled) continue;
+                const cMesh = meshBindings.get(cand.id);
+                if (!cMesh || !cMesh.visible) continue;
+
+                // Descarte espacial grueso antes del raycast triángulo a triángulo
+                const cb = getLocalCullBounds(cMesh);
+                const maxSc = Math.max(1, Math.abs(cand.t3.sx || 1), Math.abs(cand.t3.sy || 1), Math.abs(cand.t3.sz || 1));
+                const boundRad = Math.max(2.0, cb.r * maxSc + 1.2);
+                const wx = cand.t3.x + cb.cx * (cand.t3.sx || 1);
+                const wy = cand.t3.y + cb.cy * (cand.t3.sy || 1);
+                const wz = cand.t3.z + cb.cz * (cand.t3.sz || 1);
+                camFadeToObjVec.set(wx - camFadeOrigin.x, wy - camFadeOrigin.y, wz - camFadeOrigin.z);
+                const projT = Math.max(0, Math.min(1, camFadeToObjVec.dot(camFadeSegVec) / segLenSq));
+                const perpDx = camFadeToObjVec.x - camFadeSegVec.x * projT;
+                const perpDy = camFadeToObjVec.y - camFadeSegVec.y * projT;
+                const perpDz = camFadeToObjVec.z - camFadeSegVec.z * projT;
+                const nearCamSeg = perpDx * perpDx + perpDy * perpDy + perpDz * perpDz <= boundRad * boundRad;
+                const nearOverhead =
+                  camera.position.y > camFadeOrigin.y + 0.35 &&
+                  Math.hypot(wx - camFadeOrigin.x, wz - camFadeOrigin.z) <= boundRad + 1.2 &&
+                  wy >= camFadeOrigin.y - boundRad &&
+                  wy <= camFadeOrigin.y + maxFadeRange + boundRad;
+                if (nearCamSeg || nearOverhead) {
+                  fadeCandidateRootsPool.push(cMesh);
+                }
+              }
+
+              if (fadeCandidateRootsPool.length > 0) {
                 camFadeForward.multiplyScalar(1 / baseDist);
                 camFadeRight.crossVectors(camFadeForward, camFadeWorldUp);
                 if (camFadeRight.lengthSq() < 1e-4) camFadeRight.set(1, 0, 0);
                 else camFadeRight.normalize();
                 camFadeUp.crossVectors(camFadeRight, camFadeForward).normalize();
 
-                const rayOffsets: Array<[number, number]> = [
-                  [0, 0],
-                  [0.36, 0],
-                  [-0.36, 0],
-                  [0, 0.28],
-                  [0, -0.22],
-                ];
-                for (let ri = 0; ri < rayOffsets.length; ri++) {
-                  const [oxR, oyU] = rayOffsets[ri];
+                for (let ri = 0; ri < CAM_FADE_RAY_OFFSETS.length; ri++) {
+                  const oxR = CAM_FADE_RAY_OFFSETS[ri][0];
+                  const oyU = CAM_FADE_RAY_OFFSETS[ri][1];
                   camFadeSampleTarget
                     .copy(camera.position)
                     .addScaledVector(camFadeRight, oxR)
@@ -4349,12 +4428,12 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                   camFadeRaycaster.set(camFadeOrigin, camFadeDir);
                   camFadeRaycaster.near = 0.08;
                   camFadeRaycaster.far = Math.max(0.15, segLen - 0.12);
-                  const hits = camFadeRaycaster.intersectObjects(candidateRoots, true);
+                  const hits = camFadeRaycaster.intersectObjects(fadeCandidateRootsPool, true);
                   for (let hi = 0; hi < hits.length; hi++) {
                     const hitObj = hits[hi].object as THREE.Mesh;
                     if (!hitObj?.isMesh) continue;
                     if (hits[hi].point.y < tgtMinY) continue;
-                    occludedThisFrame.add(hitObj);
+                    occludedMeshesPool.add(hitObj);
                   }
                 }
 
@@ -4363,11 +4442,11 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                   camFadeRaycaster.set(camFadeOrigin, camFadeWorldUp);
                   camFadeRaycaster.near = 0.15;
                   camFadeRaycaster.far = 5.5;
-                  const roofHits = camFadeRaycaster.intersectObjects(candidateRoots, true);
+                  const roofHits = camFadeRaycaster.intersectObjects(fadeCandidateRootsPool, true);
                   for (let rhi = 0; rhi < roofHits.length; rhi++) {
                     const rMesh = roofHits[rhi].object as THREE.Mesh;
                     if (rMesh?.isMesh && roofHits[rhi].point.y < camera.position.y - 0.12) {
-                      occludedThisFrame.add(rMesh);
+                      occludedMeshesPool.add(rMesh);
                     }
                   }
                 }
@@ -4375,13 +4454,13 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             }
           }
 
-          occludedThisFrame.forEach((m) => {
+          occludedMeshesPool.forEach((m) => {
             if (!interiorFadingMeshes.has(m)) {
               interiorFadingMeshes.set(m, 1);
             }
           });
           for (const [fMesh, curA] of interiorFadingMeshes.entries()) {
-            const isOcc = occludedThisFrame.has(fMesh);
+            const isOcc = occludedMeshesPool.has(fMesh);
             const tgtA = isOcc ? fadeTargetAlpha : 1;
             const speed = isOcc ? 12 : 9;
             const nextA = curA + (tgtA - curA) * Math.min(1, dt * speed);
@@ -4474,7 +4553,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
           const twText = rs.activeTypewriter
             ? rs.activeTypewriter.fullText.slice(0, Math.floor(rs.activeTypewriter.elapsed * Math.max(1, rs.activeTypewriter.charsPerSec)))
             : null;
-          setRulesOverlay({
+          const rulesInput = {
             weather: rs.weather,
             letterboxEnabled: rs.letterboxEnabled,
             cameraFadeAlpha: rs.cameraFade?.alpha ?? 0,
@@ -4483,10 +4562,20 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
             activeDialogueChoice: rs.activeDialogueChoice,
             activeSubtitle: rs.activeSubtitle?.text ?? null,
             typewriterText: twText,
-            floatingNumbers: rs.floatingNumbers.map((f) => ({ id: f.id, x: f.x, y: f.y, value: f.value, color: f.color })),
+            floatingNumbers: rs.floatingNumbers,
             gameOutcome: rs.gameOutcome,
             gameOutcomeMessage: rs.gameOutcomeMessage,
-          });
+          };
+          const rulesSig = computeRulesOverlaySignature(rulesInput);
+          if (rulesSig !== last3dRulesSig) {
+            last3dRulesSig = rulesSig;
+            setRulesOverlay({
+              ...rulesInput,
+              floatingNumbers: rs.floatingNumbers.map((f) => ({ id: f.id, x: f.x, y: f.y, value: f.value, color: f.color })),
+            });
+          }
+        } else if (last3dRulesSig !== '') {
+          last3dRulesSig = '';
         }
 
         if (!software && adaptiveQualityEnabled) {

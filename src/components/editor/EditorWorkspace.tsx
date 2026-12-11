@@ -1716,6 +1716,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 onGroupSelected={handleGroupSelectedObjects}
                 onUngroupFolder={handleUngroupSelectedFolder}
                 onNotify={onNotify}
+                paused={isPreviewOpen}
               />
             ) : (
               <CanvasViewport

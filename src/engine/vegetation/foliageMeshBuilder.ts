@@ -55,6 +55,7 @@ const _vegSphere = new THREE.Sphere();
 const _vegVec = new THREE.Vector3();
 const _vegFwd = new THREE.Vector3();
 const _vegScaleVec = new THREE.Vector3();
+const _vegQuat = new THREE.Quaternion();
 
 function buildCrossedCardGeometry(
   width: number,
@@ -375,8 +376,8 @@ export function createUnifiedVegetationField(
       lastCamX = cx;
       lastCamZ = cz;
 
-      group.updateMatrixWorld(true);
-      group.matrixWorld.decompose(_vegVec, new THREE.Quaternion(), _vegScaleVec);
+      group.updateMatrixWorld();
+      group.matrixWorld.decompose(_vegVec, _vegQuat, _vegScaleVec);
       const groupScaleMax = Math.max(0.2, Math.abs(_vegScaleVec.x), Math.abs(_vegScaleVec.y), Math.abs(_vegScaleVec.z));
 
       let nNear = 0;
@@ -609,8 +610,8 @@ export function createUnifiedVegetationField(
         visibleChunks = 0;
         return;
       }
-      group.updateMatrixWorld(true);
-      group.matrixWorld.decompose(_vegVec, new THREE.Quaternion(), _vegScaleVec);
+      group.updateMatrixWorld();
+      group.matrixWorld.decompose(_vegVec, _vegQuat, _vegScaleVec);
       const groupScaleMax = Math.max(0.2, Math.abs(_vegScaleVec.x), Math.abs(_vegScaleVec.y), Math.abs(_vegScaleVec.z));
 
       let hasFrustum = false;

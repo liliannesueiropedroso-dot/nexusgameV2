@@ -86,12 +86,14 @@ import {
 } from '../../engine/three3d/multiTransform';
 import {
   applyTerrainSculptBrush,
+  buildSceneWaterDepthTexture,
   computeDayNightLighting,
   computeMagneticFenceSnap,
   createSkyDomeMesh,
   createWaterSurfaceMesh,
   groundHeightAt,
 } from '../../engine/three3d/terrainSystem';
+import { ensureWaterSwimFsmStates } from '../../engine/runtime/animFsmEvaluator';
 import {
   applyVegetationWindShader,
   createUnifiedVegetationField,
@@ -155,6 +157,7 @@ interface ThreeStageViewportProps {
   onGroupSelected?: (ids: string[]) => void;
   onUngroupFolder?: (folderId: string) => void;
   onNotify?: (type: 'info' | 'success' | 'error', text: string) => void;
+  paused?: boolean;
 }
 
 const DEFAULT_T3D = {
@@ -238,6 +241,12 @@ function computeLocalVisualBounds(group: THREE.Object3D, obj: GameObjectData): {
   }
   if (mCfg?.shape === 'water' && mCfg.waterConfig) {
     const wc = mCfg.waterConfig;
+    if (wc.preset === 'waterfall') {
+      return {
+        min: new THREE.Vector3(-wc.width * 0.5, -wc.depth * 0.5, -0.75),
+        max: new THREE.Vector3(wc.width * 0.5, wc.depth * 0.5, 0.75),
+      };
+    }
     return {
       min: new THREE.Vector3(-wc.width * 0.5, -0.25, -wc.depth * 0.5),
       max: new THREE.Vector3(wc.width * 0.5, 0.25, wc.depth * 0.5),
@@ -293,6 +302,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
   onGroupSelected,
   onUngroupFolder,
   onNotify,
+  paused = false,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState({ width: 1280, height: 720 });
@@ -415,6 +425,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     onCommitObjectsChange,
     onUpdateScene,
     onNotify,
+    paused,
   });
   latestRef.current = {
     scene,
@@ -439,6 +450,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     onCommitObjectsChange,
     onUpdateScene,
     onNotify,
+    paused,
   };
 
   // Inicialización única del WebGLRenderer y controles 3D
@@ -561,14 +573,17 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     };
 
     const requestRender = () => {
-      if (!mounted) return;
+      if (!mounted || latestRef.current.paused || (typeof document !== 'undefined' && document.hidden)) return;
       if (renderBusy) {
         renderDirty = true;
         return;
       }
       renderBusy = true;
       frameId = requestAnimationFrame(() => {
-        if (!mounted) return;
+        if (!mounted || latestRef.current.paused) {
+          renderBusy = false;
+          return;
+        }
         renderDirty = false;
         orbit.update();
         if (threeRef.current?.skyMesh && threeRef.current.skyMesh.visible) {
@@ -1474,7 +1489,16 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     let shaderTime = 0;
     const shaderTimerId = window.setInterval(() => {
       const ctx = threeRef.current;
-      if (!ctx || ctx.isSoftwareGl || (ctx.animatedUniforms.length === 0 && ctx.foliageHandles.length === 0 && ctx.clothPreviewSims.length === 0) || isDraggingGizmoRef.current) return;
+      if (
+        !ctx ||
+        ctx.isSoftwareGl ||
+        latestRef.current.paused ||
+        (typeof document !== 'undefined' && document.hidden) ||
+        (ctx.animatedUniforms.length === 0 && ctx.foliageHandles.length === 0 && ctx.clothPreviewSims.length === 0) ||
+        isDraggingGizmoRef.current
+      ) {
+        return;
+      }
       shaderTime += 0.033;
       for (const u of ctx.animatedUniforms) {
         u.uTime.value = shaderTime;
@@ -1664,7 +1688,16 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
 
     if (lCfg?.dayNightEnabled) {
       const dn = computeDayNightLighting(lCfg);
-      const skyRes = createSkyDomeMesh(dn.zenithColor, dn.horizonColor, lCfg.cloudsEnabled !== false);
+      const skyRes = createSkyDomeMesh(dn.zenithColor, dn.horizonColor, {
+        cloudsEnabled: lCfg.cloudsEnabled !== false,
+        cloudDensity: lCfg.cloudDensity ?? 0.55,
+        cloudSpeed: lCfg.cloudSpeed ?? 0.006,
+        cloudScale: lCfg.cloudScale ?? 1.0,
+        cloudOpacity: lCfg.cloudOpacity ?? 0.55,
+        cloudTint: lCfg.cloudTint ?? '#f8fafc',
+        sunPosition: dn.sunPosition,
+        duskWeight: dn.duskWeight,
+      });
       skyRes.mesh.visible = !lCfg.skyDomeAssetId;
       disposer.trackGeometry(skyRes.mesh.geometry);
       disposer.trackMaterial(skyRes.mesh.material);
@@ -1775,9 +1808,15 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
           };
           const waterFoamTex = resolveTexture(wCfg.foamTextureAssetId, true);
           const waterNormalTex = resolveTexture(wCfg.normalTextureAssetId, false);
+          const waterFallTex = resolveTexture(wCfg.waterfallTextureAssetId, true);
+          const waterDepthTex = buildSceneWaterDepthTexture(scene, obj);
+          if (waterDepthTex) disposer.trackTexture(waterDepthTex);
           const waterRes = createWaterSurfaceMesh(wCfg, obstaclePositions, {
             foamTexture: waterFoamTex,
             normalTexture: waterNormalTex,
+            waterfallTexture: waterFallTex,
+            depthTexture: waterDepthTex,
+            waterWorldPos: { x: t.x, z: t.z },
           });
           disposer.trackGeometry(waterRes.mesh.geometry);
           disposer.trackMaterial(waterRes.mesh.material);
@@ -3099,7 +3138,7 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     }
 
     requestRender();
-  }, [scene, selectedIds, assetBlobs, glbLoadRevision, showGrid, showNavMesh, showColliders, showPhysicsGizmos, activeSplineId, editColliderZone, activeTool, faceScaleEnabled, brushMode]);
+  }, [scene, selectedIds, assetBlobs, glbLoadRevision, showGrid, showNavMesh, showColliders, showPhysicsGizmos, activeSplineId, editColliderZone, activeTool, faceScaleEnabled, brushMode, paused]);
 
   // Aplicar modo Alambre (Wireframe) instantáneamente sobre los modelos y terreno sin reconstruir escena
   useEffect(() => {
@@ -3459,16 +3498,28 @@ export const ThreeStageViewport: React.FC<ThreeStageViewportProps> = ({
     riverWater.mesh3d = {
       ...riverWater.mesh3d!,
       shape: 'water',
-      waterConfig: res.waterConfig,
+      waterConfig: { preset: 'river', ...res.waterConfig },
     };
     onUpdateScene((s) => ({
       ...s,
       objects: [
-        ...baseList.map((o) =>
-          o.id === terrainObj.id && o.mesh3d
-            ? { ...o, mesh3d: { ...o.mesh3d, terrainData: res.terrainData } }
-            : o
-        ),
+        ...baseList.map((o) => {
+          let nextObj = o;
+          if (o.id === terrainObj.id && o.mesh3d) {
+            nextObj = { ...o, mesh3d: { ...o.mesh3d, terrainData: res.terrainData } };
+          }
+          if (nextObj.animStateMachine) {
+            const fsmRes = ensureWaterSwimFsmStates(
+              nextObj.animStateMachine,
+              nextObj.mesh3d?.clipNames ?? [],
+              createId
+            );
+            if (fsmRes.changed) {
+              nextObj = { ...nextObj, animStateMachine: fsmRes.config };
+            }
+          }
+          return nextObj;
+        }),
         riverWater,
       ],
     }));

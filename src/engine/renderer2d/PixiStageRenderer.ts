@@ -175,13 +175,25 @@ export class PixiStageRenderer {
     const initHeight = Math.max(100, Math.floor(rect.height || 600));
 
     const app = new Application();
+    const isSoftwareWebgl = (() => {
+      try {
+        const c = document.createElement('canvas');
+        const gl = c.getContext('webgl2') || c.getContext('webgl');
+        if (!gl) return false;
+        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        const ren = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+        return /swiftshader|llvmpipe|software/i.test(ren);
+      } catch {
+        return false;
+      }
+    })();
     await app.init({
       width: initWidth,
       height: initHeight,
       backgroundColor: this.mode === 'preview' ? 0x0b0b0e : 0x141416,
-      antialias: true,
+      antialias: !isSoftwareWebgl,
       autoStart: false,
-      resolution: Math.min(window.devicePixelRatio || 1, 2),
+      resolution: isSoftwareWebgl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5),
       autoDensity: true,
       preference: ['webgl', 'canvas'],
     });
@@ -310,6 +322,14 @@ export class PixiStageRenderer {
     this.transitionEffect = params.transitionEffect ?? null;
 
     this.syncTextures(params.assetBlobs);
+    if (this.app && this.initialized) {
+      const profile = params.scene.performanceProfile ?? 'balanced_60';
+      const maxDpr = profile === 'ultra_fast' ? 1 : profile === 'high_quality' ? 2 : 1.5;
+      const targetRes = Math.min(window.devicePixelRatio || 1, maxDpr);
+      if (Math.abs(this.app.renderer.resolution - targetRes) > 0.05) {
+        this.app.renderer.resolution = targetRes;
+      }
+    }
     if (this.initialized && !this.destroyed) {
       this.syncAndRender();
     }
@@ -1489,10 +1509,12 @@ export class PixiStageRenderer {
     for (const obj of objects) {
       const node = displayMap.get(obj.id);
       if (!node) continue;
-      if (obj.parentId && displayMap.has(obj.parentId) && obj.parentId !== obj.id) {
-        displayMap.get(obj.parentId)!.addChild(node);
-      } else {
-        this.sceneRoot.addChild(node);
+      const targetParent =
+        obj.parentId && displayMap.has(obj.parentId) && obj.parentId !== obj.id
+          ? displayMap.get(obj.parentId)!
+          : this.sceneRoot;
+      if (node.parent !== targetParent) {
+        targetParent.addChild(node);
       }
     }
   }

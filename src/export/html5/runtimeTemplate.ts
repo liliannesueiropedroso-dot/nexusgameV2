@@ -6922,21 +6922,33 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       window.NexusPortal.gameplayStart();
     }
 
+    function planFixedStepPacing2D(acc, rawDt, fixedDt, maxSteps, maxFrameDt) {
+      var clampedDt = Number.isFinite(rawDt) && rawDt > 0 ? Math.min(rawDt, maxFrameDt) : 0;
+      var nextAcc = (Number.isFinite(acc) && acc >= 0 ? acc : 0) + clampedDt;
+      if (nextAcc >= fixedDt * 0.85 && nextAcc < fixedDt * 1.15) {
+        return { steps: 1, nextAccumulator: 0 };
+      }
+      var steps = Math.min(maxSteps, Math.floor(nextAcc / fixedDt));
+      nextAcc -= steps * fixedDt;
+      if (steps >= maxSteps && nextAcc >= fixedDt) {
+        nextAcc = fixedDt * 0.5;
+      }
+      return { steps: steps, nextAccumulator: nextAcc };
+    }
+
     var accumulator = 0;
     app.ticker.add(function (ticker) {
       if (paused || !activeSim) return;
-      var rawDt = Math.min(ticker.deltaMS / 1000, 0.1);
+      var rawDt = Math.min(ticker.deltaMS / 1000, 0.08);
       if (transitionEffect) {
         transitionEffect.progress += rawDt / Math.max(0.05, transitionEffect.duration);
         if (transitionEffect.progress >= 1) transitionEffect = null;
       }
 
-      accumulator += rawDt;
-      var steps = 0;
-      while (accumulator >= FIXED_DT && steps < 5) {
+      var sim2dPacing = planFixedStepPacing2D(accumulator, rawDt, FIXED_DT, 4, 0.08);
+      accumulator = sim2dPacing.nextAccumulator;
+      for (var stepIdx2d = 0; stepIdx2d < sim2dPacing.steps; stepIdx2d++) {
         stepFixedSim(activeSim, FIXED_DT);
-        accumulator -= FIXED_DT;
-        steps += 1;
         if (activeSim.pendingSceneCommand) {
           var cmd = activeSim.pendingSceneCommand;
           activeSim.pendingSceneCommand = null;

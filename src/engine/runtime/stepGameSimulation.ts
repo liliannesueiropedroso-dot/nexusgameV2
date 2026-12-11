@@ -3,6 +3,7 @@ import { compileRuntimePlugins, type CompiledRuntimePlugin } from '../../plugins
 import { createId } from '../../utils/id';
 import { getWorldTransform, stageDeltaToParentLocal } from '../core/math';
 import { stepSmartCamera2D } from '../camera/smartCamera2d';
+import { planFixedStepPacing } from './framePacing';
 import {
   evaluateSequenceAtTime,
   normalizeSequenceTime,
@@ -2197,13 +2198,10 @@ export function stepSimulationFixed(
   rawDt: number,
   input: InputState
 ): SimulationState {
-  const clamped = Math.min(Math.max(rawDt, 0), 0.1);
-  state.accumulator += clamped;
-  let substeps = 0;
-  while (state.accumulator >= FIXED_DT && substeps < 5) {
-    stepSimulation(state, FIXED_DT, input);
-    state.accumulator -= FIXED_DT;
-    substeps += 1;
+  const plan = planFixedStepPacing(state.accumulator, rawDt, FIXED_DT, 4, 0.08);
+  state.accumulator = plan.nextAccumulator;
+  for (let i = 0; i < plan.steps; i++) {
+    stepSimulation(state, plan.stepDt, input);
   }
   return state;
 }

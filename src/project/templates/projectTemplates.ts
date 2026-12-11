@@ -788,7 +788,7 @@ export function buildProjectFromTemplate(input: CreateProjectInput): NexusProjec
           fogFar: 90,
           dayNightEnabled: true,
           timeOfDay: 11,
-          dayCycleSpeed: 0.15,
+          dayCycleSpeed: 0.04,
         },
         objects: [floor, builder, blockProto, mainCam],
         mechanics: [

@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Trash2,
   Upload,
+  Waves,
   X,
   Zap,
   ZoomIn,
@@ -27,6 +28,8 @@ import type {
 } from '../../engine/core/types';
 import {
   DIR8_VECTORS,
+  ensureWaterSwimFsmStates,
+  hasWaterSwimFsmStates,
   stepAnimationFSM,
   suggestInverseCondition,
 } from '../../engine/runtime/animFsmEvaluator';
@@ -61,6 +64,10 @@ const CONDITION_PRESETS = [
   { label: 'Caminando (speed > 0.1)', value: 'speed > 0.1' },
   { label: 'Corriendo con Shift (keyHeld:ShiftLeft)', value: 'keyHeld:ShiftLeft' },
   { label: 'Soltar Shift (!keyHeld:ShiftLeft)', value: '!keyHeld:ShiftLeft' },
+  { label: 'Flotando quieto en agua (inWater == true && speed <= 0.15)', value: 'inWater == true && speed <= 0.15' },
+  { label: 'Nadando en agua (inWater == true && speed > 0.15)', value: 'inWater == true && speed > 0.15' },
+  { label: 'Dentro del agua (inWater == true)', value: 'inWater == true' },
+  { label: 'Fuera del agua (!inWater)', value: '!inWater' },
   { label: 'Saltando (isGrounded == false && vy > 0)', value: 'isGrounded == false && vy > 0' },
   { label: 'Cayendo (isGrounded == false && vy <= 0)', value: 'isGrounded == false && vy <= 0' },
   { label: 'En el aire (isGrounded == false)', value: 'isGrounded == false' },
@@ -78,6 +85,8 @@ const QUICK_STATE_PRESETS: Array<{
   { name: 'Idle', loopMode: 'LoopRepeat', cond: 'speed <= 0.1' },
   { name: 'Walk', loopMode: 'LoopRepeat', cond: 'speed > 0.1' },
   { name: 'Run', loopMode: 'LoopRepeat', cond: 'speed > 0.1 && keyHeld:ShiftLeft' },
+  { name: 'SwimIdle', loopMode: 'LoopRepeat', cond: 'inWater == true && speed <= 0.15' },
+  { name: 'Swim', loopMode: 'LoopRepeat', cond: 'inWater == true && speed > 0.15' },
   { name: 'Jump', loopMode: 'LoopOnce', cond: 'isGrounded == false && vy > 0' },
   { name: 'Fall', loopMode: 'LoopRepeat', cond: 'isGrounded == false && vy <= 0' },
   { name: 'Attack', loopMode: 'LoopOnce', cond: 'manual' },
@@ -379,6 +388,23 @@ export const AnimationStateMachineModal: React.FC<AnimationStateMachineModalProp
         pushLink(idleNode.id, node.id, 'manual');
       } else if (lname === 'death') {
         pushLink('*', node.id, 'var:salud <= 0');
+      } else if (lname === 'swimidle') {
+        pushLink('*', node.id, 'inWater == true && speed <= 0.15');
+        if (idleNode) pushLink(node.id, idleNode.id, '!inWater');
+        const swimNode = prev.states.find((s) => s.name.toLowerCase() === 'swim');
+        if (swimNode) {
+          pushLink(node.id, swimNode.id, 'inWater == true && speed > 0.15');
+          pushLink(swimNode.id, node.id, 'inWater == true && speed <= 0.15');
+        }
+      } else if (lname === 'swim') {
+        pushLink('*', node.id, 'inWater == true && speed > 0.15');
+        if (walkNode) pushLink(node.id, walkNode.id, '!inWater && speed > 0.15');
+        else if (idleNode) pushLink(node.id, idleNode.id, '!inWater');
+        const swimIdleNode = prev.states.find((s) => s.name.toLowerCase() === 'swimidle');
+        if (swimIdleNode) {
+          pushLink(swimIdleNode.id, node.id, 'inWater == true && speed > 0.15');
+          pushLink(node.id, swimIdleNode.id, 'inWater == true && speed <= 0.15');
+        }
       } else if (idleNode && presetInfo && presetInfo.cond !== 'manual') {
         pushLink(idleNode.id, node.id, presetInfo.cond);
         pushLink(node.id, idleNode.id, suggestInverseCondition(presetInfo.cond));
@@ -402,6 +428,7 @@ export const AnimationStateMachineModal: React.FC<AnimationStateMachineModalProp
       speed: number;
       vy: number;
       isGrounded: boolean;
+      isInWater?: boolean;
       keysHeld?: string[];
       keysJustPressed?: string[];
       animFinished?: boolean;
@@ -441,6 +468,7 @@ export const AnimationStateMachineModal: React.FC<AnimationStateMachineModalProp
         speed: probe.speed,
         vy: probe.vy,
         isGrounded: probe.isGrounded,
+        isInWater: probe.isInWater,
         heldKeys: new Set(probe.keysHeld ?? []),
         justPressedKeys: new Set(probe.keysJustPressed ?? []),
         variables: new Map(Object.entries(probe.vars ?? { salud: 100 })),
@@ -825,6 +853,22 @@ export const AnimationStateMachineModal: React.FC<AnimationStateMachineModalProp
                     +{qp.name}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = ensureWaterSwimFsmStates(draft, allClipOptions, createId);
+                    if (res.changed) setDraft(res.config);
+                  }}
+                  title="Crea y conecta automáticamente SwimIdle (flotando) y Swim (nadando) con entradas/salidas del agua"
+                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                    hasWaterSwimFsmStates(draft)
+                      ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200'
+                      : 'border-cyan-500/50 bg-cyan-600/25 text-cyan-100 hover:bg-cyan-600/40'
+                  }`}
+                >
+                  <Waves className="h-3 w-3" />
+                  <span>{hasWaterSwimFsmStates(draft) ? '✓ Agua (SwimIdle/Swim)' : '+ Agua (Flotar/Nadar)'}</span>
+                </button>
               </div>
             </div>
 
@@ -1231,6 +1275,34 @@ export const AnimationStateMachineModal: React.FC<AnimationStateMachineModalProp
                   className="rounded border border-[#323240] bg-[#1e1e28] px-1.5 py-0.5 text-[10px] text-zinc-200 hover:border-emerald-400"
                 >
                   Caer ↓
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    runSimProbe('Flotando (Agua)', {
+                      speed: 0,
+                      vy: 0,
+                      isGrounded: false,
+                      isInWater: true,
+                    })
+                  }
+                  className="rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] text-cyan-200 hover:bg-cyan-500/25"
+                >
+                  Flotar (Agua)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    runSimProbe('Nadando (Agua)', {
+                      speed: 3.6,
+                      vy: 0,
+                      isGrounded: false,
+                      isInWater: true,
+                    })
+                  }
+                  className="rounded border border-cyan-500/40 bg-cyan-600/25 px-1.5 py-0.5 text-[10px] text-cyan-100 hover:bg-cyan-600/35"
+                >
+                  Nadar (Agua)
                 </button>
                 <button
                   type="button"

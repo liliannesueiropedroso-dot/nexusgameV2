@@ -14,8 +14,12 @@ import {
   type VegetationFieldHandle,
 } from '../vegetation/foliageMeshBuilder';
 import {
+  computeWaterDepthField,
+  createWaterDepthTexture,
   getProceduralWaterFoamTexture,
   getProceduralWaterNormalTexture,
+  getProceduralWaterfallTexture,
+  type WaterShoreSolidFootprint,
 } from './waterEffects';
 
 // ============================================================================
@@ -505,7 +509,20 @@ export interface DayNightResolvedState {
   ambientIntensity: number;
   fogColor: string;
   sunPosition: [number, number, number];
+  sunDirection: [number, number, number];
+  duskWeight: number;
   isNight: boolean;
+}
+
+export interface SkyDomeOptions {
+  cloudsEnabled?: boolean;
+  cloudDensity?: number;
+  cloudSpeed?: number;
+  cloudScale?: number;
+  cloudOpacity?: number;
+  cloudTint?: string;
+  sunPosition?: [number, number, number];
+  duskWeight?: number;
 }
 
 export function computeDayNightLighting(
@@ -520,6 +537,7 @@ export function computeDayNightLighting(
   const sunX = Math.cos(sunAngle) * dist;
   const sunY = Math.max(-12, elevation * dist);
   const sunZ = 14;
+  const sLen = Math.hypot(sunX, sunY, sunZ) || 1;
 
   const dayWeight = Math.max(0, Math.min(1, (elevation + 0.15) / 0.75));
   const duskWeight = Math.max(0, 1 - Math.abs(elevation) * 3.5);
@@ -547,6 +565,8 @@ export function computeDayNightLighting(
     ambientIntensity: Number((0.22 + dayWeight * (lighting?.ambientIntensity ?? 0.5)).toFixed(3)),
     fogColor: '#' + horizon.clone().lerp(zenith, 0.25).getHexString(),
     sunPosition: [sunX, sunY, sunZ],
+    sunDirection: [sunX / sLen, sunY / sLen, sunZ / sLen],
+    duskWeight: Number(duskWeight.toFixed(3)),
     isNight: elevation < -0.05,
   };
 }
@@ -554,13 +574,40 @@ export function computeDayNightLighting(
 export function createSkyDomeMesh(
   zenithHex: string,
   horizonHex: string,
-  cloudsEnabled = true
-): { mesh: THREE.Mesh; uniforms: { uZenith: { value: THREE.Color }; uHorizon: { value: THREE.Color }; uTime: { value: number }; uClouds: { value: number } } } {
+  cloudsOrOpts: boolean | SkyDomeOptions = true
+): {
+  mesh: THREE.Mesh;
+  uniforms: {
+    uZenith: { value: THREE.Color };
+    uHorizon: { value: THREE.Color };
+    uTime: { value: number };
+    uClouds: { value: number };
+    uCloudDensity: { value: number };
+    uCloudSpeed: { value: number };
+    uCloudScale: { value: number };
+    uCloudOpacity: { value: number };
+    uCloudColor: { value: THREE.Color };
+    uSunDir: { value: THREE.Vector3 };
+    uDusk: { value: number };
+  };
+} {
+  const opts: SkyDomeOptions =
+    typeof cloudsOrOpts === 'boolean' ? { cloudsEnabled: cloudsOrOpts } : cloudsOrOpts ?? {};
+  const sp = opts.sunPosition ?? [12, 28, 14];
+  const sunVec = new THREE.Vector3(sp[0], sp[1], sp[2]).normalize();
+
   const uniforms = {
     uZenith: { value: new THREE.Color(zenithHex) },
     uHorizon: { value: new THREE.Color(horizonHex) },
     uTime: { value: 0 },
-    uClouds: { value: cloudsEnabled ? 1.0 : 0.0 },
+    uClouds: { value: opts.cloudsEnabled !== false ? 1.0 : 0.0 },
+    uCloudDensity: { value: Math.max(0, Math.min(1, opts.cloudDensity ?? 0.55)) },
+    uCloudSpeed: { value: Math.max(0, Math.min(0.15, opts.cloudSpeed ?? 0.006)) },
+    uCloudScale: { value: Math.max(0.3, Math.min(3.5, opts.cloudScale ?? 1.0)) },
+    uCloudOpacity: { value: Math.max(0, Math.min(1, opts.cloudOpacity ?? 0.55)) },
+    uCloudColor: { value: new THREE.Color(opts.cloudTint ?? '#f8fafc') },
+    uSunDir: { value: sunVec },
+    uDusk: { value: Math.max(0, Math.min(1, opts.duskWeight ?? 0)) },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -580,6 +627,13 @@ export function createSkyDomeMesh(
       uniform vec3 uHorizon;
       uniform float uTime;
       uniform float uClouds;
+      uniform float uCloudDensity;
+      uniform float uCloudSpeed;
+      uniform float uCloudScale;
+      uniform float uCloudOpacity;
+      uniform vec3 uCloudColor;
+      uniform vec3 uSunDir;
+      uniform float uDusk;
       varying vec3 vLocalDir;
 
       float hash(vec2 p) {
@@ -592,16 +646,40 @@ export function createSkyDomeMesh(
         return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
                    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
       }
+      float fbmCloud(vec2 p) {
+        float v = 0.0;
+        float a = 0.52;
+        for (int i = 0; i < 3; i++) {
+          v += noise(p) * a;
+          p = p * 2.12 + vec2(17.3, 9.2);
+          a *= 0.48;
+        }
+        return v;
+      }
 
       void main() {
         vec3 dir = normalize(vLocalDir);
         float h = clamp(dir.y, 0.0, 1.0);
         vec3 sky = mix(uHorizon, uZenith, pow(h, 0.58));
-        if (uClouds > 0.5 && dir.y > 0.04) {
-          vec2 uv = dir.xz / (dir.y + 0.18) * 1.6 + vec2(uTime * 0.03, uTime * 0.012);
-          float c = noise(uv) * 0.6 + noise(uv * 2.3) * 0.4;
-          float mask = smoothstep(0.54, 0.82, c) * smoothstep(0.04, 0.25, dir.y);
-          sky = mix(sky, vec3(0.96, 0.98, 1.0), mask * 0.45);
+
+        // Halo y disco solar sutil cuando el sol está sobre el horizonte
+        float sunDot = max(0.0, dot(dir, normalize(uSunDir)));
+        float sunVis = smoothstep(-0.08, 0.12, uSunDir.y);
+        sky += mix(vec3(1.0, 0.94, 0.78), vec3(1.0, 0.58, 0.25), uDusk) * pow(sunDot, 10.0) * 0.28 * sunVis;
+        sky += vec3(1.0, 0.97, 0.88) * smoothstep(0.9965, 0.9994, sunDot) * 0.75 * sunVis;
+
+        if (uClouds > 0.5 && uCloudDensity > 0.02 && dir.y > 0.03) {
+          float drift = uTime * uCloudSpeed;
+          vec2 uv = dir.xz / (dir.y + 0.22) * (1.45 * uCloudScale) + vec2(drift, drift * 0.42);
+          float c = fbmCloud(uv);
+          float thresh = mix(0.76, 0.30, clamp(uCloudDensity, 0.0, 1.0));
+          float mask = smoothstep(thresh, thresh + 0.24, c) * smoothstep(0.03, 0.24, dir.y);
+          // Sombra de base y borde dorado en atardeceres
+          float cloudDetail = smoothstep(thresh, thresh + 0.35, c);
+          vec3 nightTint = mix(vec3(0.18, 0.23, 0.36), uCloudColor, smoothstep(-0.15, 0.25, uSunDir.y));
+          vec3 litCloud = mix(nightTint, vec3(1.0, 0.72, 0.48), uDusk * 0.55 + pow(sunDot, 4.0) * 0.22 * sunVis);
+          vec3 finalCloud = mix(litCloud * 0.84, litCloud, cloudDetail);
+          sky = mix(sky, finalCloud, clamp(mask * uCloudOpacity, 0.0, 0.92));
         }
         gl_FragColor = vec4(sky, 1.0);
       }
@@ -616,8 +694,71 @@ export function createSkyDomeMesh(
 }
 
 // ============================================================================
-// 4. AGUA / RÍO / OCÉANO INTERACTIVO CON ESPUMA Y ONDAS
+// 4. AGUA / RÍO / OCÉANO / CASCADA CON ORILLA INTELIGENTE Y ESPUMA
 // ============================================================================
+
+/**
+ * Hornea un DataTexture de profundidad y orilla (64x64 RGBA) a partir del terreno
+ * y obstáculos estáticos de la escena. Retorna null para cascadas verticales.
+ */
+export function buildSceneWaterDepthTexture(
+  scene: SceneData,
+  waterObj: GameObjectData,
+  gridSize = 64
+): THREE.DataTexture | null {
+  const wc = waterObj.mesh3d?.waterConfig;
+  if (!wc || wc.preset === 'waterfall') return null;
+  const wt = waterObj.transform3d ?? { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, sx: 1, sy: 1, sz: 1 };
+  const solids: WaterShoreSolidFootprint[] = [];
+  for (const obj of scene.objects) {
+    if (!obj.visible || obj.id === waterObj.id || obj.type !== 'mesh_3d') continue;
+    const shape = obj.mesh3d?.shape;
+    if (shape === 'water' || shape === 'terrain' || shape === 'grass_field') continue;
+    if (obj.physics3d?.isTrigger || obj.physics3d?.bodyType === 'dynamic') continue;
+    const t = obj.transform3d;
+    if (!t) continue;
+    // Ignorar planos de suelo base muy anchos debajo del mar para no marcar toda el área como sólido
+    if (shape === 'plane' && Math.abs(t.sx) >= wc.width * 0.75 && Math.abs(t.sz) >= wc.depth * 0.75) {
+      continue;
+    }
+    const p3 = obj.physics3d;
+    const hx = p3?.halfExtents?.x ?? Math.max(0.25, Math.abs(t.sx) * 0.5);
+    const hy = p3?.halfExtents?.y ?? Math.max(0.15, Math.abs(t.sy) * 0.5);
+    const hz = p3?.halfExtents?.z ?? Math.max(0.25, Math.abs(t.sz) * 0.5);
+    solids.push({
+      x: t.x,
+      y: t.y,
+      z: t.z,
+      hx,
+      hy,
+      hz,
+      isSphere: shape === 'sphere' || p3?.shape === 'sphere',
+    });
+  }
+
+  const field = computeWaterDepthField({
+    waterX: wt.x,
+    waterY: wt.y,
+    waterZ: wt.z,
+    width: Math.max(4, (wc.width || 24) * Math.max(0.2, Math.abs(wt.sx || 1))),
+    depth: Math.max(4, (wc.depth || 24) * Math.max(0.2, Math.abs(wt.sz || 1))),
+    gridSize,
+    sampleGroundY: (wx, wz) => {
+      let bestH: number | null = null;
+      for (const obj of scene.objects) {
+        if (!obj.visible || obj.id === waterObj.id || obj.type !== 'mesh_3d') continue;
+        if (obj.mesh3d?.shape === 'terrain') {
+          const th = sampleTerrainHeightAt(obj, wx, wz);
+          if (th !== null && (bestH === null || th > bestH)) bestH = th;
+        }
+      }
+      return bestH;
+    },
+    solids,
+  });
+
+  return createWaterDepthTexture(field);
+}
 
 export function createWaterSurfaceMesh(
   cfg: WaterConfig,
@@ -625,6 +766,9 @@ export function createWaterSurfaceMesh(
   textures?: {
     foamTexture?: THREE.Texture | null;
     normalTexture?: THREE.Texture | null;
+    waterfallTexture?: THREE.Texture | null;
+    depthTexture?: THREE.DataTexture | null;
+    waterWorldPos?: { x: number; z: number };
   }
 ): {
   mesh: THREE.Mesh;
@@ -642,10 +786,21 @@ export function createWaterSurfaceMesh(
     uObstacleCount: { value: number };
     uFoamTex: { value: THREE.Texture | null };
     uNormalTex: { value: THREE.Texture | null };
+    uWaterfallTex: { value: THREE.Texture | null };
+    uDepthTex: { value: THREE.DataTexture | null };
     uHasFoamTex: { value: number };
     uHasNormalTex: { value: number };
+    uHasDepthTex: { value: number };
+    uWaterBounds: { value: THREE.Vector4 };
+    uShoreFoamWidth: { value: number };
+    uShoreWaveSpeed: { value: number };
+    uFoamScale: { value: number };
+    uCaustics: { value: number };
+    uFresnel: { value: number };
+    uOpacity: { value: number };
   };
 } {
+  const isWaterfall = cfg.preset === 'waterfall';
   const paddedObs: THREE.Vector3[] = [];
   for (let i = 0; i < 8; i++) {
     paddedObs.push(obstaclePositions[i] ? obstaclePositions[i].clone() : new THREE.Vector3(9999, -999, 9999));
@@ -653,6 +808,9 @@ export function createWaterSurfaceMesh(
 
   const foamTex = textures?.foamTexture ?? getProceduralWaterFoamTexture();
   const normalTex = textures?.normalTexture ?? getProceduralWaterNormalTexture();
+  const waterfallTex = textures?.waterfallTexture ?? getProceduralWaterfallTexture();
+  const depthTex = textures?.depthTexture ?? null;
+
   if (foamTex) {
     foamTex.wrapS = THREE.RepeatWrapping;
     foamTex.wrapT = THREE.RepeatWrapping;
@@ -661,6 +819,15 @@ export function createWaterSurfaceMesh(
     normalTex.wrapS = THREE.RepeatWrapping;
     normalTex.wrapT = THREE.RepeatWrapping;
   }
+  if (waterfallTex) {
+    waterfallTex.wrapS = THREE.RepeatWrapping;
+    waterfallTex.wrapT = THREE.RepeatWrapping;
+  }
+
+  const w = Math.max(2, cfg.width || 24);
+  const d = Math.max(2, cfg.depth || 24);
+  const wx = textures?.waterWorldPos?.x ?? 0;
+  const wz = textures?.waterWorldPos?.z ?? 0;
 
   const uniforms = {
     uTime: { value: 0 },
@@ -669,18 +836,112 @@ export function createWaterSurfaceMesh(
     uSpeed: { value: cfg.waveSpeed ?? 1.8 },
     uShallow: { value: new THREE.Color(cfg.shallowColor || '#38bdf8') },
     uDeep: { value: new THREE.Color(cfg.deepColor || '#0c4a6e') },
-    uFoam: { value: cfg.foamIntensity ?? 0.8 },
+    uFoam: { value: cfg.foamIntensity ?? 0.85 },
     uPlayerPos: { value: new THREE.Vector3(9999, -999, 9999) },
     uSplashTime: { value: -10 },
     uObstacles: { value: paddedObs },
     uObstacleCount: { value: Math.min(8, obstaclePositions.length) },
     uFoamTex: { value: foamTex },
     uNormalTex: { value: normalTex },
+    uWaterfallTex: { value: waterfallTex },
+    uDepthTex: { value: depthTex },
     uHasFoamTex: { value: foamTex ? 1.0 : 0.0 },
     uHasNormalTex: { value: normalTex ? 1.0 : 0.0 },
+    uHasDepthTex: { value: depthTex ? 1.0 : 0.0 },
+    uWaterBounds: { value: new THREE.Vector4(wx - w * 0.5, wz - d * 0.5, 1 / w, 1 / d) },
+    uShoreFoamWidth: { value: cfg.shoreFoamWidth ?? 1.6 },
+    uShoreWaveSpeed: { value: cfg.shoreWaveSpeed ?? 1.4 },
+    uFoamScale: { value: cfg.foamScale ?? 1.2 },
+    uCaustics: { value: cfg.causticsIntensity ?? 0.8 },
+    uFresnel: { value: cfg.fresnelIntensity ?? 0.9 },
+    uOpacity: { value: cfg.transparency ?? 0.84 },
   };
 
-  const geo = new THREE.PlaneGeometry(Math.max(4, cfg.width || 24), Math.max(4, cfg.depth || 24), 48, 48);
+  if (isWaterfall) {
+    // Cascada curva vertical: borde superior horizontal curvándose hacia caída vertical
+    const geo = new THREE.PlaneGeometry(w, d, 24, 32);
+    const posAttr = geo.attributes.position;
+    const curveAmt = Math.max(0.05, Math.min(1.5, cfg.waterfallCurve ?? 0.45));
+    for (let i = 0; i < posAttr.count; i++) {
+      const py = posAttr.getY(i); // +d/2 (arriba) .. -d/2 (abajo)
+      const vTopToBottom = 1 - (py + d * 0.5) / d; // 0 en cima, 1 en base
+      const zCurve =
+        vTopToBottom < 0.22
+          ? -curveAmt * 1.8 * (1 - vTopToBottom / 0.22)
+          : Math.sin(((vTopToBottom - 0.22) / 0.78) * Math.PI * 0.5) * curveAmt * 1.35;
+      posAttr.setZ(i, zCurve);
+    }
+    geo.computeVertexNormals();
+
+    const mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      uniforms,
+      vertexShader: `
+        uniform float uTime;
+        uniform float uAmp;
+        uniform float uSpeed;
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        varying vec3 vNormalW;
+        void main() {
+          vUv = uv;
+          vec3 p = position;
+          float dropProg = 1.0 - uv.y;
+          p.z += sin(uv.x * 10.0 + uTime * uSpeed * 1.8 - dropProg * 8.0) * (uAmp * 0.45) * smoothstep(0.05, 0.9, dropProg);
+          vec4 wp = modelMatrix * vec4(p, 1.0);
+          vWorldPos = wp.xyz;
+          vNormalW = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uSpeed;
+        uniform vec3 uShallow;
+        uniform vec3 uDeep;
+        uniform float uFoam;
+        uniform float uFoamScale;
+        uniform float uFresnel;
+        uniform float uOpacity;
+        uniform sampler2D uWaterfallTex;
+        uniform sampler2D uFoamTex;
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        varying vec3 vNormalW;
+
+        void main() {
+          float fallSpeed = max(0.6, uSpeed) * 0.42;
+          vec2 uvFast = vec2(vUv.x * 1.6 * uFoamScale, vUv.y * 2.2 + uTime * fallSpeed);
+          vec2 uvSlow = vec2(vUv.x * 1.05 * uFoamScale + 0.31, vUv.y * 1.35 + uTime * fallSpeed * 0.62);
+          vec4 wf1 = texture2D(uWaterfallTex, uvFast);
+          vec4 wf2 = texture2D(uWaterfallTex, uvSlow);
+          float streak = clamp(wf1.a * 0.65 + wf2.a * 0.55, 0.0, 1.0);
+
+          float fCell = texture2D(uFoamTex, vec2(vUv.x * 2.4 * uFoamScale, vUv.y * 3.0 + uTime * fallSpeed * 0.85)).a;
+          // Espuma intensa en el borde superior (salto) y en el impacto inferior
+          float topLipFoam = smoothstep(0.78, 0.98, vUv.y);
+          float bottomMistFoam = smoothstep(0.28, 0.0, vUv.y);
+          float edgeFeather = smoothstep(0.0, 0.09, vUv.x) * smoothstep(1.0, 0.91, vUv.x);
+
+          vec3 viewDir = normalize(cameraPosition - vWorldPos);
+          float fresnel = pow(1.0 - max(0.0, abs(dot(normalize(vNormalW), viewDir))), 2.6) * uFresnel;
+
+          vec3 waterBody = mix(uDeep, uShallow, 0.48 + streak * 0.42 + fresnel * 0.25);
+          float whitewater = clamp((streak * 0.72 + fCell * 0.38 + topLipFoam * 0.75 + bottomMistFoam * 0.95) * (0.45 + uFoam * 0.5), 0.0, 1.0);
+          vec3 col = mix(waterBody, vec3(0.95, 0.99, 1.0), whitewater * 0.85);
+          float alpha = clamp((uOpacity * 0.78 + whitewater * 0.3) * edgeFeather * (1.0 - bottomMistFoam * 0.25), 0.12, 0.96);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+
+    const mesh = new THREE.Mesh(geo, mat);
+    return { mesh, uniforms };
+  }
+
+  const geo = new THREE.PlaneGeometry(w, d, 56, 56);
   geo.rotateX(-Math.PI / 2);
 
   const mat = new THREE.ShaderMaterial({
@@ -695,24 +956,37 @@ export function createWaterSurfaceMesh(
       uniform float uSplashTime;
       varying vec3 vWorldPos;
       varying float vWaveH;
+      varying vec3 vWaveNormal;
 
       void main() {
         vec3 p = position;
         vec4 wp = modelMatrix * vec4(p, 1.0);
         float t = uTime * uSpeed;
-        float w1 = sin(wp.x * 0.75 + t + uFlow.x * t * 0.8) * cos(wp.z * 0.65 + uFlow.y * t * 0.8);
-        float w2 = sin((wp.x + wp.z) * 1.4 - t * 1.3) * 0.4;
+        float px = wp.x;
+        float pz = wp.z;
+
+        float phase1 = px * 0.72 + t + uFlow.x * t * 0.7;
+        float phase2 = pz * 0.62 + uFlow.y * t * 0.7;
+        float phase3 = (px + pz) * 1.35 - t * 1.25;
+        float w1 = sin(phase1) * cos(phase2);
+        float w2 = sin(phase3) * 0.42;
+
+        // Derivadas analíticas para iluminación Fresnel / especular realista sin costo extra
+        float dHx = (cos(phase1) * 0.72 * cos(phase2) + cos(phase3) * 1.35 * 0.42) * uAmp;
+        float dHz = (-sin(phase1) * sin(phase2) * 0.62 + cos(phase3) * 1.35 * 0.42) * uAmp;
+
         float dPlayer = distance(wp.xz, uPlayerPos.xz);
         float splashAge = uTime - uSplashTime;
         float ripple = 0.0;
-        if (splashAge > 0.0 && splashAge < 1.8 && dPlayer < 6.0) {
-          ripple = sin(dPlayer * 5.0 - splashAge * 10.0) * exp(-splashAge * 1.8) * exp(-dPlayer * 0.45) * 0.25;
+        if (splashAge > 0.0 && splashAge < 2.0 && dPlayer < 6.5) {
+          ripple = sin(dPlayer * 5.2 - splashAge * 9.5) * exp(-splashAge * 1.65) * exp(-dPlayer * 0.42) * 0.24;
         }
         float h = (w1 + w2) * uAmp + ripple;
         p.y += h;
         wp = modelMatrix * vec4(p, 1.0);
         vWorldPos = wp.xyz;
         vWaveH = h;
+        vWaveNormal = normalize(vec3(-dHx, 1.0, -dHz));
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
@@ -728,60 +1002,116 @@ export function createWaterSurfaceMesh(
       uniform int uObstacleCount;
       uniform sampler2D uFoamTex;
       uniform sampler2D uNormalTex;
+      uniform sampler2D uDepthTex;
       uniform float uHasFoamTex;
       uniform float uHasNormalTex;
+      uniform float uHasDepthTex;
+      uniform vec4 uWaterBounds;
+      uniform float uShoreFoamWidth;
+      uniform float uShoreWaveSpeed;
+      uniform float uFoamScale;
+      uniform float uCaustics;
+      uniform float uFresnel;
+      uniform float uOpacity;
       varying vec3 vWorldPos;
       varying float vWaveH;
+      varying vec3 vWaveNormal;
 
       void main() {
-        vec2 uvA = vWorldPos.xz * 0.28 - uFlow * (uTime * 0.26);
-        vec2 uvB = vWorldPos.xz * 0.17 + vec2(uFlow.y, -uFlow.x) * (uTime * 0.18);
+        vec2 uvA = vWorldPos.xz * (0.24 * uFoamScale) - uFlow * (uTime * 0.22);
+        vec2 uvB = vWorldPos.xz * (0.16 * uFoamScale) + vec2(uFlow.y, -uFlow.x) * (uTime * 0.16);
 
+        vec3 N = normalize(vWaveNormal);
         float normalShimmer = 0.0;
-        float specHighlight = 0.0;
         if (uHasNormalTex > 0.5) {
-          vec3 n1 = texture2D(uNormalTex, uvA).xyz * 2.0 - 1.0;
-          vec3 n2 = texture2D(uNormalTex, uvB).xyz * 2.0 - 1.0;
-          vec3 n = normalize(vec3(n1.x + n2.x, 2.2, n1.y + n2.y));
-          vec3 sunDir = normalize(vec3(0.45, 0.82, 0.35));
-          vec3 viewDir = normalize(cameraPosition - vWorldPos);
-          vec3 halfV = normalize(sunDir + viewDir);
-          specHighlight = pow(max(0.0, dot(n, halfV)), 28.0) * 0.42;
-          normalShimmer = (n.x + n.z) * 0.16;
+          vec3 n1 = texture2D(uNormalTex, uvA * 1.15).xyz * 2.0 - 1.0;
+          vec3 n2 = texture2D(uNormalTex, uvB * 1.25).xyz * 2.0 - 1.0;
+          N = normalize(vec3(N.x + (n1.x + n2.x) * 0.38, 1.85, N.z + (n1.y + n2.y) * 0.38));
+          normalShimmer = (n1.x + n2.y) * 0.12;
         } else {
           normalShimmer = sin(uvA.x * 4.5 + uTime * 1.7) * cos(uvA.y * 4.5 - uTime * 1.4) * 0.06;
         }
 
-        float crest = smoothstep(0.03, 0.22, vWaveH + normalShimmer);
-        vec3 base = mix(uDeep, uShallow, 0.42 + crest * 0.45) + vec3(0.95, 0.98, 1.0) * specHighlight;
+        vec3 sunDir = normalize(vec3(0.45, 0.82, 0.35));
+        vec3 viewDir = normalize(cameraPosition - vWorldPos);
+        vec3 halfV = normalize(sunDir + viewDir);
+        float specHighlight = pow(max(0.0, dot(N, halfV)), 42.0) * 0.62;
+        float fresnel = pow(1.0 - max(0.0, dot(N, viewDir)), 3.2) * clamp(uFresnel, 0.0, 1.5);
 
-        float foamMask = 1.0;
-        if (uHasFoamTex > 0.5) {
-          float f1 = texture2D(uFoamTex, uvA * 1.35).a;
-          float f2 = texture2D(uFoamTex, uvB * 1.65).a;
-          foamMask = clamp(0.42 + max(f1, f2) * 0.95, 0.25, 1.35);
+        // Profundidad real respecto a playas, terreno y rocas horneadas
+        float waterDepth = 0.72;
+        float shoreFactor = 0.0;
+        float terrainShore = 0.0;
+        if (uHasDepthTex > 0.5) {
+          vec2 dUv = clamp((vWorldPos.xz - uWaterBounds.xy) * uWaterBounds.zw, vec2(0.002), vec2(0.998));
+          vec4 dSample = texture2D(uDepthTex, dUv);
+          waterDepth = dSample.r;
+          shoreFactor = dSample.g;
+          terrainShore = dSample.b;
         }
 
-        // Espuma alrededor de crestas y rocas / obstáculos en el agua
-        float foam = crest * 0.38 * uFoam * foamMask;
+        // Mezcla óptica exponencial aguas someras -> profundas + cáusticas en zona poco profunda
+        float depthCurve = 1.0 - exp(-waterDepth * 3.6);
+        float crest = smoothstep(0.08, 0.27, vWaveH + normalShimmer);
+        vec3 base = mix(uShallow, uDeep, clamp(depthCurve * 0.86 - crest * 0.22, 0.0, 1.0));
+
+        if (uCaustics > 0.02) {
+          float cPat1 = sin(vWorldPos.x * 2.6 + uTime * 1.5 + cos(vWorldPos.z * 2.3 - uTime * 1.2));
+          float cPat2 = cos(vWorldPos.z * 2.8 - uTime * 1.4 + sin(vWorldPos.x * 2.1 + uTime * 1.1));
+          float caustics = pow(clamp(0.5 + 0.5 * (cPat1 * cPat2), 0.0, 1.0), 4.0);
+          float shallowMask = (1.0 - smoothstep(0.08, 0.78, waterDepth)) * 0.85 + 0.15;
+          base += uShallow * caustics * shallowMask * uCaustics * 0.38;
+        }
+
+        // Reflejo Fresnel cielo + brillo especular solar
+        vec3 skyReflect = mix(uShallow * 0.9 + vec3(0.18, 0.25, 0.35), vec3(0.84, 0.93, 1.0), 0.55);
+        base = mix(base, skyReflect, clamp(fresnel * 0.48, 0.0, 0.65));
+        base += vec3(0.98, 0.99, 1.0) * specHighlight;
+
+        // Máscara celular de espuma marina tipo encaje
+        float foamCell = 0.70;
+        if (uHasFoamTex > 0.5) {
+          float f1 = texture2D(uFoamTex, uvA * 2.15).a;
+          float f2 = texture2D(uFoamTex, uvB * 2.75).a;
+          foamCell = clamp(0.24 + (f1 * 0.58 + f2 * 0.42) * 1.15, 0.12, 1.35);
+        }
+
+        // Crestas blancas sutiles
+        float foam = crest * 0.22 * uFoam * foamCell;
+
+        // Rompiente de olas animada y espuma en orillas / playas / rocas
+        if (shoreFactor > 0.04) {
+          float shoreMask = pow(clamp(shoreFactor, 0.0, 1.0), 1.45);
+          float shoreBand = smoothstep(0.18, 0.94, shoreMask * clamp(uShoreFoamWidth * 0.45, 0.25, 1.35));
+          float wavePhase = shoreFactor * (9.5 + uShoreFoamWidth * 2.0) + uTime * uShoreWaveSpeed * 2.6 + normalShimmer * 5.0;
+          float breakingBands = smoothstep(0.46, 0.94, 0.5 + 0.5 * sin(wavePhase));
+          float shorelineEdge = smoothstep(0.74, 0.98, shoreFactor);
+          float shoreSurf = (shoreBand * breakingBands * 0.72 + shorelineEdge * 0.94) * foamCell;
+          foam += shoreSurf * uFoam * 0.88;
+        }
+
+        // Espuma concéntrica alrededor de rocas/pilares/islas dinámicas
         for (int i = 0; i < 8; i++) {
           if (i >= uObstacleCount) break;
           float d = distance(vWorldPos.xz, uObstacles[i].xz);
-          float ring = 1.0 - smoothstep(0.55, 1.85, d);
-          float ringWave = 0.5 + 0.5 * sin(d * 8.0 - uTime * 4.2);
-          foam += ring * ringWave * 0.75 * uFoam * foamMask;
+          float ring = 1.0 - smoothstep(0.5, 1.95, d);
+          float ringWave = 0.45 + 0.55 * sin(d * 7.5 - uTime * (2.6 + uShoreWaveSpeed));
+          foam += ring * ringWave * 0.72 * uFoam * foamCell;
         }
 
-        // Onda expansiva donde entra el jugador
+        // Onda expansiva y estela donde entra/nada el jugador
         float dp = distance(vWorldPos.xz, uPlayerPos.xz);
-        if (dp < 3.6) {
+        if (dp < 3.8) {
           float age = max(0.0, uTime - uSplashTime);
-          float pulse = (1.0 - smoothstep(0.0, 3.2, dp)) * (0.45 + 0.55 * sin(dp * 6.0 - uTime * 7.0));
-          foam += pulse * (age < 1.5 ? 0.9 : 0.35) * uFoam * foamMask;
+          float pulse = (1.0 - smoothstep(0.0, 3.4, dp)) * (0.45 + 0.55 * sin(dp * 6.0 - uTime * 7.0));
+          foam += pulse * (age < 1.5 ? 0.95 : 0.38) * uFoam * foamCell;
         }
 
-        vec3 finalCol = mix(base, vec3(0.94, 0.99, 1.0), clamp(foam, 0.0, 0.9));
-        gl_FragColor = vec4(finalCol, clamp(0.76 + foam * 0.16, 0.74, 0.94));
+        float foamClamp = clamp(foam, 0.0, 0.96);
+        vec3 finalCol = mix(base, vec3(0.95, 0.99, 1.0), foamClamp);
+        float beachFeather = uHasDepthTex > 0.5 && terrainShore > 0.5 ? smoothstep(0.0, 0.075, waterDepth + shoreFactor * 0.03) : 1.0;
+        float baseAlpha = clamp(mix(uOpacity * 0.72, 0.95, depthCurve * 0.65) + foamClamp * 0.22, 0.35, 0.96);
+        gl_FragColor = vec4(finalCol, baseAlpha * beachFeather);
       }
     `,
   });

@@ -188,9 +188,17 @@ function detectDynamicPairContact(
   return { nx: 0, ny: 0, nz: bz >= az ? 1 : -1, depth: oz };
 }
 
+export function sortDynamicBodiesBottomUp3D<T extends DynamicBodyLike>(bodies: T[]): T[] {
+  return bodies.sort((a, b) => {
+    const ba = a.t3.y - getDynamicHalfExtents3D(a).y;
+    const bb = b.t3.y - getDynamicHalfExtents3D(b).y;
+    return ba - bb;
+  });
+}
+
 /**
- * Resuelve colisión física real entre dos cuerpos dinámicos (jugador <-> esfera/caja, esfera <-> esfera, etc.):
- * separación posicional por masa, transferencia de impulso/rebote y soporte vertical.
+ * Resuelve colisión física real entre dos cuerpos dinámicos (jugador <-> esfera/caja, caja <-> caja apilada, esfera <-> esfera):
+ * separación posicional por masa con soporte de pilas verticales, transferencia de impulso/rebote, tracción y volteo por voladizo.
  * Devuelve true si existió contacto/solapamiento.
  */
 export function resolveDynamicBodyPair3D(
@@ -221,9 +229,19 @@ export function resolveDynamicBodyPair3D(
   const invB = 1 / effMassB;
   const invSum = invA + invB;
 
-  const sep = Math.max(0, depth * 0.96);
-  const wA = invA / invSum;
-  const wB = invB / invSum;
+  let wA = invA / invSum;
+  let wB = invB / invSum;
+
+  // Sesgo de soporte para apilamiento vertical: el cuerpo inferior apoyado en el suelo no se hunde bajo el peso del superior
+  if (ny > 0.65 && a.isGrounded && !ctrlA && !ctrlB) {
+    wA = 0.08;
+    wB = 0.92;
+  } else if (ny < -0.65 && b.isGrounded && !ctrlB && !ctrlA) {
+    wB = 0.08;
+    wA = 0.92;
+  }
+
+  const sep = Math.max(0, depth * 0.98);
   a.t3.x -= nx * sep * wA;
   a.t3.y -= ny * sep * wA;
   a.t3.z -= nz * sep * wA;
@@ -231,10 +249,14 @@ export function resolveDynamicBodyPair3D(
   b.t3.y += ny * sep * wB;
   b.t3.z += nz * sep * wB;
 
-  if (ny < -0.55 && a.vy <= 0) {
+  const isStackBonA = ny > 0.6;
+  const isStackAonB = ny < -0.6;
+  if (isStackAonB && a.vy <= Math.max(0.25, b.vy + 0.25)) {
     a.isGrounded = true;
-  } else if (ny > 0.55 && b.vy <= 0) {
+    if (a.vy < b.vy) a.vy = b.vy;
+  } else if (isStackBonA && b.vy <= Math.max(0.25, a.vy + 0.25)) {
     b.isGrounded = true;
+    if (b.vy < a.vy) b.vy = a.vy;
   }
 
   if (applyImpulse) {
@@ -246,7 +268,7 @@ export function resolveDynamicBodyPair3D(
     if (velAlongNormal < 0) {
       const restA = clampVal(Number(a.source.physics3d?.restitution ?? 0.1), 0, 0.95);
       const restB = clampVal(Number(b.source.physics3d?.restitution ?? 0.1), 0, 0.95);
-      const isRestingVertical = Math.abs(velAlongNormal) < 0.85 && Math.abs(ny) > 0.65;
+      const isRestingVertical = Math.abs(velAlongNormal) < 1.15 && Math.abs(ny) > 0.6;
       const e = isRestingVertical ? 0 : Math.max(0.15, Math.max(restA, restB));
       const j = (-(1 + e) * velAlongNormal) / invSum;
 
@@ -258,19 +280,61 @@ export function resolveDynamicBodyPair3D(
       b.vz += nz * j * invB;
     }
 
+    // Fricción / arrastre horizontal y volteo en bordes al apilar cajas o esferas
+    if (isStackBonA && !ctrlB) {
+      const fric = clampVal(Math.min(a.source.physics3d?.friction ?? 0.6, b.source.physics3d?.friction ?? 0.6), 0.1, 1);
+      if (Math.hypot(a.vx, a.vz) > 0.05) {
+        const carry = clampVal(fric * 0.45, 0.05, 0.5);
+        b.vx += (a.vx - b.vx) * carry;
+        b.vz += (a.vz - b.vz) * carry;
+      }
+      // Volteo suave si el centro superior sobresale > 72% del borde inferior
+      const dx = b.t3.x - a.t3.x;
+      const dz = b.t3.z - a.t3.z;
+      const absDx = Math.abs(dx);
+      const absDz = Math.abs(dz);
+      if (absDx > heA.x * 0.72) {
+        const overhang = (absDx - heA.x * 0.72) / Math.max(0.15, heB.x);
+        b.vx += Math.sign(dx) * Math.min(2.2, overhang * 1.45);
+      }
+      if (absDz > heA.z * 0.72) {
+        const overhang = (absDz - heA.z * 0.72) / Math.max(0.15, heB.z);
+        b.vz += Math.sign(dz) * Math.min(2.2, overhang * 1.45);
+      }
+    } else if (isStackAonB && !ctrlA) {
+      const fric = clampVal(Math.min(a.source.physics3d?.friction ?? 0.6, b.source.physics3d?.friction ?? 0.6), 0.1, 1);
+      if (Math.hypot(b.vx, b.vz) > 0.05) {
+        const carry = clampVal(fric * 0.45, 0.05, 0.5);
+        a.vx += (b.vx - a.vx) * carry;
+        a.vz += (b.vz - a.vz) * carry;
+      }
+      const dx = a.t3.x - b.t3.x;
+      const dz = a.t3.z - b.t3.z;
+      const absDx = Math.abs(dx);
+      const absDz = Math.abs(dz);
+      if (absDx > heB.x * 0.72) {
+        const overhang = (absDx - heB.x * 0.72) / Math.max(0.15, heA.x);
+        a.vx += Math.sign(dx) * Math.min(2.2, overhang * 1.45);
+      }
+      if (absDz > heB.z * 0.72) {
+        const overhang = (absDz - heB.z * 0.72) / Math.max(0.15, heA.z);
+        a.vz += Math.sign(dz) * Math.min(2.2, overhang * 1.45);
+      }
+    }
+
     // Empuje continuo horizontal cuando un actor controlado camina contra un objeto dinámico en el suelo
     if (Math.abs(ny) < 0.6) {
       if (ctrlA && !ctrlB) {
         const pushSpeed = Math.hypot(a.vx, a.vz);
         if (pushSpeed > 0.2) {
-          b.vx += a.vx * 0.16 * wB;
-          b.vz += a.vz * 0.16 * wB;
+          b.vx += a.vx * 0.22 * wB;
+          b.vz += a.vz * 0.22 * wB;
         }
       } else if (ctrlB && !ctrlA) {
         const pushSpeed = Math.hypot(b.vx, b.vz);
         if (pushSpeed > 0.2) {
-          a.vx += b.vx * 0.16 * wA;
-          a.vz += b.vz * 0.16 * wA;
+          a.vx += b.vx * 0.22 * wA;
+          a.vz += b.vz * 0.22 * wA;
         }
       }
     }
