@@ -17,7 +17,15 @@ import {
 
 export type WeatherKind = 'clear' | 'rain' | 'snow' | 'fog' | 'storm';
 export type DifficultyKind = 'easy' | 'normal' | 'hard' | 'insane';
-export type PortalKind = 'standalone' | 'poki' | 'crazygames' | 'playgama';
+export type PortalKind =
+  | 'standalone'
+  | 'poki'
+  | 'crazygames'
+  | 'playgama'
+  | 'gamepix'
+  | 'playboost'
+  | 'yandex'
+  | 'gamedistribution';
 
 export interface RuleTriggerDispatch {
   event: MechanicTriggerEvent;
@@ -2632,6 +2640,9 @@ export function executeActionListWithAdapter(
         store.eventQueue.push({ event: adType === 'rewarded' ? 'portal.rewarded' : 'portal.adClosed' });
         break;
       }
+      case 'portal.happyMoment':
+      case 'portal.sadMoment':
+        break;
       case 'portal.purchase':
         store.eventQueue.push({ event: 'portal.purchase', itemId: String(p.itemId ?? '') });
         break;

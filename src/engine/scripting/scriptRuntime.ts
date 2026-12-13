@@ -251,6 +251,15 @@ export interface NexusScriptAPI {
     justPressed(key: string): boolean;
     getAxis(): { x: number; y: number };
   };
+  portal?: {
+    showAd(): Promise<boolean>;
+    showRewarded(): Promise<boolean>;
+    happyMoment(type?: string): void;
+    sadMoment(type?: string): void;
+    getLang(): string;
+    user?: unknown;
+    multiplayer?: unknown;
+  };
 }
 
 export interface CompiledScriptEntry {

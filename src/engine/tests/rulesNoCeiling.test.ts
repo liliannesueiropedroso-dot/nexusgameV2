@@ -55,14 +55,14 @@ function makeScene(objects: GameObjectData[], mechanics: GameMechanic[] = []): S
   };
 }
 
-test('mechanicsSchema catalogs all 113 triggers, 71 conditions, and >=169 actions (210) across 12 categories', () => {
+test('mechanicsSchema catalogs all 113 triggers, 71 conditions, and >=169 actions (212) across 12 categories', () => {
   assert.equal(Object.keys(MECHANIC_CATEGORIES).length, 12);
   assert.equal(ALL_TRIGGERS.length, 113);
   assert.equal(ALL_CONDITIONS.length, 71);
-  assert.equal(ALL_ACTIONS.length, 210);
+  assert.equal(ALL_ACTIONS.length, 212);
   assert.equal(new Set(ALL_TRIGGERS.map((t) => t.id)).size, 113);
   assert.equal(new Set(ALL_CONDITIONS.map((c) => c.id)).size, 71);
-  assert.equal(new Set(ALL_ACTIONS.map((a) => a.id)).size, 210);
+  assert.equal(new Set(ALL_ACTIONS.map((a) => a.id)).size, 212);
 
   const rhythmSearch = searchMechanicDefs(ALL_TRIGGERS, 'compás');
   assert.ok(rhythmSearch.some((t) => t.id === 'music.beat'));

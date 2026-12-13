@@ -25,6 +25,7 @@ type ExportTab = 'html5' | 'editable';
 
 const PORTAL_MAX_MB: Record<string, number> = {
   playboost: 250,
+  gamepix: 100,
   crazygames: 50,
   poki: 100,
   playgama: 100,
@@ -253,8 +254,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 </div>
                 <p className="text-zinc-400 leading-relaxed">{selectedSpec.description}</p>
                 {selectedSpec.sdkScriptUrl && (
-                  <div className="rounded bg-[#1c1c22] px-2.5 py-1.5 font-mono text-[11px] text-emerald-400 break-all">
-                    &lt;script src=&quot;{selectedSpec.sdkScriptUrl}&quot;&gt;&lt;/script&gt;
+                  <div className="rounded bg-[#1c1c22] px-2.5 py-1.5 font-mono text-[11px] text-emerald-400 break-all space-y-1">
+                    {portal === 'gamepix' && (
+                      <div className="text-sky-300">
+                        &lt;script&gt;window.GamePixConfig = &#123; lifecycle: &apos;manual&apos; &#125;;&lt;/script&gt;
+                      </div>
+                    )}
+                    <div>&lt;script src=&quot;{selectedSpec.sdkScriptUrl}&quot;&gt;&lt;/script&gt;</div>
                   </div>
                 )}
                 {portal === 'playboost' && (

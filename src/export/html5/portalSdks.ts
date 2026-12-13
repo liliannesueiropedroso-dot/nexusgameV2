@@ -4,6 +4,7 @@ export type PortalTargetId =
   | 'poki'
   | 'crazygames'
   | 'playgama'
+  | 'gamepix'
   | 'yandex'
   | 'gamedistribution'
   | 'custom';
@@ -115,6 +116,24 @@ export const PORTAL_TARGETS: PortalTargetSpec[] = [
     ],
     lifecycleNotes:
       'Incluye playgama-bridge-config.json y conecta bridge.storage, bridge.advertisement y bridge.leaderboards.',
+  },
+  {
+    id: 'gamepix',
+    name: 'GamePix (SDK v3)',
+    shortLabel: 'GamePix',
+    description:
+      'Inyecta window.GamePixConfig = { lifecycle: "manual" } y gamepix.sdk.js antes de cualquier dato del juego. Conecta eventos pause/resume/authChanged, carga progresiva, anuncios intersticiales y recompensados, happyMoment/sadMoment, idioma, usuario y multijugador.',
+    sdkScriptUrl: 'https://integration.gamepix.com/sdk/v3/gamepix.sdk.js',
+    injectedFiles: [
+      'index.html (con GamePixConfig + gamepix.sdk.js v3)',
+      'js/portal-sdk.js',
+      'js/nexus-runtime.js',
+      'js/game-data.js',
+      'data/game.json',
+      'assets/*',
+    ],
+    lifecycleNotes:
+      'Ciclo manual GamePix SDK v3: loading(0..100), loaded(), gameStart(), pausa/silencio idempotente (events.on), ads.interstitial()/reward(), happyMoment/sadMoment, lang(), user y multiplayer.',
   },
   {
     id: 'yandex',

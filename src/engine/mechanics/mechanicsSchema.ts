@@ -360,8 +360,8 @@ const TRIGGER_LIST: TriggerSchemaDef[] = [
   tr('countdown.zero', 'variables', 'Cuando una cuenta atrás llega a 0', ['tiempo', 'cuenta atras', 'cero', 'reloj'], [pVar()]),
   tr('variable.changed', 'variables', 'Cuando cambia una variable', ['variable', 'cambio', 'puntos', 'marcador'], [pVar()]),
   tr('health.zero', 'combat', 'Cuando la salud llega a 0 (muerte)', ['morir', 'muerte', 'salud', 'vida', 'derrota'], [pObj('target', 'Objeto')]),
-  tr('portal.adClosed', 'platform', 'Portal SDK: Anuncio cerrado', ['anuncio', 'poki', 'portal']),
-  tr('portal.rewarded', 'platform', 'Portal SDK: Recompensa obtenida', ['anuncio', 'recompensa', 'monedas', 'portal']),
+  tr('portal.adClosed', 'platform', 'Portal SDK: Anuncio cerrado', ['anuncio', 'poki', 'gamepix', 'portal']),
+  tr('portal.rewarded', 'platform', 'Portal SDK: Recompensa obtenida', ['anuncio', 'recompensa', 'monedas', 'gamepix', 'portal']),
   tr('custom.event', 'flow', 'Al recibir evento personalizado', ['evento', 'senal', 'mensaje', 'custom'], [
     pStr('eventName', 'Nombre del evento', 'mi_evento'),
   ]),
@@ -574,7 +574,7 @@ const TRIGGER_LIST: TriggerSchemaDef[] = [
 
   // Portales
   tr('portal.adFailed', 'platform', 'Portal SDK: El anuncio falló al mostrarse', ['anuncio fallo', 'portal']),
-  tr('portal.paused', 'platform', 'Portal SDK: Juego pausado por el portal', ['pausa portal', 'poki']),
+  tr('portal.paused', 'platform', 'Portal SDK: Juego pausado por el portal', ['pausa portal', 'poki', 'gamepix']),
   tr('portal.purchase', 'platform', 'Portal SDK: Compra realizada en tienda', ['compra', 'tienda', 'iap', 'portal'], [
     pStr('itemId', 'ID producto (opcional)'),
   ]),
@@ -849,12 +849,16 @@ const CONDITION_LIST: ConditionSchemaDef[] = [
       { value: 'pt', label: 'Portugués (pt)' },
     ]),
   ]),
-  cd('portal.is', 'platform', 'Portal web actual (Poki / CrazyGames / Standalone)', ['portal', 'poki', 'crazygames'], [
+  cd('portal.is', 'platform', 'Portal web actual (Poki / CrazyGames / GamePix / Standalone)', ['portal', 'poki', 'crazygames', 'gamepix', 'playboost'], [
     pSel('value', 'Portal', [
       { value: 'standalone', label: 'Independiente / Navegador' },
       { value: 'poki', label: 'Poki' },
       { value: 'crazygames', label: 'CrazyGames' },
       { value: 'playgama', label: 'Playgama' },
+      { value: 'gamepix', label: 'GamePix' },
+      { value: 'playboost', label: 'Playboost' },
+      { value: 'yandex', label: 'Yandex Games' },
+      { value: 'gamedistribution', label: 'GameDistribution' },
     ]),
   ]),
 
@@ -1787,11 +1791,17 @@ const ACTION_LIST: ActionSchemaDef[] = [
     pStr('achievementId', 'ID del logro', 'primer_jefe'),
     pStr('title', 'Nombre visible', 'Cazador de Jefes'),
   ]),
-  ac('portal.showAd', 'platform', 'Mostrar anuncio del portal (Intersticial / Recompensado)', ['anuncio', 'ad', 'poki', 'recompensa'], [
+  ac('portal.showAd', 'platform', 'Mostrar anuncio del portal (Intersticial / Recompensado)', ['anuncio', 'ad', 'poki', 'gamepix', 'recompensa'], [
     pSel('adType', 'Tipo', [
       { value: 'interstitial', label: 'Intersticial (Pausa)' },
       { value: 'rewarded', label: 'Recompensado (Con premio)' },
     ]),
+  ]),
+  ac('portal.happyMoment', 'platform', 'Portal SDK: Momento positivo (Happy Moment)', ['gamepix', 'happy moment', 'celebrar', 'portal'], [
+    pStr('momentType', 'Tipo (snake_case)', 'level_clear'),
+  ]),
+  ac('portal.sadMoment', 'platform', 'Portal SDK: Momento negativo (Sad Moment)', ['gamepix', 'sad moment', 'derrota', 'portal'], [
+    pStr('momentType', 'Tipo (snake_case)', 'game_over'),
   ]),
   ac('portal.purchase', 'platform', 'Solicitar compra en tienda del portal', ['comprar', 'iap', 'portal'], [
     pStr('itemId', 'ID del producto', 'pack_monedas'),

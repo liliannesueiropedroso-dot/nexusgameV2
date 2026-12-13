@@ -55,6 +55,11 @@ export function generateIndexHtml(
       sdkVersion: "1.0.0"
     };
   </script>\n`;
+  } else if (options.portal === 'gamepix') {
+    sdkHeadScript = `  <script>
+    window.GamePixConfig = { lifecycle: 'manual' };
+  </script>
+  <script src="https://integration.gamepix.com/sdk/v3/gamepix.sdk.js"></script>\n`;
   } else if (options.portal === 'custom' && options.customSdkUrl?.trim()) {
     sdkHeadScript = `  <script src="${escapeHtml(options.customSdkUrl.trim())}"></script>\n`;
   }
@@ -329,6 +334,47 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
   var yandexPlayer = null;
   var pendingAdResolve = null;
 
+  var gpxEventsRegistered = false;
+  var gpxSdkPaused = false;
+  var gpxLastPct = -1;
+  var gpxLoaded = false;
+  var gpxLoadedPromise = null;
+  var gpxGameStarted = false;
+  var gpxPendingGameStart = false;
+  var gpxAdInFlight = false;
+
+  function sanitizeMomentType(momentType) {
+    if (typeof momentType !== 'string') return '';
+    return momentType.trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+  }
+
+  function registerGamePixListeners() {
+    if (gpxEventsRegistered || TARGET !== 'gamepix' || IS_FILE_PROTOCOL) return;
+    if (typeof window === 'undefined' || !window.GamePix || !window.GamePix.events || !window.GamePix.events.on) return;
+    gpxEventsRegistered = true;
+    try {
+      window.GamePix.events.on('pause', function () {
+        if (!gpxSdkPaused) {
+          gpxSdkPaused = true;
+          emitPauseSignal(true);
+        }
+      });
+      window.GamePix.events.on('resume', function () {
+        if (gpxSdkPaused) {
+          gpxSdkPaused = false;
+          emitPauseSignal(false);
+        }
+      });
+      window.GamePix.events.on('authChanged', function (payload) {
+        try {
+          window.dispatchEvent(new CustomEvent('nx-portal-auth', { detail: payload || {} }));
+        } catch (_) {}
+      });
+    } catch (err) {
+      console.warn('[NexusPortal] GamePix events:', err);
+    }
+  }
+
   function postPlayboostMessage(type, payload) {
     if (TARGET !== 'playboost') return;
     try {
@@ -358,6 +404,8 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
       }
     });
   } catch (_) {}
+
+  registerGamePixListeners();
 
   function emitPortalEvent(type) {
     try {
@@ -466,9 +514,12 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
   async function init() {
     if (initialized) return;
     initialized = true;
+    registerGamePixListeners();
     if (IS_FILE_PROTOCOL) return;
     try {
-      if (TARGET === 'playboost') {
+      if (TARGET === 'gamepix') {
+        loadingProgress(0);
+      } else if (TARGET === 'playboost') {
         postPlayboostMessage('portal:init', { sdkVersion: '1.0.0' });
       } else if (TARGET === 'poki' && window.PokiSDK && window.PokiSDK.init) {
         await withTimeout(window.PokiSDK.init(), 2500);
@@ -496,7 +547,44 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
     }
   }
 
-  function loadingFinished() {
+  function loadingProgress(pct) {
+    if (TARGET !== 'gamepix' || gpxLoaded) return;
+    var cleanPct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+    if (cleanPct <= gpxLastPct) return;
+    gpxLastPct = cleanPct;
+    if (IS_FILE_PROTOCOL) return;
+    try {
+      if (window.GamePix && window.GamePix.lifecycle && window.GamePix.lifecycle.loading) {
+        window.GamePix.lifecycle.loading(cleanPct);
+      }
+    } catch (err) {
+      console.warn('[NexusPortal] GamePix loadingProgress:', err);
+    }
+  }
+
+  async function loadingFinished() {
+    if (TARGET === 'gamepix') {
+      if (!gpxLoadedPromise) {
+        loadingProgress(100);
+        gpxLoadedPromise = (async function () {
+          registerGamePixListeners();
+          if (!IS_FILE_PROTOCOL && window.GamePix && window.GamePix.lifecycle && window.GamePix.lifecycle.loaded) {
+            try {
+              await withTimeout(Promise.resolve(window.GamePix.lifecycle.loaded()), 2500);
+            } catch (err) {
+              console.warn('[NexusPortal] GamePix loaded:', err);
+            }
+          }
+          gpxLoaded = true;
+          if (gpxPendingGameStart && !gpxGameStarted) {
+            gpxPendingGameStart = false;
+            gameplayStart();
+          }
+        })();
+      }
+      await gpxLoadedPromise;
+      return;
+    }
     if (IS_FILE_PROTOCOL) return;
     try {
       if (TARGET === 'playboost') {
@@ -516,6 +604,24 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
   }
 
   function gameplayStart() {
+    if (TARGET === 'gamepix') {
+      if (gpxGameStarted) return;
+      playing = true;
+      if (!gpxLoaded) {
+        gpxPendingGameStart = true;
+        return;
+      }
+      gpxGameStarted = true;
+      if (IS_FILE_PROTOCOL) return;
+      try {
+        if (window.GamePix && window.GamePix.lifecycle && window.GamePix.lifecycle.gameStart) {
+          window.GamePix.lifecycle.gameStart();
+        }
+      } catch (err) {
+        console.warn('[NexusPortal] GamePix gameStart:', err);
+      }
+      return;
+    }
     if (playing) return;
     playing = true;
     if (IS_FILE_PROTOCOL) return;
@@ -535,6 +641,10 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
   }
 
   function gameplayStop() {
+    if (TARGET === 'gamepix') {
+      playing = false;
+      return;
+    }
     if (!playing) return;
     playing = false;
     if (IS_FILE_PROTOCOL) return;
@@ -554,6 +664,30 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
   }
 
   async function showAd() {
+    if (TARGET === 'gamepix') {
+      if (gpxAdInFlight) return false;
+      gpxAdInFlight = true;
+      var shownGpx = true;
+      try {
+        if (!gpxLoaded) await loadingFinished();
+        if (!IS_FILE_PROTOCOL && window.GamePix && window.GamePix.ads && window.GamePix.ads.interstitial) {
+          var resAd = await window.GamePix.ads.interstitial();
+          shownGpx = resAd ? resAd.success !== false : true;
+        }
+      } catch (err) {
+        shownGpx = false;
+        console.warn('[NexusPortal] GamePix interstitial:', err);
+      } finally {
+        gpxAdInFlight = false;
+        if (gpxSdkPaused) {
+          gpxSdkPaused = false;
+          emitPauseSignal(false);
+        }
+      }
+      if (!shownGpx) emitPortalEvent('adFailed');
+      emitPortalEvent('adClosed');
+      return shownGpx;
+    }
     gameplayStop();
     emitPauseSignal(true);
     if (!IS_FILE_PROTOCOL) {
@@ -584,9 +718,39 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
     emitPauseSignal(false);
     emitPortalEvent('adClosed');
     gameplayStart();
+    return true;
   }
 
   async function showRewarded() {
+    if (TARGET === 'gamepix') {
+      if (gpxAdInFlight) return false;
+      gpxAdInFlight = true;
+      var gpxRewarded = false;
+      try {
+        if (!gpxLoaded) await loadingFinished();
+        if (IS_FILE_PROTOCOL) {
+          gpxRewarded = true;
+        } else if (window.GamePix && window.GamePix.ads && window.GamePix.ads.reward) {
+          var rwRes = await window.GamePix.ads.reward();
+          gpxRewarded = Boolean(rwRes && rwRes.success === true);
+        } else {
+          gpxRewarded = false;
+        }
+      } catch (err) {
+        gpxRewarded = false;
+        console.warn('[NexusPortal] GamePix reward:', err);
+      } finally {
+        gpxAdInFlight = false;
+        if (gpxSdkPaused) {
+          gpxSdkPaused = false;
+          emitPauseSignal(false);
+        }
+      }
+      if (gpxRewarded) emitPortalEvent('rewarded');
+      else emitPortalEvent('adFailed');
+      emitPortalEvent('adClosed');
+      return gpxRewarded;
+    }
     gameplayStop();
     emitPauseSignal(true);
     var rewarded = false;
@@ -631,22 +795,144 @@ export function generatePortalSdkJs(options: Html5CompileOptions): string {
     }
     emitPauseSignal(false);
     if (rewarded) emitPortalEvent('rewarded');
+    else emitPortalEvent('adFailed');
     emitPortalEvent('adClosed');
     gameplayStart();
     return rewarded;
   }
 
+  function happyMoment(momentType) {
+    if (TARGET !== 'gamepix' || !gpxLoaded || IS_FILE_PROTOCOL) return;
+    try {
+      if (window.GamePix && typeof window.GamePix.happyMoment === 'function') {
+        var clean = sanitizeMomentType(momentType);
+        if (clean) window.GamePix.happyMoment(clean);
+        else window.GamePix.happyMoment();
+      }
+    } catch (_) {}
+  }
+
+  function sadMoment(momentType) {
+    if (TARGET !== 'gamepix' || !gpxLoaded || IS_FILE_PROTOCOL) return;
+    try {
+      if (window.GamePix && typeof window.GamePix.sadMoment === 'function') {
+        var clean = sanitizeMomentType(momentType);
+        if (clean) window.GamePix.sadMoment(clean);
+        else window.GamePix.sadMoment();
+      }
+    } catch (_) {}
+  }
+
+  function getLang() {
+    if (TARGET === 'gamepix' && !IS_FILE_PROTOCOL) {
+      try {
+        if (window.GamePix && typeof window.GamePix.lang === 'function') {
+          var l = window.GamePix.lang();
+          if (typeof l === 'string' && l.trim()) return l.trim();
+        }
+      } catch (_) {}
+    }
+    return (typeof navigator !== 'undefined' && navigator.language) ? navigator.language : 'es';
+  }
+
+  var portalUser = {
+    getUser: async function () {
+      if (TARGET === 'gamepix' && !IS_FILE_PROTOCOL && window.GamePix && window.GamePix.user && window.GamePix.user.getUser) {
+        return await window.GamePix.user.getUser();
+      }
+      return { loggedIn: false, user: null };
+    },
+    requestLogin: async function () {
+      if (TARGET === 'gamepix' && !IS_FILE_PROTOCOL && window.GamePix && window.GamePix.user && window.GamePix.user.requestLogin) {
+        return await window.GamePix.user.requestLogin();
+      }
+      return { loggedIn: false, user: null };
+    },
+    showBackpack: async function () {
+      if (TARGET === 'gamepix' && !IS_FILE_PROTOCOL && window.GamePix && window.GamePix.user && window.GamePix.user.showBackpack) {
+        return await window.GamePix.user.showBackpack();
+      }
+      return null;
+    },
+    getFriends: async function () {
+      if (TARGET === 'gamepix' && !IS_FILE_PROTOCOL && window.GamePix && window.GamePix.user && window.GamePix.user.getFriends) {
+        return await window.GamePix.user.getFriends();
+      }
+      return { friends: [] };
+    }
+  };
+
+  var portalMultiplayer = {
+    updateRoom: async function (room) {
+      if (TARGET === 'gamepix' && !IS_FILE_PROTOCOL && window.GamePix && window.GamePix.multiplayer && window.GamePix.multiplayer.updateRoom) {
+        return await window.GamePix.multiplayer.updateRoom(room);
+      }
+    },
+    leftRoom: async function () {
+      if (TARGET === 'gamepix' && !IS_FILE_PROTOCOL && window.GamePix && window.GamePix.multiplayer && window.GamePix.multiplayer.leftRoom) {
+        return await window.GamePix.multiplayer.leftRoom();
+      }
+    },
+    inviteParams: function () {
+      if (TARGET === 'gamepix' && !IS_FILE_PROTOCOL && window.GamePix && window.GamePix.multiplayer && window.GamePix.multiplayer.inviteParams) {
+        return window.GamePix.multiplayer.inviteParams();
+      }
+      return null;
+    },
+    addJoinRoomListener: function (cb) {
+      if (TARGET === 'gamepix' && !IS_FILE_PROTOCOL && window.GamePix && window.GamePix.multiplayer && window.GamePix.multiplayer.addJoinRoomListener) {
+        window.GamePix.multiplayer.addJoinRoomListener(cb);
+      }
+    },
+    removeJoinRoomListener: function (cb) {
+      if (TARGET === 'gamepix' && !IS_FILE_PROTOCOL && window.GamePix && window.GamePix.multiplayer && window.GamePix.multiplayer.removeJoinRoomListener) {
+        window.GamePix.multiplayer.removeJoinRoomListener(cb);
+      }
+    },
+    inviteLink: function () {
+      if (TARGET === 'gamepix' && !IS_FILE_PROTOCOL && window.GamePix && window.GamePix.multiplayer && window.GamePix.multiplayer.inviteLink) {
+        return window.GamePix.multiplayer.inviteLink();
+      }
+      return null;
+    },
+    isInstantMultiplayer: function () {
+      if (TARGET === 'gamepix' && !IS_FILE_PROTOCOL && window.GamePix && window.GamePix.multiplayer && window.GamePix.multiplayer.isInstantMultiplayer) {
+        return Boolean(window.GamePix.multiplayer.isInstantMultiplayer());
+      }
+      return false;
+    },
+    showInvite: async function (opts) {
+      if (TARGET === 'gamepix' && !IS_FILE_PROTOCOL && window.GamePix && window.GamePix.multiplayer && window.GamePix.multiplayer.showInvite) {
+        return await window.GamePix.multiplayer.showInvite(opts);
+      }
+    },
+    joinFriend: async function (friendId) {
+      if (TARGET === 'gamepix' && !IS_FILE_PROTOCOL && window.GamePix && window.GamePix.multiplayer && window.GamePix.multiplayer.joinFriend) {
+        return await window.GamePix.multiplayer.joinFriend(friendId);
+      }
+    }
+  };
+
   window.NexusPortal = {
     target: TARGET,
+    name: TARGET,
     gameId: PLAYBOOST_GAME_ID,
     isLocalFile: IS_FILE_PROTOCOL,
     init: init,
+    loadingProgress: loadingProgress,
     loadingFinished: loadingFinished,
     gameplayStart: gameplayStart,
     gameplayStop: gameplayStop,
     showAd: showAd,
+    commercialBreak: showAd,
     showInterstitial: showAd,
     showRewarded: showRewarded,
+    rewardedBreak: showRewarded,
+    happyMoment: happyMoment,
+    sadMoment: sadMoment,
+    getLang: getLang,
+    user: portalUser,
+    multiplayer: portalMultiplayer,
     storageGet: storageGet,
     storageSet: storageSet,
     submitScore: submitScore,
@@ -1461,6 +1747,9 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
 
   // Web Audio API autónomo profesional con buses persistentes y música de fondo
   var buses = { master: 0.85, music: 0.7, sfx: 0.9, ui: 0.8, muted: {} };
+  var portalPaused = false;
+  var portalMuted = false;
+  var onPortalPauseChanged2D = null;
   var audioCtx = null;
   var masterGain = null;
   var busGains = { music: null, sfx: null, ui: null };
@@ -1474,14 +1763,25 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
   var pendingMusicCmd = null;
 
   function syncBusGains() {
+    if (typeof document !== 'undefined' && document.querySelectorAll) {
+      document.querySelectorAll('audio, video').forEach(function (el) {
+        if (portalMuted) {
+          if (el.__nxUserMuted === undefined) el.__nxUserMuted = Boolean(el.muted);
+          el.muted = true;
+        } else if (el.__nxUserMuted !== undefined) {
+          el.muted = el.__nxUserMuted;
+          delete el.__nxUserMuted;
+        }
+      });
+    }
     if (!audioCtx || !masterGain) return;
     var now = audioCtx.currentTime;
-    var mMuted = Boolean(buses.muted && buses.muted.master);
+    var mMuted = Boolean(portalMuted || (buses.muted && buses.muted.master));
     masterGain.gain.setValueAtTime(mMuted ? 0 : Math.max(0, Math.min(1, buses.master !== undefined ? buses.master : 0.85)), now);
     ['music', 'sfx', 'ui'].forEach(function (ch) {
       var node = busGains[ch];
       if (!node) return;
-      var chMuted = Boolean(buses.muted && buses.muted[ch]);
+      var chMuted = Boolean(portalMuted || (buses.muted && buses.muted[ch]));
       var val = buses[ch] !== undefined ? buses[ch] : 0.85;
       node.gain.setValueAtTime(chMuted ? 0 : Math.max(0, Math.min(1, val)), now);
     });
@@ -1713,7 +2013,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
   }
 
   function getChannelGain(ch) {
-    if (buses.muted && (buses.muted.master || buses.muted[ch])) return 0;
+    if (portalMuted || (buses.muted && (buses.muted.master || buses.muted[ch]))) return 0;
     var m = buses.master !== undefined ? buses.master : 0.85;
     var c = buses[ch] !== undefined ? buses[ch] : 0.85;
     return Math.max(0, Math.min(1, m * c));
@@ -1908,11 +2208,27 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
   }
 
   window.addEventListener('nx-portal-pause', function () {
+    if (!portalPaused) {
+      portalPaused = true;
+      if (typeof onPortalPauseChanged2D === 'function') onPortalPauseChanged2D(true);
+    }
+    if (!portalMuted) {
+      portalMuted = true;
+      syncBusGains();
+    }
     if (audioCtx && audioCtx.state === 'running') {
       try { audioCtx.suspend(); } catch (_) {}
     }
   });
   window.addEventListener('nx-portal-resume', function () {
+    if (portalPaused) {
+      portalPaused = false;
+      if (typeof onPortalPauseChanged2D === 'function') onPortalPauseChanged2D(false);
+    }
+    if (portalMuted) {
+      portalMuted = false;
+      syncBusGains();
+    }
     if (audioCtx && audioCtx.state === 'suspended') {
       try { audioCtx.resume(); } catch (_) {}
     }
@@ -1921,8 +2237,10 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
   async function boot() {
     if (window.NexusPortal) {
       await window.NexusPortal.init();
+      if (window.NexusPortal.loadingProgress) window.NexusPortal.loadingProgress(5);
     }
     var gameData = await loadGameData2D();
+    if (window.NexusPortal && window.NexusPortal.loadingProgress) window.NexusPortal.loadingProgress(12);
     var stageW = gameData.settings.width || 1280;
     var stageH = gameData.settings.height || 720;
     var scenes = gameData.scenes || [];
@@ -1985,6 +2303,9 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         }
       } catch (e) {
         console.warn('Error cargando recurso:', asset.path, e);
+      }
+      if (window.NexusPortal && window.NexusPortal.loadingProgress) {
+        window.NexusPortal.loadingProgress(12 + Math.round(((i + 1) / Math.max(1, assets.length)) * 78));
       }
     }
 
@@ -2981,9 +3302,11 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     (gameData.assets || []).forEach(function (a) { assetPathMap2D.set(a.id, a.path); });
     var i18nCfg2D = gameData.i18n || { defaultLocale: 'es', autoDetectBrowser: true, entries: {} };
     var activeLocale2D = i18nCfg2D.defaultLocale || 'es';
-    if (i18nCfg2D.autoDetectBrowser && typeof navigator !== 'undefined') {
-      var navLang2D = String(navigator.language || '').toLowerCase().slice(0, 2);
-      if (navLang2D === 'es' || navLang2D === 'en' || navLang2D === 'pt') activeLocale2D = navLang2D;
+    if (i18nCfg2D.autoDetectBrowser) {
+      var portalLang2D = (window.NexusPortal && window.NexusPortal.getLang) ? String(window.NexusPortal.getLang() || '').toLowerCase().slice(0, 2) : '';
+      var navLang2D = typeof navigator !== 'undefined' ? String(navigator.language || '').toLowerCase().slice(0, 2) : '';
+      var pickedLang2D = (portalLang2D === 'es' || portalLang2D === 'en' || portalLang2D === 'pt') ? portalLang2D : navLang2D;
+      if (pickedLang2D === 'es' || pickedLang2D === 'en' || pickedLang2D === 'pt') activeLocale2D = pickedLang2D;
     }
     var dataTables2D = gameData.dataTables || [];
     var dialogues2D = gameData.dialogues || [];
@@ -3707,6 +4030,15 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
               try { sim.mpSocket.send(JSON.stringify({ type: 'custom_event', roomId: sim.mpRoomId || 'sala_global', playerId: sim.mpPlayerId, event: String(evName || ''), data: payload || {} })); } catch (_) {}
             }
           }
+        },
+        portal: {
+          showAd: function () { return window.NexusPortal && window.NexusPortal.showAd ? window.NexusPortal.showAd() : Promise.resolve(false); },
+          showRewarded: function () { return window.NexusPortal && window.NexusPortal.showRewarded ? window.NexusPortal.showRewarded() : Promise.resolve(false); },
+          happyMoment: function (t) { if (window.NexusPortal && window.NexusPortal.happyMoment) window.NexusPortal.happyMoment(t); },
+          sadMoment: function (t) { if (window.NexusPortal && window.NexusPortal.sadMoment) window.NexusPortal.sadMoment(t); },
+          getLang: function () { return (window.NexusPortal && window.NexusPortal.getLang) ? window.NexusPortal.getLang() : activeLocale2D; },
+          user: window.NexusPortal ? window.NexusPortal.user : null,
+          multiplayer: window.NexusPortal ? window.NexusPortal.multiplayer : null
         }
       };
     }
@@ -4149,7 +4481,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       if (document.hidden) clearAllInput();
     });
     window.addEventListener('nx-portal-event', function (e) {
-      if (activeSim && e && e.detail && (e.detail.type === 'adClosed' || e.detail.type === 'rewarded')) {
+      if (activeSim && e && e.detail && (e.detail.type === 'adClosed' || e.detail.type === 'rewarded' || e.detail.type === 'adFailed')) {
         activeSim.portalEventsQueue.push(e.detail.type);
       }
     });
@@ -4326,9 +4658,20 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         else window.NexusPortal.gameplayStart();
       }
       if (activeSim) {
-        activeSim.animatedSprites.forEach(function (s) { if (paused) s.stop(); else s.play(); });
+        var effPaused = Boolean(paused || portalPaused);
+        activeSim.animatedSprites.forEach(function (s) { if (effPaused) s.stop(); else s.play(); });
       }
     }
+    onPortalPauseChanged2D = function (isP) {
+      if (isP) clearAllInput();
+      if (activeSim) {
+        var effPaused = Boolean(paused || portalPaused);
+        activeSim.animatedSprites.forEach(function (s) { if (effPaused) s.stop(); else s.play(); });
+        if (activeSim.rulesStore && activeSim.rulesStore.eventQueue) {
+          activeSim.rulesStore.eventQueue.push({ event: isP ? 'portal.paused' : 'game.resumed' });
+        }
+      }
+    };
     if (pauseBtn) pauseBtn.addEventListener('click', function () { setPaused(!paused); });
     if (resumeBtn) resumeBtn.addEventListener('click', function () { setPaused(false); });
     if (fsBtn) {
@@ -4800,7 +5143,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         },
         getSceneName: function () { return sim.scene.name || ''; },
         getSceneId: function () { return sim.scene.id || ''; },
-        isPaused: function () { return Boolean(paused); },
+        isPaused: function () { return Boolean(paused || portalPaused); },
         isAudioPlaying: function (assetId) {
           return Boolean(currentMusic && (!assetId || currentMusic.assetId === assetId));
         },
@@ -6343,7 +6686,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
           }
         }
         else if ((ev === 'scene.start' || ev === 'scene.loaded') && !sim.sceneStarted) trig = true;
-        else if ((ev === 'scene.paused' || ev === 'game.paused') && paused) trig = true;
+        else if ((ev === 'scene.paused' || ev === 'game.paused') && (paused || portalPaused)) trig = true;
         else if (ev === 'tick') trig = true;
         else if (ev === 'ui.click' && mech.trigger.target && clickedSet.has(mech.trigger.target)) trig = true;
         else if (ev === 'mouse.clickGlobal' && input.pointerJustPressed) trig = true;
@@ -6353,6 +6696,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
         else if (ev === 'touch.swipe' && input.swipeDir && (!mech.trigger.swipeDir || mech.trigger.swipeDir === 'any' || mech.trigger.swipeDir === input.swipeDir)) trig = true;
         else if (ev === 'portal.adClosed' && portalEvThisFrame.indexOf('adClosed') >= 0) trig = true;
         else if (ev === 'portal.rewarded' && portalEvThisFrame.indexOf('rewarded') >= 0) trig = true;
+        else if (ev === 'portal.adFailed' && portalEvThisFrame.indexOf('adFailed') >= 0) trig = true;
         else if (ev === 'countdown.zero' && cdZeroThisFrame.length > 0 && (!mech.trigger.variable || cdZeroThisFrame.indexOf(mech.trigger.variable) >= 0)) trig = true;
         else if (ev === 'custom.event' && mech.trigger.eventName && (emittedThisFrame.indexOf(mech.trigger.eventName) >= 0 || hasQueued('custom.event', function (ex) { return ex.eventName === mech.trigger.eventName; }))) trig = true;
         else if (ev === 'variable.changed' && mech.trigger.variable && sim.variables.get(mech.trigger.variable) !== sim.prevVariables.get(mech.trigger.variable)) trig = true;
@@ -6918,7 +7262,8 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     }
 
     if (window.NexusPortal) {
-      window.NexusPortal.loadingFinished();
+      if (window.NexusPortal.loadingProgress) window.NexusPortal.loadingProgress(96);
+      await window.NexusPortal.loadingFinished();
       window.NexusPortal.gameplayStart();
     }
 
@@ -6938,7 +7283,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
 
     var accumulator = 0;
     app.ticker.add(function (ticker) {
-      if (paused || !activeSim) return;
+      if (paused || portalPaused || !activeSim) return;
       var rawDt = Math.min(ticker.deltaMS / 1000, 0.08);
       if (transitionEffect) {
         transitionEffect.progress += rawDt / Math.max(0.05, transitionEffect.duration);

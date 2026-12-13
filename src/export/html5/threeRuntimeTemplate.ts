@@ -3000,8 +3000,12 @@ ${buildHtml5VegetationRuntimeScript()}
   }
 
   async function boot() {
-    if (window.NexusPortal) await window.NexusPortal.init();
+    if (window.NexusPortal) {
+      await window.NexusPortal.init();
+      if (window.NexusPortal.loadingProgress) window.NexusPortal.loadingProgress(5);
+    }
     var gameData = await loadGameData3D();
+    if (window.NexusPortal && window.NexusPortal.loadingProgress) window.NexusPortal.loadingProgress(25);
     var scenes = gameData.scenes || [];
     var stageWrap = document.getElementById('nx-stage-wrap');
     var hudScoreBox = document.getElementById('nx-score-box');
@@ -3012,20 +3016,72 @@ ${buildHtml5VegetationRuntimeScript()}
     var fsBtn = document.getElementById('nx-fs-btn');
 
     var audioBuses = Object.assign({ master: 1, music: 0.8, sfx: 1, ui: 1, muted: { master: false, music: false, sfx: false, ui: false } }, gameData.audioBuses || {});
+    var portalPaused = false;
+    var portalMuted = false;
     var audioCtx = null;
     var assetMap = new Map();
     (gameData.assets || []).forEach(function (a) { assetMap.set(a.id, a); });
     var audioBuffers = new Map();
     var currentMusic = null;
 
+    function syncPortalMute3D() {
+      if (typeof document !== 'undefined' && document.querySelectorAll) {
+        document.querySelectorAll('audio, video').forEach(function (el) {
+          if (portalMuted) {
+            if (el.__nxUserMuted === undefined) el.__nxUserMuted = Boolean(el.muted);
+            el.muted = true;
+          } else if (el.__nxUserMuted !== undefined) {
+            el.muted = el.__nxUserMuted;
+            delete el.__nxUserMuted;
+          }
+        });
+      }
+      if (currentMusic && currentMusic.gain && currentMusic.gain.gain) {
+        currentMusic.gain.gain.value = currentMusic.vol * channelGain('music');
+      }
+      if (audioCtx) {
+        if (portalMuted && audioCtx.state === 'running') {
+          try { audioCtx.suspend(); } catch (_) {}
+        } else if (!portalMuted && audioCtx.state === 'suspended') {
+          try { audioCtx.resume(); } catch (_) {}
+        }
+      }
+    }
+
     window.addEventListener('nx-portal-pause', function () {
-      if (audioCtx && audioCtx.state === 'running') {
-        try { audioCtx.suspend(); } catch (_) {}
+      if (!portalPaused) {
+        portalPaused = true;
+        if (typeof heldKeys !== 'undefined') heldKeys.clear();
+        if (typeof justPressed !== 'undefined') justPressed.clear();
+        if (typeof fsmJustPressed !== 'undefined') fsmJustPressed.clear();
+        if (typeof touchAxis !== 'undefined') { touchAxis.x = 0; touchAxis.y = 0; }
+        if (typeof touchBtns !== 'undefined') { touchBtns.jump = false; touchBtns.action = false; touchBtns.dash = false; }
+        if (typeof orbitDrag !== 'undefined') orbitDrag.active = false;
+        if (typeof rulesStore3D !== 'undefined' && rulesStore3D && rulesStore3D.eventQueue) {
+          rulesStore3D.eventQueue.push({ event: 'portal.paused' });
+        }
+      }
+      if (!portalMuted) {
+        portalMuted = true;
+        syncPortalMute3D();
       }
     });
     window.addEventListener('nx-portal-resume', function () {
-      if (audioCtx && audioCtx.state === 'suspended') {
-        try { audioCtx.resume(); } catch (_) {}
+      if (portalPaused) {
+        portalPaused = false;
+        if (typeof rulesStore3D !== 'undefined' && rulesStore3D && rulesStore3D.eventQueue) {
+          rulesStore3D.eventQueue.push({ event: 'game.resumed' });
+        }
+      }
+      if (portalMuted) {
+        portalMuted = false;
+        syncPortalMute3D();
+      }
+    });
+    window.addEventListener('nx-portal-event', function (e) {
+      var evType = e && e.detail && e.detail.type;
+      if ((evType === 'adClosed' || evType === 'rewarded' || evType === 'adFailed') && typeof rulesStore3D !== 'undefined' && rulesStore3D && rulesStore3D.eventQueue) {
+        rulesStore3D.eventQueue.push({ event: 'portal.' + evType });
       }
     });
 
@@ -3034,12 +3090,12 @@ ${buildHtml5VegetationRuntimeScript()}
         var Ctx = window.AudioContext || window.webkitAudioContext;
         if (Ctx) audioCtx = new Ctx();
       }
-      if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(function () {});
+      if (audioCtx && audioCtx.state === 'suspended' && !portalMuted) audioCtx.resume().catch(function () {});
       return audioCtx;
     }
 
     function channelGain(ch) {
-      if (audioBuses.muted && (audioBuses.muted.master || audioBuses.muted[ch])) return 0;
+      if (portalMuted || (audioBuses.muted && (audioBuses.muted.master || audioBuses.muted[ch]))) return 0;
       return Math.max(0, (audioBuses.master || 1) * (audioBuses[ch] !== undefined ? audioBuses[ch] : 1));
     }
 
@@ -3225,10 +3281,17 @@ ${buildHtml5VegetationRuntimeScript()}
     rulesStore3D.prevVariables = new Map(variables);
 
     var paused = false;
+    function isPaused3D() {
+      return Boolean(paused || portalPaused);
+    }
     function setPaused(p) {
       var prevP = paused;
       paused = Boolean(p);
       if (pauseOverlay) pauseOverlay.classList.toggle('hidden', !paused);
+      if (window.NexusPortal) {
+        if (paused) window.NexusPortal.gameplayStop();
+        else window.NexusPortal.gameplayStart();
+      }
       if (prevP !== paused) {
         rulesStore3D.eventQueue.push({ event: paused ? 'game.paused' : 'game.resumed' });
       }
@@ -3289,9 +3352,11 @@ ${buildHtml5VegetationRuntimeScript()}
 
     var i18nCfg3D = gameData.i18n || { defaultLocale: 'es', autoDetectBrowser: true, entries: {} };
     var activeLocale3D = i18nCfg3D.defaultLocale || 'es';
-    if (i18nCfg3D.autoDetectBrowser && typeof navigator !== 'undefined') {
-      var navLang3D = String(navigator.language || '').toLowerCase().slice(0, 2);
-      if (navLang3D === 'es' || navLang3D === 'en' || navLang3D === 'pt') activeLocale3D = navLang3D;
+    if (i18nCfg3D.autoDetectBrowser) {
+      var portalLang3D = (window.NexusPortal && window.NexusPortal.getLang) ? String(window.NexusPortal.getLang() || '').toLowerCase().slice(0, 2) : '';
+      var navLang3D = typeof navigator !== 'undefined' ? String(navigator.language || '').toLowerCase().slice(0, 2) : '';
+      var pickedLang3D = (portalLang3D === 'es' || portalLang3D === 'en' || portalLang3D === 'pt') ? portalLang3D : navLang3D;
+      if (pickedLang3D === 'es' || pickedLang3D === 'en' || pickedLang3D === 'pt') activeLocale3D = pickedLang3D;
     }
     var dataTables3D = gameData.dataTables || [];
     var dialogues3D = gameData.dialogues || [];
@@ -6471,6 +6536,15 @@ ${buildHtml5VegetationRuntimeScript()}
               try { activeSim.mpSocket.send(JSON.stringify({ type: 'custom_event', roomId: activeSim.mpRoomId || 'sala_global', playerId: activeSim.mpPlayerId, event: String(evName || ''), data: payload || {} })); } catch (_) {}
             }
           }
+        },
+        portal: {
+          showAd: function () { return window.NexusPortal && window.NexusPortal.showAd ? window.NexusPortal.showAd() : Promise.resolve(false); },
+          showRewarded: function () { return window.NexusPortal && window.NexusPortal.showRewarded ? window.NexusPortal.showRewarded() : Promise.resolve(false); },
+          happyMoment: function (t) { if (window.NexusPortal && window.NexusPortal.happyMoment) window.NexusPortal.happyMoment(t); },
+          sadMoment: function (t) { if (window.NexusPortal && window.NexusPortal.sadMoment) window.NexusPortal.sadMoment(t); },
+          getLang: function () { return (window.NexusPortal && window.NexusPortal.getLang) ? window.NexusPortal.getLang() : activeLocale3D; },
+          user: window.NexusPortal ? window.NexusPortal.user : null,
+          multiplayer: window.NexusPortal ? window.NexusPortal.multiplayer : null
         }
       };
     }
@@ -7225,7 +7299,7 @@ ${buildHtml5VegetationRuntimeScript()}
         },
         isKeyHeld: function (k) { return heldKeys.has(k); },
         getPointer: function () { return pointerPos3D; },
-        isPaused: function () { return paused; },
+        isPaused: function () { return isPaused3D(); },
         getSceneName: function () { return currentScene ? currentScene.name : ''; },
         getSceneId: function () { return currentScene ? currentScene.id : ''; },
         damageObject: function (objId, dmg) {
@@ -7281,8 +7355,13 @@ ${buildHtml5VegetationRuntimeScript()}
       }
     }
 
+    if (window.NexusPortal && window.NexusPortal.loadingProgress) window.NexusPortal.loadingProgress(65);
     loadScene3D(currentScene.id);
-    if (window.NexusPortal) { window.NexusPortal.loadingFinished(); window.NexusPortal.gameplayStart(); }
+    if (window.NexusPortal) {
+      if (window.NexusPortal.loadingProgress) window.NexusPortal.loadingProgress(95);
+      await window.NexusPortal.loadingFinished();
+      window.NexusPortal.gameplayStart();
+    }
 
     var lastT = performance.now();
     var adaptiveFrames3D = 0, adaptiveElapsed3D = 0, lowFpsStreak3D = 0, highFpsStreak3D = 0;
@@ -7294,7 +7373,7 @@ ${buildHtml5VegetationRuntimeScript()}
       }
       var dt = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000));
       lastT = now;
-      if (!software && activeSim && !paused) {
+      if (!software && activeSim && !isPaused3D()) {
         adaptiveFrames3D++;
         adaptiveElapsed3D += dt;
         if (adaptiveElapsed3D >= 0.5) {
@@ -7329,7 +7408,7 @@ ${buildHtml5VegetationRuntimeScript()}
         lastBufDpr3D = currentActiveDpr3D;
         webgl.setPixelRatio(currentActiveDpr3D);
       }
-      if (!paused && activeSim) {
+      if (!isPaused3D() && activeSim) {
         var scaledFrameDt = dt * Math.max(0.05, rulesStore3D.timeScale || 1);
         activeSim.elapsedTime += scaledFrameDt;
         nxStepRulesMaintenance(rulesStore3D, make3DRulesAdapter(), scaledFrameDt);

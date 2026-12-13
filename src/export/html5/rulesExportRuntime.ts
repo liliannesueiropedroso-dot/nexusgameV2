@@ -1203,6 +1203,10 @@ export function buildHtml5RulesRuntimeScript(): string {
         var isWin = (at === 'game.win' || at === 'game.victory');
         store.gameOutcome = { result: isWin ? 'win' : 'lose', message: nxInterpolateText(p.message || (isWin ? '¡VICTORIA!' : 'DERROTA'), vars, localVars, paramVars, ctx) };
         store.eventQueue.push({ event: isWin ? 'game.victory' : 'game.defeat' });
+        if (typeof window !== 'undefined' && window.NexusPortal) {
+          if (isWin && window.NexusPortal.happyMoment) window.NexusPortal.happyMoment('victory');
+          else if (!isWin && window.NexusPortal.sadMoment) window.NexusPortal.sadMoment('game_over');
+        }
       } else if (at === 'physics.timeScale' || at === 'time.setScale') {
         store.timeScale = Math.max(0.05, Math.min(4, Number(p.scale || p.timeScale || 1)));
       } else if (at === 'save.saveSlot' || at === 'save.loadSlot' || at === 'save.deleteSlot' || at === 'storage.saveSlot' || at === 'storage.loadSlot' || at === 'storage.deleteSlot' || at === 'storage.autoSave') {
@@ -1247,7 +1251,7 @@ export function buildHtml5RulesRuntimeScript(): string {
           store.gameOutcome = { result: 'lose', message: 'Saliendo del juego...' };
         }
         if (adapter.executeAction) adapter.executeAction(act, ctx, localVars, paramVars);
-      } else if (at === 'portal.showAd' || at === 'portal.rewardedAd' || at === 'portal.unlockAchievement' || at === 'portal.purchase') {
+      } else if (at === 'portal.showAd' || at === 'portal.rewardedAd' || at === 'portal.happyMoment' || at === 'portal.sadMoment' || at === 'portal.unlockAchievement' || at === 'portal.purchase') {
         if (at === 'portal.unlockAchievement') {
           var achId = String(p.achievementId || p.title || 'logro');
           if (store.achievements.indexOf(achId) < 0) store.achievements.push(achId);
@@ -1255,9 +1259,20 @@ export function buildHtml5RulesRuntimeScript(): string {
           store.eventQueue.push({ event: 'portal.achievement', extra: { achievementId: achId } });
         } else if (at === 'portal.purchase') {
           store.eventQueue.push({ event: 'portal.purchase', extra: { productId: String(p.productId || '') } });
+        } else if (at === 'portal.happyMoment') {
+          if (typeof window !== 'undefined' && window.NexusPortal && window.NexusPortal.happyMoment) {
+            window.NexusPortal.happyMoment(p.momentType || p.type);
+          }
+        } else if (at === 'portal.sadMoment') {
+          if (typeof window !== 'undefined' && window.NexusPortal && window.NexusPortal.sadMoment) {
+            window.NexusPortal.sadMoment(p.momentType || p.type);
+          }
         } else if (typeof window !== 'undefined' && window.NexusPortal) {
-          if (at === 'portal.rewardedAd' && window.NexusPortal.rewardedBreak) window.NexusPortal.rewardedBreak();
-          else if (window.NexusPortal.commercialBreak) window.NexusPortal.commercialBreak();
+          var wantsReward = at === 'portal.rewardedAd' || p.adType === 'rewarded';
+          var adFn = wantsReward
+            ? (window.NexusPortal.showRewarded || window.NexusPortal.rewardedBreak)
+            : (window.NexusPortal.showAd || window.NexusPortal.commercialBreak);
+          if (typeof adFn === 'function') adFn();
         }
       } else if (at === 'net.joinRoom' || at === 'net.sendMessage' || at === 'net.syncVar' || at === 'net.kick' || at === 'net.chat') {
         if (at === 'net.sendMessage' || at === 'net.chat') {

@@ -108,9 +108,9 @@ const HELP_TABS: HelpTabDef[] = [
   {
     id: 'export',
     step: '100%',
-    label: 'Exportar HTML5, Playboost, JS y Atajos',
-    keywords: 'exportar html5 zip playboost sdk nexusportal poki crazygames playgama instalar local pwa scripts javascript gamepad tactil atajos',
-    summary: 'Publica directo a Playboost, empaqueta tu juego HTML5 offline o amplía con Scripts JS.',
+    label: 'Exportar HTML5, GamePix, Playboost y JS',
+    keywords: 'exportar html5 zip gamepix playboost sdk nexusportal poki crazygames playgama instalar local pwa scripts javascript gamepad tactil atajos',
+    summary: 'Exporta a GamePix SDK v3, publica en Playboost, empaqueta HTML5 offline o amplía con Scripts JS.',
     icon: Download,
   },
 ];

@@ -753,6 +753,8 @@ export type ActionType =
   | 'platform.capture'
   | 'portal.unlockAchievement'
   | 'portal.showAd'
+  | 'portal.happyMoment'
+  | 'portal.sadMoment'
   | 'portal.purchase'
   // Red
   | 'net.joinRoom'

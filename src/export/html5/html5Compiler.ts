@@ -231,7 +231,7 @@ ${includeOfflineAssets
   ? 'Descomprime este ZIP y abre index.html directamente haciendo doble clic en tu navegador; todos los datos, imágenes, audio y modelos 3D cargarán sin errores CORS.'
   : 'Descomprime y sirve esta carpeta con cualquier servidor HTTP estático (ej. npx serve . o python3 -m http.server 8080).'}
 
-Publicación en portales HTML5 (itch.io, Poki, CrazyGames, Playgama, Yandex, GameDistribution):
+Publicación en portales HTML5 (GamePix, itch.io, Poki, CrazyGames, Playgama, Yandex, GameDistribution):
 Sube este archivo .zip directamente al panel del portal seleccionado (index.html está en la raíz y todas las rutas son relativas).
 `;
   zip.file('README_DEPLOY.txt', deployReadme);
