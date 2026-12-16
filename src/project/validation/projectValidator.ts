@@ -3,6 +3,7 @@ import {
   type ExportedProjectManifest,
   type NexusProject,
 } from '../models/project';
+import { isSupportedForgeSchemaVersion, isUnknownForgeDocument } from '../../forge/model/forgeSchema';
 
 export interface ValidationIssue {
   severity: 'error' | 'warning';
@@ -460,6 +461,28 @@ export function validateProjectData(data: unknown): ValidationResult {
         }
       });
     });
+  }
+
+  // Validación no destructiva del documento Forge si existe
+  if (p.forge !== undefined) {
+    if (isUnknownForgeDocument(p.forge)) {
+      pushIssue({
+        severity: 'warning',
+        level: 'structural',
+        path: '$.forge',
+        message: `El documento Forge usa la versión "${p.forge.schemaVersion}" no soportada en esta versión del editor y se conserva intacto sin eliminarlo.`,
+      });
+    } else if (typeof p.forge === 'object' && p.forge !== null) {
+      const fVer = (p.forge as { schemaVersion?: string }).schemaVersion;
+      if (fVer && !isSupportedForgeSchemaVersion(fVer)) {
+        pushIssue({
+          severity: 'warning',
+          level: 'structural',
+          path: '$.forge.schemaVersion',
+          message: `Versión de documento Forge "${fVer}" futura o externa; se conserva para evitar pérdida de datos.`,
+        });
+      }
+    }
   }
 
   const errors = issues.filter((i) => i.severity === 'error').map((i) => i.message);

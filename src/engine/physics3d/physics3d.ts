@@ -925,9 +925,27 @@ export function createSimulation3DState(
   let activeMoveAxisX = 0;
   let activeMoveAxisY = 0;
 
+  const resolveLinkedObjects3D = (selfHandle: NexusObjectHandle, portId: string): NexusObjectHandle[] => {
+    const raw = String(selfHandle?.params?.[`__port_${portId}`] ?? '').trim();
+    if (!raw) return [];
+    const seen = new Set<string>();
+    const out: NexusObjectHandle[] = [];
+    for (const part of raw.split(',')) {
+      const ref = part.trim();
+      if (!ref || seen.has(ref)) continue;
+      const found = objById.get(ref) ?? resolveObjectRef(ref);
+      if (found && !seen.has(found.id)) {
+        seen.add(found.id);
+        out.push(makeHandle(found));
+      }
+    }
+    return out;
+  };
+
   const createApi = (dt: number): NexusScriptAPI => ({
     dt,
     time: elapsedTime,
+    is3D: true,
     findByName: (name, includeHidden = true) => {
       const f = objects.find((o) => (includeHidden || isVis3D(o)) && o.name === name);
       return f ? makeHandle(f) : null;
@@ -940,6 +958,8 @@ export function createSimulation3DState(
       objects.filter((o) => (includeHidden || isVis3D(o)) && o.tags.includes(tag)).map((o) => makeHandle(o)),
     getAll: (includeHidden = false) =>
       objects.filter((o) => includeHidden || isVis3D(o)).map((o) => makeHandle(o)),
+    getLinkedObjects: (selfHandle, portId) => resolveLinkedObjects3D(selfHandle, portId),
+    getLinkedObject: (selfHandle, portId) => resolveLinkedObjects3D(selfHandle, portId)[0] ?? null,
     show: (nameOrId) => {
       const f = resolveObjectRef(nameOrId);
       if (!f) return null;
@@ -992,6 +1012,11 @@ export function createSimulation3DState(
     },
     emitEvent: (eventName) => {
       if (eventName) queuedEvents.push(eventName);
+    },
+    events: {
+      emit: (eventName) => {
+        if (eventName) queuedEvents.push(eventName);
+      },
     },
     log: (m) => pushLog(m),
     vars: {
@@ -1467,6 +1492,30 @@ export function createSimulation3DState(
         };
       },
       getTerrainHeight: (x, z) => groundHeightAt(scene, x, z),
+      getSurfaceHeight: (x, z = 0, surfaces) => {
+        const surfaceIds = surfaces && surfaces.length > 0 ? new Set(surfaces.map((s) => s.id)) : null;
+        let bestY: number | null = null;
+        for (const cand of objects) {
+          if (!isVis3D(cand) || cand.type !== 'mesh_3d') continue;
+          if (surfaceIds && !surfaceIds.has(cand.id)) continue;
+          const m3 = cand.source.mesh3d;
+          if (m3?.shape === 'terrain' && m3.terrainData) {
+            const w = getWorldT3(cand);
+            const th = sampleTerrainHeightAt({ ...cand.source, transform3d: w }, x, z);
+            if (th !== null && (bestY === null || th > bestY)) bestY = th;
+            continue;
+          }
+          if (m3?.shape === 'water' || m3?.shape === 'grass_field') continue;
+          if (!surfaceIds && cand.source.physics3d?.bodyType === 'dynamic') continue;
+          const w = getWorldT3(cand);
+          const he = getHalfExtents3D({ ...cand, t3: w });
+          if (Math.abs(x - w.x) <= he.x && Math.abs(z - w.z) <= he.z) {
+            const topY = w.y + he.y;
+            if (bestY === null || topY > bestY) bestY = topY;
+          }
+        }
+        return bestY !== null ? bestY : groundHeightAt(scene, x, z);
+      },
     },
     lights: {
       setSun: (opts) => {
@@ -3183,6 +3232,116 @@ export function createSimulation3DState(
               }
             }
           }
+        } else if (comp.type === 'ai.fsm_enemy') {
+          if (actPolicy && actPolicy.aiStride > 1 && streamingFrame % actPolicy.aiStride !== 0) {
+            continue;
+          }
+          const rawDist = Number(comp.config.patrolDistance ?? 140);
+          const patDist = rawDist > 25 ? rawDist / 25 : rawDist;
+          const rawPatSpd = Number(comp.config.patrolSpeed ?? 85);
+          const patSpd = rawPatSpd > 25 ? rawPatSpd / 35 : rawPatSpd;
+          const rawChaseSpd = Number(comp.config.chaseSpeed ?? 175);
+          const chaseSpd = rawChaseSpd > 25 ? rawChaseSpd / 35 : rawChaseSpd;
+          const rawRad = Number(comp.config.detectRadius ?? 320);
+          const detectRad = rawRad > 50 ? rawRad / 18 : rawRad;
+          const rawAtk = Number(comp.config.attackRange ?? 64);
+          const atkRange = rawAtk > 12 ? rawAtk / 35 : rawAtk;
+          const atkDmg = Number(comp.config.attackDamage ?? 20);
+
+          const targetObj =
+            (comp.config.targetObjectId ? resolveObjectRef(String(comp.config.targetObjectId)) : null) ??
+            (primaryPlayer && primaryPlayer.id !== obj.id ? primaryPlayer : null);
+          const dist =
+            targetObj && targetObj.visible
+              ? Math.hypot(
+                  targetObj.t3.x - obj.t3.x,
+                  targetObj.t3.y - obj.t3.y,
+                  targetObj.t3.z - obj.t3.z
+                )
+              : Infinity;
+
+          if (targetObj && targetObj.visible && dist <= atkRange) {
+            obj.source.stateMachine = { currentState: 'attack', states: ['patrol', 'chase', 'attack'] };
+            obj.vx *= 0.7;
+            obj.vz *= 0.7;
+            if (atkDmg > 0 && targetObj.invulnTimer <= 0) {
+              targetObj.invulnTimer = Math.max(0.3, Number(comp.config.cooldownSec ?? 0.65));
+              targetObj.hp = Math.max(0, targetObj.hp - atkDmg);
+              if (targetObj.id === primaryPlayer?.id) {
+                const curSalud = Number(variables.get('salud') ?? 100);
+                variables.set('salud', Math.max(0, curSalud - atkDmg));
+                queuedEvents.push('player_hit');
+              }
+              audioHooks?.playSfx?.('hit', 0.75);
+            }
+          } else if (targetObj && targetObj.visible && dist <= detectRad) {
+            obj.source.stateMachine = { currentState: 'chase', states: ['patrol', 'chase', 'attack'] };
+            steerSmartEnemy3D(obj, targetObj, {
+              baseSpeed: chaseSpd,
+              detectRadius: detectRad,
+              stopDist: Math.max(0.85, atkRange * 0.8),
+              visionFovDeg: Number(comp.config.visionFovDeg ?? 360),
+              visionRange: detectRad,
+              requireLineOfSight: comp.config.requireLineOfSight === true,
+              canJumpObstacles: comp.config.canJumpObstacles !== false,
+              maxJumpHeight: Number(comp.config.maxJumpHeight ?? 2.1),
+              fleeHealthRatio: Number(comp.config.fleeHealthRatio ?? 0),
+              insistDamageRatio: Number(comp.config.insistDamageRatio ?? 1),
+            });
+          } else {
+            obj.source.stateMachine = { currentState: 'patrol', states: ['patrol', 'chase', 'attack'] };
+            const omega = patDist > 0.05 ? patSpd / patDist : 1;
+            obj.patrolPhase += omega * dt;
+            const dirSign = Math.cos(obj.patrolPhase);
+            const desiredX = obj.originT3.x + Math.sin(obj.patrolPhase) * patDist;
+            obj.vx = (desiredX - obj.t3.x) / Math.max(0.001, dt);
+            obj.t3.x = desiredX;
+            obj.vz = 0;
+            obj.t3.ry = dirSign >= 0 ? 90 : -90;
+          }
+        } else if (comp.type === 'combat.contact_damage') {
+          const dmg = Number(comp.config.damage ?? 20);
+          const rawKnock = Number(comp.config.knockback ?? 6);
+          const knock = rawKnock > 40 ? rawKnock / 35 : rawKnock;
+          const cooldownSec = Math.max(0.15, Number(comp.config.cooldownSec ?? 0.6));
+          const affectTag = String(comp.config.affectTag ?? '').trim();
+          const specificTarget = comp.config.targetObjectId
+            ? resolveObjectRef(String(comp.config.targetObjectId))
+            : null;
+          const targets = specificTarget
+            ? [specificTarget]
+            : affectTag
+              ? objects.filter((o) => isVis3D(o) && o.id !== obj.id && o.source.tags?.includes(affectTag))
+              : primaryPlayer && primaryPlayer.id !== obj.id
+                ? [primaryPlayer]
+                : [];
+          const myHalf = getHalfExtents3D(obj);
+          for (const t of targets) {
+            if (!isVis3D(t) || t.id === obj.id) continue;
+            const tHalf = getHalfExtents3D(t);
+            const overlap =
+              Math.abs(obj.t3.x - t.t3.x) <= myHalf.x + tHalf.x + 0.15 &&
+              Math.abs(obj.t3.y - t.t3.y) <= myHalf.y + tHalf.y + 0.35 &&
+              Math.abs(obj.t3.z - t.t3.z) <= myHalf.z + tHalf.z + 0.15;
+            if (overlap && dmg > 0 && t.invulnTimer <= 0) {
+              t.invulnTimer = cooldownSec;
+              t.hp = Math.max(0, t.hp - dmg);
+              if (t.id === primaryPlayer?.id) {
+                const curSalud = Number(variables.get('salud') ?? 100);
+                variables.set('salud', Math.max(0, curSalud - dmg));
+                queuedEvents.push('player_hit');
+              }
+              if (knock > 0) {
+                const kx = t.t3.x - obj.t3.x;
+                const kz = t.t3.z - obj.t3.z;
+                const kLen = Math.hypot(kx, kz) || 1;
+                t.vx += (kx / kLen) * knock;
+                t.vz += (kz / kLen) * knock;
+                t.vy = Math.max(t.vy, knock * 0.45);
+              }
+              audioHooks?.playSfx?.('hit', 0.75);
+            }
+          }
         } else if (comp.type === 'patrol') {
           const rawDist = Number(comp.config.distance ?? 4);
           const patDist = rawDist > 25 ? rawDist / 25 : rawDist;
@@ -3947,7 +4106,8 @@ export function createSimulation3DState(
             c.type === 'movement.platformer_pro' ||
             c.type === 'movement.topdown_8dir' ||
             c.type === 'chase_player' ||
-            c.type === 'ai.enemy_chaser')
+            c.type === 'ai.enemy_chaser' ||
+            c.type === 'ai.fsm_enemy')
       ) || Boolean(o.source.aiAgent?.enabled && o.source.aiAgent.mode !== 'idle');
 
     stepDynamicBodies.length = 0;

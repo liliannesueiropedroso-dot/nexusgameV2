@@ -6136,9 +6136,27 @@ ${buildHtml5VegetationRuntimeScript()}
     }
 
     function makeScriptApi3D(dt) {
+      var resolveLinked3D = function (selfHandle, portId) {
+        if (!activeSim || !selfHandle || !selfHandle.params) return [];
+        var raw = String(selfHandle.params['__port_' + portId] || '').trim();
+        if (!raw) return [];
+        var seen = new Set();
+        var out = [];
+        raw.split(',').forEach(function (part) {
+          var ref = part.trim();
+          if (!ref || seen.has(ref)) return;
+          var found = activeSim.objects.find(function (o) { return o.id === ref || o.name === ref; });
+          if (found && !seen.has(found.id)) {
+            seen.add(found.id);
+            out.push(makeScriptHandle3D(found, {}));
+          }
+        });
+        return out;
+      };
       return {
         dt: dt !== undefined ? dt : FIXED_DT,
         time: activeSim ? activeSim.elapsedTime : 0,
+        is3D: true,
         findByName: function (name, includeHidden) {
           var incH = includeHidden !== undefined ? Boolean(includeHidden) : true;
           var f = activeSim && activeSim.objects.find(function (o) { return (incH || isWorldVisible3D(o, activeSim.objects)) && o.name === name; });
@@ -6157,6 +6175,8 @@ ${buildHtml5VegetationRuntimeScript()}
           var incH = Boolean(includeHidden);
           return activeSim ? activeSim.objects.filter(function (o) { return incH || isWorldVisible3D(o, activeSim.objects); }).map(function (o) { return makeScriptHandle3D(o, {}); }) : [];
         },
+        getLinkedObjects: function (selfHandle, portId) { return resolveLinked3D(selfHandle, portId); },
+        getLinkedObject: function (selfHandle, portId) { var lst = resolveLinked3D(selfHandle, portId); return lst.length > 0 ? lst[0] : null; },
         show: function (nameOrId) {
           var f = activeSim && activeSim.objects.find(function (o) { return o.id === nameOrId || o.name === nameOrId; });
           if (!f) return null;
@@ -6215,6 +6235,7 @@ ${buildHtml5VegetationRuntimeScript()}
           if (f) setVis3D(f, false);
         },
         emitEvent: function (n) { if (activeSim && n) activeSim.queuedEvents.push(n); },
+        events: { emit: function (n) { if (activeSim && n) activeSim.queuedEvents.push(n); } },
         log: function (m) { console.log('[NEXUS 3D Script]', m); },
         vars: {
           get: function (n) { return variables.get(n); },
@@ -6493,6 +6514,31 @@ ${buildHtml5VegetationRuntimeScript()}
           },
           getTerrainHeight: function (x, z) {
             return activeSim ? groundHeightAt(activeSim.objects, Number(x || 0), Number(z || 0)) : 0;
+          },
+          getSurfaceHeight: function (x, z, surfaces) {
+            if (!activeSim) return 0;
+            var wx = Number(x || 0), wz = Number(z || 0);
+            var surfaceIds = surfaces && surfaces.length > 0 ? new Set(surfaces.map(function (s) { return s.id; })) : null;
+            var bestY = null;
+            for (var si = 0; si < activeSim.objects.length; si++) {
+              var cand = activeSim.objects[si];
+              if (!isWorldVisible3D(cand, activeSim.objects) || cand.type !== 'mesh_3d') continue;
+              if (surfaceIds && !surfaceIds.has(cand.id)) continue;
+              var m3 = cand.source && cand.source.mesh3d;
+              if (m3 && m3.shape === 'terrain') {
+                var th = sampleTerrainHeightAt(cand, wx, wz);
+                if (th !== null && (bestY === null || th > bestY)) bestY = th;
+                continue;
+              }
+              if (m3 && (m3.shape === 'water' || m3.shape === 'grass_field')) continue;
+              if (!surfaceIds && cand.source.physics3d && cand.source.physics3d.bodyType === 'dynamic') continue;
+              var wh = getWorldT3AndHe(cand, activeSim.objects);
+              if (Math.abs(wx - wh.w.x) <= wh.hx && Math.abs(wz - wh.w.z) <= wh.hz) {
+                var topY = wh.w.y + wh.hy;
+                if (bestY === null || topY > bestY) bestY = topY;
+              }
+            }
+            return bestY !== null ? bestY : groundHeightAt(activeSim.objects, wx, wz);
           }
         },
         lights: {
@@ -9460,7 +9506,7 @@ ${buildHtml5VegetationRuntimeScript()}
                 mesh.scale.set(safeScale3D(o.t3.sx), safeScale3D(o.t3.sy), safeScale3D(o.t3.sz));
               } else if (!mesh.userData.boneAttached) {
                 mesh.position.set(o.t3.x, o.t3.y, o.t3.z);
-                mesh.rotation.set(o.t3.rx * DEG2RAD, o.t3.ry * DEG2RAD, o.t3.rz * DEG2RAD, (o.source.vehicle && o.source.vehicle.enabled) ? 'YXZ' : 'XYZ');
+                mesh.rotation.set(o.t3.rx * DEG2RAD, o.t3.ry * DEG2RAD, o.t3.rz * DEG2RAD, ((o.source.vehicle && o.source.vehicle.enabled) || (o.tags && o.tags.indexOf('hover_vehicle') >= 0)) ? 'YXZ' : 'XYZ');
                 if (!waterBindings.has(o.id)) mesh.scale.set(safeScale3D(o.t3.sx), safeScale3D(o.t3.sy), safeScale3D(o.t3.sz));
               } else if (o.source.boneSocket) {
                 var sk = o.source.boneSocket;

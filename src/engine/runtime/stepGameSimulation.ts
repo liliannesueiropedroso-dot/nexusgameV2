@@ -1523,9 +1523,26 @@ function build2DScriptApi(
       state.soundQueue.push({ kind: 'asset', assetId: id, channel: 'sfx', volume: vol });
     }
   };
+  const resolveLinkedObjects2D = (selfHandle: NexusObjectHandle, portId: string): NexusObjectHandle[] => {
+    const raw = String(selfHandle?.params?.[`__port_${portId}`] ?? '').trim();
+    if (!raw) return [];
+    const seen = new Set<string>();
+    const out: NexusObjectHandle[] = [];
+    for (const part of raw.split(',')) {
+      const ref = part.trim();
+      if (!ref || seen.has(ref)) continue;
+      const found = objectMap.get(ref) ?? state.scene.objects.find((o) => o.id === ref || o.name === ref);
+      if (found && !seen.has(found.id)) {
+        seen.add(found.id);
+        out.push(build2DObjectHandle(found, state, objectMap, {}, input));
+      }
+    }
+    return out;
+  };
   return {
     dt,
     time: state.elapsed,
+    is3D: false,
     findByName: (name, includeHidden = true) => {
       const f = state.scene.objects.find(
         (o) => (includeHidden || isObjectEffectivelyVisible(o, objectMap)) && o.name === name
@@ -1546,6 +1563,8 @@ function build2DScriptApi(
       state.scene.objects
         .filter((o) => includeHidden || isObjectEffectivelyVisible(o, objectMap))
         .map((o) => build2DObjectHandle(o, state, objectMap, {}, input)),
+    getLinkedObjects: (selfHandle, portId) => resolveLinkedObjects2D(selfHandle, portId),
+    getLinkedObject: (selfHandle, portId) => resolveLinkedObjects2D(selfHandle, portId)[0] ?? null,
     show: (nameOrId) => {
       const f = objectMap.get(nameOrId) ?? state.scene.objects.find((o) => o.name === nameOrId);
       if (!f) return null;
@@ -1587,6 +1606,11 @@ function build2DScriptApi(
     },
     emitEvent: (evName) => {
       if (evName) state.emittedEvents.push(evName);
+    },
+    events: {
+      emit: (evName) => {
+        if (evName) state.emittedEvents.push(evName);
+      },
     },
     log: (msg) => {
       state.runtimeLogs.push(String(msg));
@@ -1911,6 +1935,26 @@ function build2DScriptApi(
         return { hit: false, distance: maxDist, x: ox + ndx * maxDist, y: oy + ndy * maxDist, z: 0 };
       },
       getTerrainHeight: () => 0,
+      getSurfaceHeight: (x, _z = 0, surfaces) => {
+        const surfaceIds = surfaces && surfaces.length > 0 ? new Set(surfaces.map((s) => s.id)) : null;
+        let bestTop: number | null = null;
+        for (const cand of state.scene.objects) {
+          if (!isObjectEffectivelyVisible(cand, objectMap)) continue;
+          if (surfaceIds) {
+            if (!surfaceIds.has(cand.id)) continue;
+          } else if (!shouldObjectActAsSolid2D(cand)) {
+            continue;
+          }
+          const cols = getWorldColliders(cand, objectMap);
+          for (const col of cols) {
+            if (col.isSensor) continue;
+            if (x >= col.left && x <= col.right) {
+              if (bestTop === null || col.top < bestTop) bestTop = col.top;
+            }
+          }
+        }
+        return bestTop !== null ? bestTop : state.stage.height - 40;
+      },
     },
     lights: {
       setSun: (opts) => {

@@ -133,6 +133,7 @@ export class PixiStageRenderer {
   private frameTextures: Texture[] = [];
   private activeNodeTexturesBucket: Texture[] | null = null;
   private nodeCache = new Map<string, CachedSceneNode>();
+  private cachedNodeContainers = new WeakSet<Container>();
   private cellsRefIds = new WeakMap<object, number>();
   private nextCellsRefId = 1;
   private lastBackdropSig = '';
@@ -387,7 +388,7 @@ export class PixiStageRenderer {
 
   private clearFrameTextures(): void {
     for (const t of this.frameTextures) {
-      t.destroy(false);
+      if (!t.destroyed) t.destroy(false);
     }
     this.frameTextures = [];
   }
@@ -435,7 +436,16 @@ export class PixiStageRenderer {
   }
 
   private syncAndRender(): void {
-    if (!this.app || !this.currentScene) return;
+    if (
+      this.destroyed ||
+      !this.initialized ||
+      !this.app ||
+      !this.currentScene ||
+      this.worldContainer.destroyed ||
+      this.sceneRoot.destroyed
+    ) {
+      return;
+    }
 
     const { x, y, zoom } = this.currentCamera;
     this.worldContainer.position.set(
@@ -1353,16 +1363,27 @@ export class PixiStageRenderer {
   }
 
   private disposeCachedNode(entry: CachedSceneNode): void {
-    if (entry.container.parent) {
+    if (entry.container.parent && !entry.container.parent.destroyed) {
       entry.container.parent.removeChild(entry.container);
     }
-    entry.container.destroy({ children: true, texture: false, textureSource: false });
+    if (!entry.container.destroyed) {
+      for (let i = entry.container.children.length - 1; i >= 0; i -= 1) {
+        const ch = entry.container.children[i];
+        if (this.cachedNodeContainers.has(ch)) {
+          entry.container.removeChildAt(i);
+        }
+      }
+      entry.container.destroy({ children: true, texture: false, textureSource: false });
+    }
     for (const tex of entry.textures) {
-      tex.destroy(false);
+      if (!tex.destroyed) {
+        tex.destroy(false);
+      }
     }
   }
 
   private rebuildSceneDisplayObjects(): void {
+    if (this.destroyed || !this.initialized || this.sceneRoot.destroyed) return;
     this.clearFrameTextures();
 
     if (!this.currentScene) {
@@ -1392,7 +1413,13 @@ export class PixiStageRenderer {
       const obj = objects[objIdx];
       const sig = this.computeObjectVisualSig(obj);
       let cached = this.nodeCache.get(obj.id);
-      if (!cached || cached.sig !== sig) {
+      if (
+        !cached ||
+        cached.sig !== sig ||
+        cached.container.destroyed ||
+        !cached.container.position ||
+        !cached.container.scale
+      ) {
         if (cached) {
           this.disposeCachedNode(cached);
         }
@@ -1400,11 +1427,15 @@ export class PixiStageRenderer {
         this.activeNodeTexturesBucket = textures;
         const container = this.createDisplayObject(obj);
         this.activeNodeTexturesBucket = null;
+        this.cachedNodeContainers.add(container);
         cached = { sig, container, textures };
         this.nodeCache.set(obj.id, cached);
       }
 
       const node = cached.container;
+      if (node.destroyed || !node.position || !node.scale) {
+        continue;
+      }
       node.position.set(obj.transform.x, obj.transform.y);
       node.rotation = degToRad(obj.transform.rotation);
       const squash = this.mode === 'preview' ? this.currentVisualSquash?.get(obj.id) : undefined;
@@ -1508,12 +1539,29 @@ export class PixiStageRenderer {
 
     for (const obj of objects) {
       const node = displayMap.get(obj.id);
-      if (!node) continue;
-      const targetParent =
-        obj.parentId && displayMap.has(obj.parentId) && obj.parentId !== obj.id
-          ? displayMap.get(obj.parentId)!
-          : this.sceneRoot;
-      if (node.parent !== targetParent) {
+      if (!node || node.destroyed) continue;
+
+      let resolvedParentId: string | null = null;
+      if (obj.parentId && obj.parentId !== obj.id && displayMap.has(obj.parentId)) {
+        const seen = new Set<string>([obj.id]);
+        let curId: string | null | undefined = obj.parentId;
+        let hasCycle = false;
+        while (curId) {
+          if (seen.has(curId)) {
+            hasCycle = true;
+            break;
+          }
+          seen.add(curId);
+          curId = objectMap.get(curId)?.parentId;
+        }
+        if (!hasCycle) {
+          resolvedParentId = obj.parentId;
+        }
+      }
+
+      const candidateParent = resolvedParentId ? displayMap.get(resolvedParentId)! : this.sceneRoot;
+      const targetParent = candidateParent.destroyed ? this.sceneRoot : candidateParent;
+      if (node.parent !== targetParent && !targetParent.destroyed) {
         targetParent.addChild(node);
       }
     }

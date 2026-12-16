@@ -82,16 +82,22 @@ export interface NexusObjectHandle {
 export interface NexusScriptAPI {
   dt: number;
   time: number;
+  is3D?: boolean;
   findByName(name: string, includeHidden?: boolean): NexusObjectHandle | null;
   findById(id: string, includeHidden?: boolean): NexusObjectHandle | null;
   findByTag(tag: string, includeHidden?: boolean): NexusObjectHandle[];
   getAll(includeHidden?: boolean): NexusObjectHandle[];
+  getLinkedObjects?(self: NexusObjectHandle, portId: string): NexusObjectHandle[];
+  getLinkedObject?(self: NexusObjectHandle, portId: string): NexusObjectHandle | null;
   show(nameOrId: string): NexusObjectHandle | null;
   hide(nameOrId: string): NexusObjectHandle | null;
   setVisible(nameOrId: string, visible: boolean): NexusObjectHandle | null;
   spawnPrefab(nameOrId: string, x?: number, y?: number, z?: number): NexusObjectHandle | null;
   destroyById(id: string): void;
   emitEvent(eventName: string, payload?: unknown): void;
+  events?: {
+    emit(eventName: string, payload?: unknown): void;
+  };
   log(message: string): void;
   vars: {
     get(name: string): unknown;
@@ -238,6 +244,7 @@ export interface NexusScriptAPI {
       z: number;
     };
     getTerrainHeight(x: number, z: number): number;
+    getSurfaceHeight?(x: number, z?: number, surfaces?: NexusObjectHandle[]): number;
   };
   lights: {
     setSun(opts: { intensity?: number; color?: string; timeOfDay?: number }): void;

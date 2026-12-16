@@ -37,6 +37,7 @@ type HelpTabId =
   | 'mechanics'
   | 'audio'
   | 'pro3d'
+  | 'forge'
   | 'export';
 
 interface HelpTabDef {
@@ -69,8 +70,8 @@ const HELP_TABS: HelpTabDef[] = [
     id: 'bones',
     step: '35%',
     label: 'Anclaje Óseo, FSM y Tweens',
-    keywords: 'huesos esqueleto anclaje espada palo mano socket fsm maquina estados manito seleccionar tween',
-    summary: 'Equipa armas u objetos en la mano del personaje y crea transiciones de animación.',
+    keywords: 'huesos esqueleto anclaje espada palo mano socket fsm maquina estados manito seleccionar tween nadar swim SwimIdle flotar agua',
+    summary: 'Equipa armas u objetos en la mano del personaje y configura transiciones FSM (incluido SwimIdle / Nadar en agua).',
     icon: Bone,
   },
   {
@@ -100,17 +101,25 @@ const HELP_TABS: HelpTabDef[] = [
   {
     id: 'pro3d',
     step: '90%',
-    label: 'Motor 3D, Terreno, Física y Mundo Abierto',
-    keywords: '3d rotar alambre vista arriba lateral terreno agua csg soft body tela soga cadena estudio anclas huellas brujula animal vehiculo polvo vehiculos navmesh ia vfx particulas lod mundo abierto chunks culling 60 fps camara interiores techo pared raycast opacidad esfera dinamica empujar rodar rebote',
-    summary: 'Cámara en interiores con fade Raycast, físicas dinámicas rodantes, Soft-Body real y Mundo Abierto a 60 FPS.',
+    label: 'Motor 3D, Terreno, Agua y Mundo Abierto',
+    keywords: '3d rotar alambre vista arriba lateral terreno agua ocean_beach mar olas espuma orilla playa cascada rio csg soft body tela soga cadena estudio anclas huellas brujula animal vehiculo polvo vehiculos navmesh ia vfx particulas lod mundo abierto chunks culling 60 fps camara interiores techo pared raycast opacidad esfera dinamica empujar rodar rebote cielo dia noche dayCycleSpeed',
+    summary: 'Agua inteligente con espuma en orilla y presets de cascada, ciclo día/noche, Soft-Body real y Mundo Abierto a 60 FPS.',
     icon: Box,
+  },
+  {
+    id: 'forge',
+    step: '95%',
+    label: 'NEXUS Forge y Tarjetas con Código',
+    keywords: 'forge composicion capacidades puertos adaptadores variaciones semilla bloqueos bots simulacion tarjetas codigo javascript custom card diff procedencia duplicados ya existe en escena recuadro ctrl+clic agrupar tarjeta padre descontraer entrar desagrupar vehiculo levitante hover',
+    summary: 'Lienzo Blueprint sin duplicados, selección múltiple con Tarjetas Padre, tarjetas JS con puertos (Vehículo Levitante) y compilación nativa.',
+    icon: Workflow,
   },
   {
     id: 'export',
     step: '100%',
     label: 'Exportar HTML5, GamePix, Playboost y JS',
-    keywords: 'exportar html5 zip gamepix playboost sdk nexusportal poki crazygames playgama instalar local pwa scripts javascript gamepad tactil atajos',
-    summary: 'Exporta a GamePix SDK v3, publica en Playboost, empaqueta HTML5 offline o amplía con Scripts JS.',
+    keywords: 'exportar html5 zip gamepix sdk v3 lifecycle happyTime sadMoment ads interstitial reward playboost nexusportal poki crazygames playgama instalar local pwa scripts javascript gamepad tactil atajos',
+    summary: 'Exporta con SDK oficial de GamePix v3, Playboost, portales HTML5, PWA offline o amplía con Scripts JS.',
     icon: Download,
   },
 ];
@@ -396,11 +405,11 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
                   </div>
 
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-purple-300">Máquina de Estados (FSM) y Tweens</h4>
+                    <h4 className="font-semibold text-purple-300">Máquina de Estados (FSM), Natación y Tweens</h4>
                     <ul className="mt-2 list-disc space-y-1.5 pl-4">
-                      <li>En la pestaña inferior <strong>Animador / FSM</strong> crea nodos de estado (<em>Idle</em>, <em>Run</em>, <em>Jump</em>, <em>Attack</em>) y conecta transiciones con condiciones como <code>speed &gt; 0.1</code> o <code>keyHeld:Space</code>.</li>
-                      <li>Usa la herramienta <strong>Mover Lienzo (Manito)</strong> para desplazarte cuando tengas muchas tarjetas, y pulsa <strong>Seleccionar</strong> (o <em>Centrar</em>) para volver a editar tarjetas libremente.</li>
-                      <li>Usa <strong>Tweens</strong> en <em>Animación / FX</em> para interpolar posición, rotación, escala o transparencia suavemente.</li>
+                      <li>En la pestaña inferior <strong>Animador / FSM</strong> crea nodos de estado (<em>Idle</em>, <em>Run</em>, <em>Jump</em>, <em>SwimIdle</em>, <em>Swim</em>) y conecta transiciones con condiciones como <code>speed &gt; 0.1</code>, <code>inWater</code> o <code>swimSpeed &gt; 0.1</code>.</li>
+                      <li><strong>Agua vinculada a la FSM:</strong> al haber agua en el mapa, el personaje detecta inmersión (<em>flotando quieto</em> en <code>SwimIdle</code> y <em>nadando</em> al desplazarse) evitando reproducir animación de caminar bajo el agua.</li>
+                      <li>Usa <strong>Mover Lienzo (Manito)</strong> para desplazarte, <strong>Seleccionar</strong> para editar tarjetas y <strong>Tweens</strong> en <em>Animación / FX</em> para interpolar posición, rotación, escala u opacidad.</li>
                     </ul>
                   </div>
                 </div>
@@ -542,18 +551,18 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
                   </div>
 
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-purple-300">Estudio Visual Soft-Body (Tela, Soga y Cadena)</h4>
+                    <h4 className="font-semibold text-purple-300">Agua Inteligente, Espuma de Playa y Soft-Body</h4>
                     <ul className="mt-2 list-disc space-y-1.5 pl-4">
-                      <li><strong>Malla real del objeto:</strong> activa <em>Soft-Body</em> en tu plano, cilindro, bandera o modelo GLB y el motor subdivide y deforma su propia malla (sin esferas falsas).</li>
-                      <li><strong>Estudio interactivo:</strong> pulsa <em>Abrir Estudio Visual Soft-Body</em> para orbitar en 3D, probar ráfagas de viento, ver huesos dinámicos y elegir qué bordes o extremos quedan anclados.</li>
-                      <li><strong>Terreno, Agua y Vehículos 4R:</strong> esculpe terreno, pinta hierba con viento y configura coches con suspensión Ackermann.</li>
+                      <li><strong>Mar, Olas, Espuma en Orilla y Cascadas:</strong> añade agua con presets (<em>Mar / Playa</em> con espuma animada contra terreno y objetos, <em>Río</em>, <em>Cascada</em>, <em>Lago</em>, <em>Pantano</em>) y texturas personalizables de superficie, espuma y salpicadura.</li>
+                      <li><strong>Soft-Body sobre malla real:</strong> activa <em>Soft-Body</em> en tu plano, cilindro, bandera o modelo GLB y usa el <em>Estudio Visual Soft-Body</em> para fijar anclas, ráfagas de viento y huesos dinámicos.</li>
+                      <li><strong>Domo de Cielo Día/Noche y Vehículos 4R:</strong> configura la velocidad del ciclo solar (<code>dayCycleSpeed</code>) y vehículos con suspensión Ackermann.</li>
                     </ul>
                   </div>
 
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
                     <h4 className="font-semibold text-sky-300">Cámara en Interiores y Mundo Abierto (60 FPS)</h4>
                     <ul className="mt-2 list-disc space-y-1.5 pl-4">
-                      <li><strong>Fade Raycast en interiores:</strong> en el objeto <em>Cámara 3D</em> activa <em>Desvanecer techos/paredes en interiores</em> y elige la escala de opacidad (desde <strong>Ninguna 0%</strong> hasta <strong>100%</strong>) para volver semitransparentes los muros o techos entre cámara y personaje sin ocultar casas ni edificios cercanos.</li>
+                      <li><strong>Fade Raycast en interiores:</strong> en el objeto <em>Cámara 3D</em> activa <em>Desvanecer techos/paredes en interiores</em> y elige la escala de opacidad (desde <strong>Ninguna 0%</strong> hasta <strong>100%</strong>) para volver semitransparentes los muros o techos entre cámara y personaje sin ocultar edificios cercanos.</li>
                       <li><strong>Chunks 18×18m y Perfil 60 FPS:</strong> la vegetación y los modelos usan volumen exacto relativo al objeto para no desaparecer al acercar la cámara ni recortar interiores.</li>
                     </ul>
                   </div>
@@ -561,8 +570,58 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
                     <h4 className="font-semibold text-amber-300">Física Dinámica 3D, NavMesh IA y VFX</h4>
                     <ul className="mt-2 list-disc space-y-1.5 pl-4">
-                      <li><strong>Empuje, rebote y rodado real:</strong> añade física <strong>Dinámica</strong> a esferas o cajas para que el jugador, enemigos y vehículos las empujen, reboten contra muros según su restitución y giren al rodar por el terreno.</li>
+                      <li><strong>Empuje, rebote y rodado real:</strong> añade física <strong>Dinámica</strong> a esferas o cajas para que el jugador, enemigos, vehículos y vehículos levitantes las empujen, reboten contra muros según su restitución y giren al rodar por el terreno.</li>
                       <li><strong>NavMesh IA y VFX:</strong> hornea rutas automáticas A* evitando obstáculos y combina partículas con paridad 1:1 al exportar a HTML5.</li>
+                    </ul>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'forge' && (
+              <div className="space-y-4">
+                <div>
+                  <h3 className="text-base font-bold text-white">
+                    NEXUS Forge: Lienzo Blueprint Inteligente, Tarjetas Padre y Tarjetas JS
+                  </h3>
+                  <p className="mt-1 text-zinc-400">
+                    Interconecta todas las mecánicas del motor en un lienzo visual estilo Blueprint con menú contextual inteligente sin duplicados, agrupación en Tarjetas Padre y tarjetas personalizadas con código JS y puertos tipados.
+                  </p>
+                </div>
+
+                <div className="grid gap-3 md:grid-cols-2">
+                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
+                    <h4 className="font-semibold text-cyan-300">1. Menú de Cable Inteligente Sin Duplicados</h4>
+                    <ul className="mt-2 list-disc space-y-1.5 pl-4">
+                      <li><strong>Cableado contextual en la punta:</strong> arrastra desde cualquier pin de salida o entrada al lienzo para abrir el menú con las tarjetas compatibles según lo que ya conectaste antes.</li>
+                      <li><strong>Cero duplicados y puentes inteligentes:</strong> si ya existe un <em>Jugador</em>, <em>Enemigo</em>, cámara principal o terreno en la escena, Forge enlaza la cadena existente (incluso con puente de 1 salto, p. ej. <em>Enemigo + Daño por contacto</em>) en lugar de crear otro duplicado.</li>
+                      <li><strong>Flujo positivo y auto-corrección:</strong> los pines válidos brillan en <strong>verde</strong> o <strong>cian</strong>, los cables muestran pulsos en flujo positivo y <strong>Corregir / Auto-cablear</strong> completa dependencias.</li>
+                    </ul>
+                  </div>
+
+                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
+                    <h4 className="font-semibold text-violet-300">2. Selección Múltiple y Tarjetas Padre</h4>
+                    <ul className="mt-2 list-disc space-y-1.5 pl-4">
+                      <li><strong>Recuadro y Ctrl+Clic:</strong> arrastra con el <strong>botón izquierdo</strong> sobre el fondo para trazar un recuadro de selección (y desplaza el lienzo con clic derecho/central o <strong>Mano H</strong>), o usa <strong>Ctrl+Clic</strong> para sumar/restar tarjetas y moverlas juntas.</li>
+                      <li><strong>Agrupar en Tarjeta Padre:</strong> pulsa <strong>Agrupar</strong> para encapsular una mecánica completa (ej. todo el sistema del Jugador o Enemigo) manteniendo visibles sus puertos frontera conectados al exterior o a otras Tarjetas Padre.</li>
+                      <li><strong>Descontraer, Entrar y Desagrupar:</strong> expande la tarjeta madre in situ (<em>Descontraer</em>), haz doble clic o pulsa <em>Entrar</em> para editar solo sus tarjetas internas con túneles puente hacia el exterior, o usa <em>Desagrupar</em> sin perder cables.</li>
+                    </ul>
+                  </div>
+
+                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
+                    <h4 className="font-semibold text-emerald-300">3. Tarjetas JS con Puertos y Vehículo Levitante</h4>
+                    <ul className="mt-2 list-disc space-y-1.5 pl-4">
+                      <li><strong>Editor IDE con Pantalla completa y Bot Offline:</strong> crea tarjetas JS con resaltado de sintaxis, autocompletado de puertos y un <em>Bot Corrector Offline</em> que detecta y repara errores al instante.</li>
+                      <li><strong>Plantilla Vehículo Levitante:</strong> levita a altura configurable sobre el terreno conectado sin tocar el suelo, se balancea al girar y acelerar, monta/desmonta con tecla <strong>E</strong> y empuja dinámicamente los objetos de su ruta (2D, 3D y HTML5).</li>
+                      <li><strong>Helpers de puertos en runtime:</strong> lee tus conexiones desde script con <code>nexus.getLinkedObject(self, &apos;puerto&apos;)</code>, <code>nexus.getLinkedObjects(...)</code> y <code>nexus.world.getSurfaceHeight(x, z, surfaces)</code>.</li>
+                    </ul>
+                  </div>
+
+                  <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
+                    <h4 className="font-semibold text-blue-300">4. Compilación Transaccional con Diff y Procedencia</h4>
+                    <ul className="mt-2 list-disc space-y-1.5 pl-4">
+                      <li><strong>Proyecto nativo real:</strong> al pulsar <strong>Aplicar al proyecto</strong> verás un resumen exacto (<em>diff</em>) de qué objetos, variables, scripts y mecánicas se crean o actualizan.</li>
+                      <li><strong>Protección de ediciones externas:</strong> si luego editas un objeto o regla directamente en el editor, Forge lo detecta y ofrece <strong>Adoptar</strong>, <strong>Desvincular</strong> o <strong>Regenerar</strong> sin sobrescribir silenciosamente.</li>
                     </ul>
                   </div>
                 </div>
@@ -584,10 +643,10 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
 
                 <div className="grid gap-3 md:grid-cols-2">
                   <div className="rounded-lg border border-[#2c2c35] bg-[#1d1d23] p-3.5">
-                    <h4 className="font-semibold text-blue-300">Playboost SDK, Portales y Controles</h4>
+                    <h4 className="font-semibold text-blue-300">GamePix SDK v3, Playboost, Portales y Controles</h4>
                     <ul className="mt-2 list-disc space-y-1.5 pl-4">
-                      <li><strong>Publicación directa en Playboost (<code>window.NexusPortal</code>):</strong> selecciona <strong>Playboost</strong> en Exportar, indica tu <em>Slug / Game ID</em> (y endpoint opcional) y pulsa <strong>Publicar en Playboost</strong> para enviar o descargar el paquete listo con eventos en tiempo real.</li>
-                      <li><strong>HTML5 Estándar, Poki, CrazyGames y Playgama:</strong> genera un <code>.zip</code> autónomo con todas tus mecánicas, UIs, modelos GLB, Joystick 360° y soporte Gamepad.</li>
+                      <li><strong>GamePix SDK v3 integrado:</strong> selecciona <strong>GamePix</strong> en Exportar para inyectar automáticamente <code>gamepix.sdk.js</code>, eventos de ciclo de vida (<code>loading</code>, <code>loaded</code>, <code>gameStart</code>), anuncios (<code>interstitial</code> / <code>reward</code>), <code>happyMoment</code>/<code>sadMoment</code>, pausa de audio automática y <code>window.NexusPortal</code>.</li>
+                      <li><strong>Playboost y otros portales:</strong> publica directo en <strong>Playboost</strong> o genera <code>.zip</code> autónomo para <strong>HTML5 Estándar, itch.io, Poki, CrazyGames, Playgama, Yandex y GameDistribution</strong> con Joystick 360° y soporte Gamepad.</li>
                       <li><strong>Instalar en local:</strong> desde el Gestor de Proyectos pulsa <strong>Instalar en local</strong> para usar Nexus offline como aplicación de escritorio.</li>
                     </ul>
                   </div>
@@ -597,7 +656,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({ open, onClose }) => {
                     <ul className="mt-2 list-disc space-y-1.5 pl-4">
                       <li>Si quieres programar mecánicas personalizadas, usa <code>onStart(self, nexus)</code>, <code>onUpdate(self, dt, nexus)</code> y <code>onCollisionEnter(self, other, nexus)</code>.</li>
                       <li>Declara parámetros editables con <code>// @param speed:number=120</code> para ajustarlos desde el Inspector.</li>
-                      <li>Usa <code>Ctrl+Espacio</code> en el editor de código para autocompletar variables, escenas y API de Nexus.</li>
+                      <li>Usa <code>Ctrl+Espacio</code> para autocompletar API de Nexus, pulsa <strong>Pantalla completa</strong> (<code>F11</code>) y usa el <strong>Bot Corrector Offline</strong> o <strong>Formatear</strong> para corregir sintaxis, hooks y sandbox al instante.</li>
                     </ul>
                   </div>
                 </div>

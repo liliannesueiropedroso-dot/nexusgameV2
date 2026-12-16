@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Anchor,
   Bike,
@@ -14,7 +14,10 @@ import {
   X,
 } from 'lucide-react';
 import type { GameMechanic, GameObjectData, VehicleKind3D } from '../../engine/core/types';
-import { buildCompositeVehicleObjects } from '../../engine/three3d/vehiclePrefabs';
+import {
+  buildCompositeVehicleObjects,
+  type VehicleWizardSpec,
+} from '../../engine/three3d/vehiclePrefabs';
 import type { ProjectAssetMeta } from '../../project/models/project';
 import { NumericInput } from '../common/NumericInput';
 import { VehicleWizardPreview3D } from './VehicleWizardPreview3D';
@@ -24,11 +27,13 @@ interface VehicleBuilderModalProps {
   objects: GameObjectData[];
   assets: ProjectAssetMeta[];
   assetBlobs?: Map<string, Blob>;
+  initialSpec?: Partial<VehicleWizardSpec> | null;
   onClose: () => void;
   onCreateVehicle: (result: {
     objects: GameObjectData[];
     parentId: string;
     addedMechanic?: GameMechanic;
+    spec: VehicleWizardSpec;
   }) => void;
 }
 
@@ -70,6 +75,7 @@ export const VehicleBuilderModal: React.FC<VehicleBuilderModalProps> = ({
   objects,
   assets,
   assetBlobs,
+  initialSpec,
   onClose,
   onCreateVehicle,
 }) => {
@@ -109,6 +115,31 @@ export const VehicleBuilderModal: React.FC<VehicleBuilderModalProps> = ({
   });
 
   const [activeSlot, setActiveSlot] = useState<SlotKey>('body');
+
+  useEffect(() => {
+    if (!open || !initialSpec) return;
+    if (initialSpec.kind) {
+      setKind(initialSpec.kind);
+      setMountStyle(initialSpec.kind === 'moto' || initialSpec.kind === 'horse' ? 'saddle' : 'inside');
+    }
+    if (initialSpec.name) setName(initialSpec.name);
+    if (initialSpec.boatSize) setBoatSize(initialSpec.boatSize);
+    if (initialSpec.planeStyle) setPlaneStyle(initialSpec.planeStyle);
+    if (typeof initialSpec.cameraEnabled === 'boolean') setCameraEnabled(initialSpec.cameraEnabled);
+    if (initialSpec.playerObjectId) setPlayerObjectId(initialSpec.playerObjectId);
+    if (initialSpec.waterObjectId) setWaterObjectId(initialSpec.waterObjectId);
+    setSlotAssets({
+      body: initialSpec.bodyAssetId || 'primitive',
+      wheelFL: initialSpec.wheelFLAssetId || 'primitive',
+      wheelFR: initialSpec.wheelFRAssetId || 'primitive',
+      wheelRL: initialSpec.wheelRLAssetId || 'primitive',
+      wheelRR: initialSpec.wheelRRAssetId || 'primitive',
+      propeller: initialSpec.propellerAssetId || 'primitive',
+      tailRotor: initialSpec.tailRotorAssetId || 'primitive',
+      wings: initialSpec.wingsAssetId || 'primitive',
+      landingGear: initialSpec.landingGearAssetId || 'primitive',
+    });
+  }, [open, initialSpec]);
 
   const modelAssets = useMemo(
     () => assets.filter((a) => a.kind === 'model3d'),
@@ -242,50 +273,49 @@ export const VehicleBuilderModal: React.FC<VehicleBuilderModalProps> = ({
     const resolvedWaterId =
       waterObjectId || waterObjects[0]?.id || null;
 
-    const built = buildCompositeVehicleObjects(
-      {
-        name,
-        kind,
-        bodyAssetId: resolveAsset('body'),
-        wheelFLAssetId: resolveAsset('wheelFL'),
-        wheelFRAssetId: resolveAsset('wheelFR'),
-        wheelRLAssetId: resolveAsset('wheelRL'),
-        wheelRRAssetId: resolveAsset('wheelRR'),
-        propellerAssetId: resolveAsset('propeller'),
-        tailRotorAssetId: resolveAsset('tailRotor'),
-        wingsAssetId: resolveAsset('wings'),
-        landingGearAssetId: resolveAsset('landingGear'),
-        cameraEnabled,
-        boatSize,
-        waterObjectId: resolvedWaterId,
-        planeStyle,
-        mountStyle,
-        localGravityBox:
-          kind === 'spaceship'
-            ? {
-                enabled: localGravEnabled,
-                sx: localGravSx,
-                sy: localGravSy,
-                sz: localGravSz,
-              }
-            : undefined,
-        createEnterMechanic,
-        playerObjectId: resolvedPlayerId,
-        useModularParts: true,
-        ...(kind === 'car' || kind === 'moto'
+    const builtSpec: VehicleWizardSpec = {
+      name,
+      kind,
+      bodyAssetId: resolveAsset('body'),
+      wheelFLAssetId: resolveAsset('wheelFL'),
+      wheelFRAssetId: resolveAsset('wheelFR'),
+      wheelRLAssetId: resolveAsset('wheelRL'),
+      wheelRRAssetId: resolveAsset('wheelRR'),
+      propellerAssetId: resolveAsset('propeller'),
+      tailRotorAssetId: resolveAsset('tailRotor'),
+      wingsAssetId: resolveAsset('wings'),
+      landingGearAssetId: resolveAsset('landingGear'),
+      cameraEnabled,
+      boatSize,
+      waterObjectId: resolvedWaterId,
+      planeStyle,
+      mountStyle,
+      localGravityBox:
+        kind === 'spaceship'
           ? {
-              wheelRadius,
-              wheelWidth,
-              suspensionRestLen,
-              wheelBase,
-              trackWidth: kind === 'moto' ? 0.2 : trackWidth,
+              enabled: localGravEnabled,
+              sx: localGravSx,
+              sy: localGravSy,
+              sz: localGravSz,
             }
-          : {}),
-      },
-      objects
-    );
+          : undefined,
+      createEnterMechanic,
+      playerObjectId: resolvedPlayerId,
+      useModularParts: true,
+      ...(kind === 'car' || kind === 'moto'
+        ? {
+            wheelRadius,
+            wheelWidth,
+            suspensionRestLen,
+            wheelBase,
+            trackWidth: kind === 'moto' ? 0.2 : trackWidth,
+          }
+        : {}),
+    };
 
-    onCreateVehicle(built);
+    const built = buildCompositeVehicleObjects(builtSpec, objects);
+
+    onCreateVehicle({ ...built, spec: builtSpec });
     onClose();
   };
 

@@ -72,10 +72,15 @@ import { ExportModal } from '../export/ExportModal';
 import { InspectorPanel } from '../inspector/InspectorPanel';
 import { LeftSidebar } from '../panels/LeftSidebar';
 import { PreviewModal } from '../preview/PreviewModal';
+import { AnimationStateMachineModal } from '../three3d/AnimationStateMachineModal';
 import { ThreeStageViewport } from '../three3d/ThreeStageViewport';
 import { VehicleBuilderModal } from '../three3d/VehicleBuilderModal';
+import type { VehicleWizardSpec } from '../../engine/three3d/vehiclePrefabs';
 import { ProjectSettingsModal, type McpClientSettings } from '../toolbar/ProjectSettingsModal';
 import { TopToolbar } from '../toolbar/TopToolbar';
+import { applyForgePlanTransactionally, planForgeApplication } from '../../forge/compiler/compileToNexus';
+import { ensureProjectForgeDocument } from '../../forge/persistence/forgePackage';
+import { ForgeWorkspace } from '../../forge/ui/ForgeWorkspace';
 import { BottomStatusBar } from './BottomStatusBar';
 import { CanvasViewport } from './CanvasViewport';
 import { SceneTabsBar, type CreateSceneOptions } from './SceneTabsBar';
@@ -130,6 +135,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   const [pointerCoords, setPointerCoords] = useState<{ x: number; y: number } | null>(null);
 
   const [rightTab, setRightTab] = useState<RightTab>('inspector');
+  const [workspaceView, setWorkspaceView] = useState<'scene' | 'forge'>('scene');
   const [dockOpen, setDockOpen] = useState(false);
   const [dockTab, setDockTab] = useState<DockTab>('mechanics');
 
@@ -142,6 +148,8 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   const [isExportOpen, setIsExportOpen] = useState(false);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [isVehicleWizardOpen, setIsVehicleWizardOpen] = useState(false);
+  const [forgeVehicleTargetNodeId, setForgeVehicleTargetNodeId] = useState<string | null>(null);
+  const [forgeAnimTargetNodeId, setForgeAnimTargetNodeId] = useState<string | null>(null);
   const [isCompilingHtml5, setIsCompilingHtml5] = useState(false);
   const [quickCmdText, setQuickCmdText] = useState('');
   const [quickCmdCopied, setQuickCmdCopied] = useState(false);
@@ -1592,8 +1600,34 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         onExportZip={() => setIsExportOpen(true)}
         onFitToStage={() => setFitRequestTick((t) => t + 1)}
         onOpenHelp={() => setIsHelpOpen(true)}
+        workspaceView={workspaceView}
+        onChangeWorkspaceView={setWorkspaceView}
       />
 
+      {workspaceView === 'forge' ? (
+        <ForgeWorkspace
+          project={project}
+          onCommitProject={commitProjectChange}
+          onOpenRealPreview={(nextProject) => {
+            commitProjectChange(nextProject);
+            setIsPreviewOpen(true);
+          }}
+          onOpenVehicleBuilderForNode={(nodeId) => {
+            setForgeVehicleTargetNodeId(nodeId);
+            setIsVehicleWizardOpen(true);
+          }}
+          onOpenAnimFsmForNode={(nodeId) => {
+            setForgeAnimTargetNodeId(nodeId);
+          }}
+          onBackToScene={() => setWorkspaceView('scene')}
+          onOpenNativeMechanics={() => {
+            setWorkspaceView('scene');
+            setDockTab('mechanics');
+            setDockOpen(true);
+          }}
+          onNotify={onNotify}
+        />
+      ) : (
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <LeftSidebar
           projectMode={project.mode ?? '2d'}
@@ -2186,6 +2220,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           </div>
         </aside>
       </div>
+      )}
 
       <BottomStatusBar
         sceneName={activeScene.name}
@@ -2249,8 +2284,75 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         objects={activeScene.objects}
         assets={project.assets}
         assetBlobs={assetBlobs}
-        onClose={() => setIsVehicleWizardOpen(false)}
+        initialSpec={
+          forgeVehicleTargetNodeId
+            ? (() => {
+                const { doc } = ensureProjectForgeDocument(project);
+                const vNode = doc.nodes.find((n) => n.id === forgeVehicleTargetNodeId);
+                if (!vNode) return null;
+                const rawKind = String(vNode.config.kind ?? 'car');
+                const safeKind = (['car', 'moto', 'horse', 'boat', 'plane', 'helicopter', 'spaceship'].includes(rawKind)
+                  ? rawKind
+                  : 'car') as VehicleWizardSpec['kind'];
+                return {
+                  ...(vNode.customVehicleSpec ?? {}),
+                  name: String(vNode.config.name ?? vNode.label),
+                  kind: safeKind,
+                  boatSize: String(vNode.config.boatSize ?? 'speedboat') as VehicleWizardSpec['boatSize'],
+                  planeStyle: String(vNode.config.planeStyle ?? 'fighter') as VehicleWizardSpec['planeStyle'],
+                  cameraEnabled: vNode.config.cameraEnabled !== false,
+                };
+              })()
+            : null
+        }
+        onClose={() => {
+          setIsVehicleWizardOpen(false);
+          setForgeVehicleTargetNodeId(null);
+        }}
         onCreateVehicle={(built) => {
+          if (forgeVehicleTargetNodeId) {
+            const { doc } = ensureProjectForgeDocument(project);
+            const nextDoc = {
+              ...doc,
+              nodes: doc.nodes.map((n) =>
+                n.id === forgeVehicleTargetNodeId
+                  ? {
+                      ...n,
+                      label: built.spec.name,
+                      config: {
+                        ...n.config,
+                        name: built.spec.name,
+                        kind: built.spec.kind,
+                        boatSize: built.spec.boatSize ?? 'speedboat',
+                        planeStyle: built.spec.planeStyle ?? 'fighter',
+                        cameraEnabled: built.spec.cameraEnabled,
+                      },
+                      customVehicleSpec: built.spec,
+                      customVehicleConfig: built.objects[0]?.vehicle
+                        ? structuredClone(built.objects[0].vehicle)
+                        : n.customVehicleConfig,
+                    }
+                  : n
+              ),
+            };
+            const plan = planForgeApplication(project, nextDoc, {
+              conflictResolution: 'regenerate_from_forge',
+            });
+            const applied = plan.valid
+              ? applyForgePlanTransactionally(project, nextDoc, plan)
+              : null;
+            if (applied && applied.ok) {
+              commitProjectChange(applied.nextProject);
+            } else {
+              commitProjectChange({ ...project, forge: nextDoc });
+            }
+            setForgeVehicleTargetNodeId(null);
+            onNotify(
+              'success',
+              `Vehículo "${built.spec.name}" configurado con la Herramienta de Vehículo (${built.objects.length} piezas) y vinculado a Forge.`
+            );
+            return;
+          }
           updateActiveSceneCommitted((s) => ({
             ...s,
             objects: [...s.objects, ...built.objects],
@@ -2262,6 +2364,69 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           onNotify('success', `Vehículo compuesto creado (${built.objects.length} nodos vinculados).`);
         }}
       />
+
+      {forgeAnimTargetNodeId &&
+        (() => {
+          const { doc } = ensureProjectForgeDocument(project);
+          const animNode = doc.nodes.find((n) => n.id === forgeAnimTargetNodeId);
+          if (!animNode) return null;
+          const nativeId = doc.provenance.generatedToNative[animNode.id]?.[0] ?? animNode.nativeIds?.[0];
+          const nativeObj = nativeId
+            ? activeScene.objects.find((o) => o.id === nativeId)
+            : undefined;
+          const clipNames =
+            nativeObj?.mesh3d?.clipNames && nativeObj.mesh3d.clipNames.length > 0
+              ? nativeObj.mesh3d.clipNames
+              : ['idle', 'walk', 'run', 'jump', 'fall', 'swim_idle', 'swim', 'attack'];
+          const defaultConfig = animNode.animStateMachine ?? nativeObj?.animStateMachine ?? {
+            initialStateId: 'st_idle',
+            states: [
+              { id: 'st_idle', name: 'Idle', clipName: clipNames[0] ?? 'idle', timeScale: 1, loopMode: 'LoopRepeat' as const, x: 60, y: 120 },
+              { id: 'st_walk', name: 'Walk', clipName: clipNames[1] ?? 'walk', timeScale: 1, loopMode: 'LoopRepeat' as const, x: 340, y: 120 },
+            ],
+            transitions: [
+              { id: 'tr_iw', fromStateId: 'st_idle', toStateId: 'st_walk', conditionExpr: 'speed > 0.1', blendDuration: 0.15 },
+              { id: 'tr_wi', fromStateId: 'st_walk', toStateId: 'st_idle', conditionExpr: 'speed <= 0.1', blendDuration: 0.15 },
+            ],
+          };
+          return (
+            <AnimationStateMachineModal
+              open={true}
+              mode={doc.dimension === '3d' ? '3d' : '2d'}
+              objectName={String(animNode.config.name ?? animNode.label)}
+              clipNames={clipNames}
+              assets={project.assets}
+              assetBlobs={assetBlobs}
+              onImportClipAsset={async (files) => {
+                const created = await handleImportFiles(files);
+                return created && created[0] ? created[0].id : null;
+              }}
+              config={defaultConfig}
+              onClose={() => setForgeAnimTargetNodeId(null)}
+              onSave={(nextCfg) => {
+                const nextDoc = {
+                  ...doc,
+                  nodes: doc.nodes.map((n) =>
+                    n.id === animNode.id ? { ...n, animStateMachine: nextCfg } : n
+                  ),
+                };
+                const plan = planForgeApplication(project, nextDoc, {
+                  conflictResolution: 'regenerate_from_forge',
+                });
+                const applied = plan.valid
+                  ? applyForgePlanTransactionally(project, nextDoc, plan)
+                  : null;
+                if (applied && applied.ok) {
+                  commitProjectChange(applied.nextProject);
+                } else {
+                  commitProjectChange({ ...project, forge: nextDoc });
+                }
+                setForgeAnimTargetNodeId(null);
+                onNotify('success', `Máquina de animaciones guardada en "${animNode.label}" (${nextCfg.states.length} estados).`);
+              }}
+            />
+          );
+        })()}
     </div>
   );
 };

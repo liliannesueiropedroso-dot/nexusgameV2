@@ -16,6 +16,7 @@ import {
   Settings,
   Square,
   Undo2,
+  Workflow,
 } from 'lucide-react';
 import type { EditorTool } from '../../engine/core/types';
 import { PWAStatusControls } from '../common/PWAStatusControls';
@@ -38,6 +39,8 @@ interface TopToolbarProps {
   onExportZip: () => void;
   onFitToStage: () => void;
   onOpenHelp?: () => void;
+  workspaceView?: 'scene' | 'forge';
+  onChangeWorkspaceView?: (view: 'scene' | 'forge') => void;
 }
 
 const TOOL_BUTTONS: Array<{
@@ -72,6 +75,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onExportZip,
   onFitToStage,
   onOpenHelp,
+  workspaceView = 'scene',
+  onChangeWorkspaceView,
 }) => {
   return (
     <header className="flex h-11 w-full shrink-0 items-center justify-between border-b border-[#2e2e36] bg-[#1a1a1e] px-3 select-none">
@@ -101,15 +106,15 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         <button
           type="button"
           onClick={onOpenSettings}
-          title="Configuración del proyecto"
-          className="truncate max-w-[200px] rounded px-2 py-1 text-xs font-semibold text-zinc-200 hover:bg-[#292930] hover:text-white"
+          title={projectName}
+          className="truncate max-w-[160px] min-w-[80px] shrink rounded px-2 py-1 text-xs font-semibold text-zinc-200 hover:bg-[#292930] hover:text-white"
         >
           {projectName}
         </button>
 
-        <span className="h-4 w-px bg-[#303038]" aria-hidden="true" />
+        <span className="h-4 w-px shrink-0 bg-[#303038]" aria-hidden="true" />
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={onSave}
@@ -169,7 +174,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
               }`}
             >
               <Icon className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">{tool.label}</span>
+              <span className="hidden 2xl:inline">{tool.label}</span>
             </button>
           );
         })}
@@ -184,8 +189,45 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-zinc-400 hover:bg-[#25252c] hover:text-zinc-100 whitespace-nowrap shrink-0"
         >
           <Maximize2 className="h-3.5 w-3.5" />
-          <span className="hidden xl:inline">Ajustar</span>
+          <span className="hidden 2xl:inline">Ajustar</span>
         </button>
+
+        {onChangeWorkspaceView && (
+          <>
+            <span className="mx-0.5 h-4 w-px bg-[#2f2f38]" aria-hidden="true" />
+            <div
+              className="flex items-center gap-0.5 rounded bg-[#1c1c23] p-0.5"
+              role="group"
+              aria-label="Cambiar entre Editor de Escena y NEXUS Forge"
+            >
+              <button
+                type="button"
+                aria-pressed={workspaceView === 'scene'}
+                onClick={() => onChangeWorkspaceView('scene')}
+                className={`rounded px-2 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  workspaceView === 'scene'
+                    ? 'bg-zinc-200 text-zinc-900'
+                    : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                Escena
+              </button>
+              <button
+                type="button"
+                aria-pressed={workspaceView === 'forge'}
+                onClick={() => onChangeWorkspaceView('forge')}
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  workspaceView === 'forge'
+                    ? 'bg-cyan-500 text-zinc-950'
+                    : 'text-cyan-300 hover:bg-cyan-500/15'
+                }`}
+              >
+                <Workflow className="h-3 w-3" />
+                <span>Forge</span>
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Derecha: Estado offline / instalar, Vista previa / Detener, Configuración, Exportar */}

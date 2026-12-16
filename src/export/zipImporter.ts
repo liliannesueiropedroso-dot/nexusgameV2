@@ -156,6 +156,7 @@ export async function importProjectFromZip(
       ? structuredClone(manifest.project.commandHistory)
       : undefined,
     seed: manifest.project.seed,
+    forge: manifest.project.forge ? structuredClone(manifest.project.forge) : undefined,
   });
 
   return { project, assetBlobs };

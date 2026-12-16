@@ -33,6 +33,7 @@ import {
 } from '../../engine/ui/uiCanvasDesignerModel';
 import type { NexusScriptAsset } from '../../project/models/project';
 import { createId } from '../../utils/id';
+import { NexusProCodeEditor } from '../common/NexusProCodeEditor';
 import { UiCanvasDesigner } from './UiCanvasDesigner';
 
 interface CodeStudioPanelProps {
@@ -295,189 +296,6 @@ const API_CHIPS = [
   { label: 'nexus.scene.load()', snippet: `nexus.scene.load('Nivel 2')` },
 ];
 
-interface AutocompleteSuggestion {
-  insertText: string;
-  label: string;
-  detail: string;
-}
-
-const ScriptCodeEditorWithAutocomplete: React.FC<{
-  code: string;
-  variables?: ProjectVariable[];
-  dataTables?: DataTableDef[];
-  i18n?: I18nConfig;
-  dialogues?: DialogueGraph[];
-  objects?: GameObjectData[];
-  onChange: (nextCode: string) => void;
-  footerExtra: React.ReactNode;
-}> = ({
-  code,
-  variables = [],
-  dataTables = [],
-  i18n,
-  dialogues = [],
-  objects = [],
-  onChange,
-  footerExtra,
-}) => {
-  const taRef = useRef<HTMLTextAreaElement | null>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [prefix, setPrefix] = useState('');
-  const [activeIdx, setActiveIdx] = useState(0);
-
-  const allSuggestions = useMemo<AutocompleteSuggestion[]>(() => {
-    const base: AutocompleteSuggestion[] = [
-      { insertText: `nexus.vars.get('')`, label: 'nexus.vars.get(nombre)', detail: 'Lee variable global' },
-      { insertText: `nexus.vars.set('', 0)`, label: 'nexus.vars.set(nombre, valor)', detail: 'Asigna variable global' },
-      { insertText: `nexus.vars.add('', 1)`, label: 'nexus.vars.add(nombre, delta)', detail: 'Suma a variable' },
-      { insertText: `nexus.dialogue.start('')`, label: 'nexus.dialogue.start(idONombre)', detail: 'Inicia diálogo ramificado' },
-      { insertText: `nexus.data.get('', '')`, label: 'nexus.data.get(tabla, fila)', detail: 'Consulta tabla de datos' },
-      { insertText: `nexus.i18n.t('')`, label: 'nexus.i18n.t(clave)', detail: 'Traduce clave i18n' },
-      { insertText: `nexus.i18n.setLocale('en')`, label: 'nexus.i18n.setLocale(locale)', detail: 'Cambia idioma (es|en|pt)' },
-      { insertText: `nexus.audio.playSfx('', 1, { x: self.x, y: self.y, z: self.z })`, label: 'nexus.audio.playSfx(id, vol, pos?)', detail: 'Audio espacial 2D/3D' },
-      { insertText: `nexus.audio.playMusic('')`, label: 'nexus.audio.playMusic(id)', detail: 'Música con crossfade 1.5s' },
-      { insertText: `nexus.vfx.emit('explosion', self.x, self.y, 18, self.z)`, label: 'nexus.vfx.emit(preset, x, y, n, z)', detail: 'Emite partículas' },
-      { insertText: `nexus.ui.showToast('Mensaje', 'info', 2)`, label: 'nexus.ui.showToast(msg, tipo, seg)', detail: 'Muestra toast HUD' },
-      { insertText: `nexus.scene.load('')`, label: 'nexus.scene.load(nombre)', detail: 'Cambia de escena' },
-      { insertText: `nexus.emitEvent('')`, label: 'nexus.emitEvent(evento)', detail: 'Emite evento global' },
-      { insertText: `nexus.findByName('')`, label: 'nexus.findByName(nombre)', detail: 'Busca objeto en escena' },
-      { insertText: `nexus.findByTag('Enemy')`, label: 'nexus.findByTag(etiqueta)', detail: 'Lista objetos por tag' },
-      { insertText: `self.getImagePoint('arma')`, label: 'self.getImagePoint(nombre)', detail: 'Coordenadas de ImagePoint 2D' },
-      { insertText: `self.anim.play('')`, label: 'self.anim.play(estado)', detail: 'Fuerza estado de animación' },
-      { insertText: `self.move(vx, vy, vz)`, label: 'self.move(vx, vy, vz)', detail: 'Mueve objeto' },
-    ];
-    for (const v of variables) {
-      base.push({ insertText: `'${v.name}'`, label: `var: ${v.name}`, detail: `Variable (${v.type})` });
-    }
-    for (const dt of dataTables) {
-      base.push({ insertText: `nexus.data.get('${dt.name}')`, label: `tabla: ${dt.name}`, detail: `${dt.rows.length} filas` });
-    }
-    for (const dg of dialogues) {
-      base.push({ insertText: `nexus.dialogue.start('${dg.id}')`, label: `diálogo: ${dg.name}`, detail: `${dg.nodes.length} nodos` });
-    }
-    for (const k of Object.keys(i18n?.entries ?? {})) {
-      base.push({ insertText: `nexus.i18n.t('${k}')`, label: `@t(${k})`, detail: 'Clave traducción i18n' });
-    }
-    for (const o of objects.slice(0, 20)) {
-      base.push({ insertText: `nexus.findByName('${o.name}')`, label: `obj: ${o.name}`, detail: o.type });
-    }
-    return base;
-  }, [variables, dataTables, i18n, dialogues, objects]);
-
-  const filtered = useMemo(() => {
-    const q = prefix.trim().toLowerCase();
-    if (!q) return allSuggestions.slice(0, 12);
-    return allSuggestions
-      .filter((s) => s.label.toLowerCase().includes(q) || s.insertText.toLowerCase().includes(q))
-      .slice(0, 12);
-  }, [allSuggestions, prefix]);
-
-  const extractPrefixAtCursor = (text: string, pos: number): string => {
-    const slice = text.slice(Math.max(0, pos - 40), pos);
-    const m = slice.match(/([a-zA-Z0-9_.]+)$/);
-    return m ? m[1] : '';
-  };
-
-  const applySuggestion = (sug: AutocompleteSuggestion) => {
-    const ta = taRef.current;
-    const pos = ta?.selectionStart ?? code.length;
-    const pfx = extractPrefixAtCursor(code, pos);
-    const start = pos - pfx.length;
-    const next = code.slice(0, start) + sug.insertText + code.slice(pos);
-    onChange(next);
-    setMenuOpen(false);
-    setTimeout(() => {
-      if (taRef.current) {
-        const caret = start + sug.insertText.length;
-        taRef.current.focus();
-        taRef.current.setSelectionRange(caret, caret);
-      }
-    }, 0);
-  };
-
-  return (
-    <div className="relative flex min-w-0 flex-1 flex-col">
-      <textarea
-        ref={taRef}
-        aria-label="Editor de código JavaScript"
-        spellCheck={false}
-        value={code}
-        onChange={(e) => {
-          const val = e.target.value;
-          const pos = e.target.selectionStart ?? val.length;
-          onChange(val);
-          const pfx = extractPrefixAtCursor(val, pos);
-          if (pfx.endsWith('nexus.') || pfx.endsWith('self.') || (menuOpen && pfx.length > 0)) {
-            setPrefix(pfx);
-            setActiveIdx(0);
-            setMenuOpen(true);
-          } else if (menuOpen && pfx.length === 0) {
-            setMenuOpen(false);
-          }
-        }}
-        onKeyDown={(e) => {
-          if (e.ctrlKey && e.code === 'Space') {
-            e.preventDefault();
-            const pos = e.currentTarget.selectionStart ?? code.length;
-            setPrefix(extractPrefixAtCursor(code, pos));
-            setActiveIdx(0);
-            setMenuOpen(true);
-            return;
-          }
-          if (!menuOpen || filtered.length === 0) return;
-          if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            setActiveIdx((i) => (i + 1) % filtered.length);
-          } else if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            setActiveIdx((i) => (i - 1 + filtered.length) % filtered.length);
-          } else if (e.key === 'Enter' || e.key === 'Tab') {
-            e.preventDefault();
-            applySuggestion(filtered[Math.min(activeIdx, filtered.length - 1)]);
-          } else if (e.key === 'Escape') {
-            setMenuOpen(false);
-          }
-        }}
-        className="min-h-0 flex-1 resize-none bg-[#101014] p-3 font-mono text-xs leading-relaxed text-zinc-100 focus:outline-none"
-      />
-
-      {menuOpen && filtered.length > 0 && (
-        <div
-          role="listbox"
-          aria-label="Sugerencias de autocompletado"
-          className="absolute bottom-10 left-4 z-30 max-h-48 w-96 overflow-y-auto rounded-md border border-indigo-500/50 bg-[#181822]/98 p-1 shadow-2xl"
-        >
-          <div className="flex items-center justify-between px-2 py-0.5 text-[9.5px] text-zinc-400 border-b border-[#2a2a38] mb-1">
-            <span>Autocompletado Nexus API</span>
-            <span>Enter/Tab inserta · Esc cierra</span>
-          </div>
-          {filtered.map((item, idx) => (
-            <button
-              key={`${item.label}-${idx}`}
-              type="button"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                applySuggestion(item);
-              }}
-              className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-[11px] ${
-                idx === activeIdx
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-zinc-200 hover:bg-[#242434]'
-              }`}
-            >
-              <span className="truncate font-mono">{item.label}</span>
-              <span className={`shrink-0 text-[9.5px] ${idx === activeIdx ? 'text-indigo-100' : 'text-zinc-400'}`}>
-                {item.detail}
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {footerExtra}
-    </div>
-  );
-};
 
 export const CodeStudioPanel: React.FC<CodeStudioPanelProps> = ({
   scripts,
@@ -1007,20 +825,26 @@ export const CodeStudioPanel: React.FC<CodeStudioPanelProps> = ({
             </div>
 
             {/* Área principal de edición */}
-            <div className="flex min-h-0 flex-1 overflow-hidden">
+            <div className="flex min-h-0 flex-1 overflow-y-auto">
               {activeScript.kind === 'script' ? (
-                <ScriptCodeEditorWithAutocomplete
+                <NexusProCodeEditor
+                  ariaLabel="Editor de código JavaScript"
+                  title={activeScript.name}
                   code={activeScript.code}
+                  language="js"
+                  scope="script"
+                  securityMode={activeScript.securityMode ?? 'safe_sandbox'}
                   variables={variables}
                   dataTables={dataTables}
                   i18n={i18n}
                   dialogues={dialogues}
-                  objects={objects}
+                  objects={sceneObjects}
+                  minHeightClass="min-h-0"
                   onChange={(nextCode) => updateActive({ code: nextCode })}
                   footerExtra={
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#25252f] bg-[#15151a] px-3 py-1">
-                      <div className="flex flex-wrap items-center gap-1">
-                        <span className="text-[10px] text-zinc-500 mr-1">API rápida (Ctrl+Espacio autocompleta):</span>
+                    <div className="flex items-center justify-between gap-2 overflow-x-auto border-t border-[#25252f] bg-[#15151a] px-3 py-1">
+                      <div className="flex shrink-0 items-center gap-1">
+                        <span className="text-[10px] text-zinc-500 mr-1 whitespace-nowrap">API rápida:</span>
                         {API_CHIPS.map((chip) => (
                           <button
                             key={chip.label}
@@ -1117,23 +941,29 @@ export const CodeStudioPanel: React.FC<CodeStudioPanelProps> = ({
                   );
                 })()
               ) : (
-                <textarea
-                  aria-label={`Editor de interfaz ${ifaceTab.toUpperCase()}`}
-                  spellCheck={false}
-                  value={
+                <NexusProCodeEditor
+                  ariaLabel={`Editor de interfaz ${ifaceTab.toUpperCase()}`}
+                  title={`${activeScript.name} · ${ifaceTab.toUpperCase()}`}
+                  code={
                     ifaceTab === 'html'
                       ? activeScript.code ?? ''
                       : ifaceTab === 'css'
                         ? activeScript.css ?? ''
                         : activeScript.js ?? ''
                   }
-                  onChange={(e) => {
-                    const val = e.target.value;
+                  language={ifaceTab === 'html' ? 'html' : ifaceTab === 'css' ? 'css' : 'js'}
+                  scope="interface"
+                  variables={variables}
+                  dataTables={dataTables}
+                  i18n={i18n}
+                  dialogues={dialogues}
+                  objects={sceneObjects}
+                  minHeightClass="min-h-0"
+                  onChange={(val) => {
                     if (ifaceTab === 'html') updateActive({ code: val });
                     else if (ifaceTab === 'css') updateActive({ css: val });
                     else updateActive({ js: val });
                   }}
-                  className="min-h-0 flex-1 resize-none bg-[#101014] p-3 font-mono text-xs leading-relaxed text-zinc-100 focus:outline-none"
                 />
               )}
             </div>

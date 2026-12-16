@@ -10,6 +10,7 @@ import type {
   SceneKind,
   TouchControlsConfig,
 } from '../../engine/core/types';
+import type { ForgePersistedState } from '../../forge/model/forgeTypes';
 
 export const NEXUS_PROJECT_FORMAT = 'nexus-project' as const;
 export const NEXUS_FORMAT_VERSION = '1.0.0' as const;
@@ -199,6 +200,7 @@ export interface NexusProject {
   saveSlots?: import('../../engine/core/types').ProjectSaveSlot[];
   commandHistory?: CommandBarHistoryEntry[];
   seed?: number;
+  forge?: ForgePersistedState;
 }
 
 export interface NexusProjectSummary {
@@ -248,6 +250,7 @@ export interface ExportedProjectManifest {
     saveSlots?: import('../../engine/core/types').ProjectSaveSlot[];
     commandHistory?: CommandBarHistoryEntry[];
     seed?: number;
+    forge?: ForgePersistedState;
   };
   assets: Array<ProjectAssetMeta & { path: string }>;
 }

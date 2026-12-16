@@ -4135,6 +4135,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                 mesh.position.set(objState.t3.x, objState.t3.y, objState.t3.z);
                 const useYxzOrder =
                   Boolean(objState.source.vehicle?.enabled) ||
+                  objState.tags.includes('hover_vehicle') ||
                   sim3d.getMountedActorId?.() === objState.id;
                 mesh.rotation.set(
                   THREE.MathUtils.degToRad(objState.t3.rx),

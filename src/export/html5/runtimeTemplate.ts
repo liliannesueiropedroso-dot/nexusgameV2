@@ -3685,6 +3685,23 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
     }
 
     function makeScriptApi2D(sim, objMap, dt) {
+      var resolveLinked2D = function (selfHandle, portId) {
+        if (!selfHandle || !selfHandle.params) return [];
+        var raw = String(selfHandle.params['__port_' + portId] || '').trim();
+        if (!raw) return [];
+        var seen = new Set();
+        var out = [];
+        raw.split(',').forEach(function (part) {
+          var ref = part.trim();
+          if (!ref || seen.has(ref)) return;
+          var found = objMap.get(ref) || sim.scene.objects.find(function (o) { return o.id === ref || o.name === ref; });
+          if (found && !seen.has(found.id)) {
+            seen.add(found.id);
+            out.push(makeScriptHandle2D(found, sim, objMap, {}));
+          }
+        });
+        return out;
+      };
       var playSfx2D = function (id, v) {
         var vol = v !== undefined ? Number(v) : 0.85;
         if (rawAudioData && rawAudioData.has(id)) playAudioAsset(id, vol, 1, 'sfx', false);
@@ -3693,6 +3710,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
       return {
         dt: dt,
         time: sim.elapsed,
+        is3D: false,
         findByName: function (name, includeHidden) {
           var incH = includeHidden !== undefined ? Boolean(includeHidden) : true;
           var f = sim.scene.objects.find(function (o) { return (incH || isWorldVisible2D(o, objMap)) && o.name === name; });
@@ -3711,6 +3729,8 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
           var incH = Boolean(includeHidden);
           return sim.scene.objects.filter(function (o) { return incH || isWorldVisible2D(o, objMap); }).map(function (o) { return makeScriptHandle2D(o, sim, objMap, {}); });
         },
+        getLinkedObjects: function (selfHandle, portId) { return resolveLinked2D(selfHandle, portId); },
+        getLinkedObject: function (selfHandle, portId) { var lst = resolveLinked2D(selfHandle, portId); return lst.length > 0 ? lst[0] : null; },
         show: function (nameOrId) {
           var f = objMap.get(nameOrId) || sim.scene.objects.find(function (o) { return o.name === nameOrId; });
           if (!f) return null;
@@ -3771,6 +3791,7 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
           }
         },
         emitEvent: function (evn) { if (evn) sim.emittedEvents.push(evn); },
+        events: { emit: function (evn) { if (evn) sim.emittedEvents.push(evn); } },
         log: function (m) { console.log('[NEXUS Script]', m); },
         vars: {
           get: function (n) { return sim.variables.get(n); },
@@ -3995,7 +4016,29 @@ export function generateNexusRuntimeJs(options: Html5CompileOptions): string {
             }
             return { hit: false, distance: md, x: ox + ndx * md, y: oy + ndy * md, z: 0 };
           },
-          getTerrainHeight: function () { return 0; }
+          getTerrainHeight: function () { return 0; },
+          getSurfaceHeight: function (x, _z, surfaces) {
+            var surfaceIds = surfaces && surfaces.length > 0 ? new Set(surfaces.map(function (s) { return s.id; })) : null;
+            var bestTop = null;
+            for (var si = 0; si < sim.scene.objects.length; si++) {
+              var cand = sim.scene.objects[si];
+              if (!isWorldVisible2D(cand, objMap)) continue;
+              if (surfaceIds) {
+                if (!surfaceIds.has(cand.id)) continue;
+              } else if (!shouldObjectActAsSolid2D(cand)) {
+                continue;
+              }
+              var cols = getWorldColliders(cand, objMap);
+              for (var ci = 0; ci < cols.length; ci++) {
+                var col = cols[ci];
+                if (col.isSensor) continue;
+                if (x >= col.left && x <= col.right) {
+                  if (bestTop === null || col.top < bestTop) bestTop = col.top;
+                }
+              }
+            }
+            return bestTop !== null ? bestTop : stageH - 40;
+          }
         },
         lights: {
           setSun: function (opts) {

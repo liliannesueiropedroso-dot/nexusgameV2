@@ -7,6 +7,7 @@ import {
   type ExportedProjectManifest,
   type NexusProject,
 } from '../models/project';
+import { normalizeOrPreserveForgeState } from '../../forge/model/forgeSchema';
 
 export function buildAssetArchivePath(assetId: string, filename: string): string {
   return `assets/${assetId}_${sanitizeFilename(filename)}`;
@@ -60,6 +61,14 @@ export function normalizeProjectData(project: NexusProject): NexusProject {
     },
     saveSlots: Array.isArray(project.saveSlots) ? project.saveSlots : undefined,
     commandHistory: Array.isArray(project.commandHistory) ? project.commandHistory : undefined,
+    forge:
+      project.forge !== undefined
+        ? normalizeOrPreserveForgeState(
+            project.forge,
+            project.id,
+            project.mode === '3d' ? '3d' : '2d'
+          )?.document
+        : undefined,
   };
 }
 
@@ -92,6 +101,7 @@ export function serializeProjectToManifest(project: NexusProject): ExportedProje
       saveSlots: norm.saveSlots ? structuredClone(norm.saveSlots) : undefined,
       commandHistory: norm.commandHistory ? structuredClone(norm.commandHistory) : undefined,
       seed: norm.seed,
+      forge: norm.forge ? structuredClone(norm.forge) : undefined,
     },
     assets: norm.assets.map((asset) => ({
       ...structuredClone(asset),
